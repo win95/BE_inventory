@@ -34,7 +34,10 @@ CREATE TABLE IF NOT EXISTS provinces (
     -- Ho Chi Minh) để Frontend khớp đúng từng ô trên lưới 10x15.
     province TEXT PRIMARY KEY,
     level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 5),
-    venues INTEGER NOT NULL DEFAULT 0
+    venues INTEGER NOT NULL DEFAULT 0,
+    -- R2-1 (BE 27): miền là THUỘC TÍNH CỦA TỈNH (dữ liệu, không hardcode
+    -- trong code) — nguồn: scripts/data/provinces.csv, cột region.
+    region TEXT
 );
 
 CREATE TABLE IF NOT EXISTS venue_types (
@@ -245,6 +248,102 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     received_at TEXT NOT NULL DEFAULT (datetime('now')),
     payload TEXT
 );
+
+-- R2-1 — Data API + ETL mô phỏng (BE 27-38, Docs §6/§8.3, khung §0/§3).
+-- Nguyên tắc lưu trữ (tran chốt 2026-11-30): mọi danh sách có thể thay đổi
+-- (loại địa điểm, ngành, định dạng, tỉnh, nhãn metric...) là DỮ LIỆU trong
+-- bảng dim/mapping — không hardcode tên/số lượng trong code. Thêm/bớt/sửa
+-- giá trị = INSERT/UPDATE, không đổi schema/API. Chỉ đổi schema khi đổi
+-- cấu trúc (thêm chiều, thêm chỉ số, đổi grain).
+
+-- Nhãn hiển thị: mapping key -> label, MỘT chỗ duy nhất (vd connections ->
+-- "Lượt tiếp cận"). Seed từ scripts/data/data_labels.csv (xem
+-- app/data_api/labels.py::ensure_seed). Không có dòng seed thì label = key.
+CREATE TABLE IF NOT EXISTS data_labels (
+    dim TEXT NOT NULL,          -- 'metric' | 'venue_type' | 'province' | 'region' | ...
+    code TEXT NOT NULL,         -- key ổn định, vd 'connections', 'Coffee'
+    label_vi TEXT NOT NULL,
+    label_en TEXT NOT NULL,
+    PRIMARY KEY (dim, code)
+);
+
+-- Alias tên vùng miền lead nhập (FE REGIONS: "TP.HCM", "Hà Nội", ...) ->
+-- province code. Seed từ scripts/data/province_aliases.csv.
+CREATE TABLE IF NOT EXISTS province_aliases (
+    alias TEXT PRIMARY KEY,
+    province TEXT NOT NULL
+);
+
+-- Bảng tổng hợp theo ngày (BE 27). Grain: 1 dòng = 1 ngày x 1 tỉnh x
+-- 1 loại địa điểm. source='simulated' (ETL mô phỏng R2) — khi có DWH thật,
+-- ETL thật ghi source='dwh' vào cùng bảng (điểm thay, không đổi API).
+CREATE TABLE IF NOT EXISTS fact_daily_metrics (
+    date TEXT NOT NULL,         -- YYYY-MM-DD (Asia/Ho_Chi_Minh)
+    province TEXT NOT NULL,     -- key trong bảng provinces
+    venue_type TEXT NOT NULL,   -- key trong bảng venue_types
+    connections INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    venues INTEGER NOT NULL DEFAULT 0,
+    partners INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'simulated',
+    PRIMARY KEY (date, province, venue_type)
+);
+
+CREATE TABLE IF NOT EXISTS agg_national_daily (
+    date TEXT PRIMARY KEY,
+    connections INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    venues INTEGER NOT NULL DEFAULT 0,
+    partners INTEGER NOT NULL DEFAULT 0,
+    provinces_covered INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'simulated'
+);
+
+-- Ô H3 đã gộp ngưỡng (BE 28). Chỉ lưu h3_index + số liệu — KHÔNG BAO GIỜ
+-- lưu/trả tọa độ thô từng điểm (Docs §6.4).
+CREATE TABLE IF NOT EXISTS fact_hex (
+    date TEXT NOT NULL,
+    res INTEGER NOT NULL,       -- 7 | 8
+    h3_index TEXT NOT NULL,
+    province TEXT NOT NULL,
+    connections INTEGER NOT NULL DEFAULT 0,
+    venues INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'simulated',
+    PRIMARY KEY (date, res, h3_index)
+);
+
+-- Lịch sử chạy ETL + đối soát (BE 29-30).
+CREATE TABLE IF NOT EXISTS etl_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_date TEXT NOT NULL,     -- YYYY-MM-DD (ngày chạy, Asia/Ho_Chi_Minh)
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL,       -- running | ok | failed | reconcile_failed
+    rows_facts INTEGER,
+    rows_hex INTEGER,
+    reconcile_json TEXT,        -- JSON kết quả đối soát (BE 30)
+    error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Job xuất file (BE 37-38). File thật nằm trong EXPORTS_DIR, DB chỉ giữ
+-- tên file; link tải có chữ ký HMAC + hết hạn 7 ngày.
+CREATE TABLE IF NOT EXISTS export_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL DEFAULT 'data',  -- 'data' (BE 37) | 'report' (BE 38)
+    owner_key TEXT NOT NULL,    -- email (account) hoặc 'lead:<id>'
+    tier TEXT NOT NULL,         -- 'lead' | 'account'
+    format TEXT NOT NULL,       -- 'csv' | 'xlsx' | 'pdf'
+    params_json TEXT NOT NULL,  -- bộ lọc đã chốt ở server
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | processing | done | failed
+    file_name TEXT,
+    file_path TEXT,
+    email TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    done_at TEXT
+);
 """
 
 
@@ -281,7 +380,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             CREATE TABLE provinces_new (
                 province TEXT PRIMARY KEY,
                 level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 5),
-                venues INTEGER NOT NULL DEFAULT 0
+                venues INTEGER NOT NULL DEFAULT 0,
+                region TEXT
             );
             INSERT INTO provinces_new (province, level, venues)
             SELECT province,
@@ -292,6 +392,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ALTER TABLE provinces_new RENAME TO provinces;
             """
         )
+    # R2-1: provinces.region (miền là thuộc tính của tỉnh — dữ liệu).
+    if "region" not in _columns(conn, "provinces"):
+        conn.execute("ALTER TABLE provinces ADD COLUMN region TEXT")
     # directory: từng điểm lẻ (name, category, venues) -> chuỗi/hệ thống
     # (name, category, subtitle, locations, reach). Dữ liệu cũ không map
     # được sang hình dạng mới nên bảng dựng lại rỗng — nhập lại từ CSV.
@@ -371,9 +474,24 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_lead_otps_lead_id ON lead_otps (lead_id);
             CREATE INDEX IF NOT EXISTS idx_event_registrations_slug_email
                 ON event_registrations (event_slug, email);
+            CREATE INDEX IF NOT EXISTS idx_fact_date
+                ON fact_daily_metrics (date);
+            CREATE INDEX IF NOT EXISTS idx_fact_province
+                ON fact_daily_metrics (province);
+            CREATE INDEX IF NOT EXISTS idx_hex_date_res
+                ON fact_hex (date, res);
+            CREATE INDEX IF NOT EXISTS idx_export_owner_created
+                ON export_jobs (owner_key, created_at);
+            CREATE INDEX IF NOT EXISTS idx_etl_runs_date
+                ON etl_runs (run_date);
             """
         )
         _migrate(conn)
+        # R2-1: seed bảng lookup (nhãn, alias, region) từ file dữ liệu
+        # scripts/data/*.csv — idempotent, thiếu file thì bỏ qua.
+        from .data_api import labels as _labels
+
+        _labels.ensure_seed(conn)
         conn.commit()
     finally:
         conn.close()

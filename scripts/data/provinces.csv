@@ -1,33 +1,33 @@
-province,level,venues
-Ha Noi,5,3200
-Ho Chi Minh,5,4100
-Da Nang,4,1100
-Hai Phong,4,650
-Can Tho,3,850
-Bien Hoa,3,300
-Binh Duong,3,400
-Hue,3,53
-Thai Nguyen,2,0
-Quang Ninh,2,0
-Thanh Hoa,2,0
-Bac Ninh,2,0
-Nghe An,2,100
-Quang Nam,2,0
-Lam Dong,2,0
-Khanh Hoa,2,200
-Binh Thuan,2,0
-Tay Ninh,2,0
-An Giang,2,0
-Nam Dinh,1,0
-Ha Tinh,1,0
-Quang Binh,1,0
-Binh Dinh,1,0
-Dong Thap,1,0
-Tien Giang,1,0
-Vung Tau,3,0
-Kien Giang,1,0
-Vinh Long,1,0
-Ben Tre,1,0
-Bac Lieu,1,0
-Soc Trang,1,0
-Ca Mau,1,0
+province,level,venues,region
+Ha Noi,5,3200,Bac
+Ho Chi Minh,5,4100,Nam
+Da Nang,4,1100,Trung
+Hai Phong,4,650,Bac
+Can Tho,3,850,Nam
+Bien Hoa,3,300,Nam
+Binh Duong,3,400,Nam
+Hue,3,53,Trung
+Thai Nguyen,2,0,Bac
+Quang Ninh,2,0,Bac
+Thanh Hoa,2,0,Trung
+Bac Ninh,2,0,Bac
+Nghe An,2,100,Trung
+Quang Nam,2,0,Trung
+Lam Dong,2,0,Trung
+Khanh Hoa,2,200,Trung
+Binh Thuan,2,0,Trung
+Tay Ninh,2,0,Nam
+An Giang,2,0,Nam
+Nam Dinh,1,0,Bac
+Ha Tinh,1,0,Trung
+Quang Binh,1,0,Trung
+Binh Dinh,1,0,Trung
+Dong Thap,1,0,Nam
+Tien Giang,1,0,Nam
+Vung Tau,3,0,Nam
+Kien Giang,1,0,Nam
+Vinh Long,1,0,Nam
+Ben Tre,1,0,Nam
+Bac Lieu,1,0,Nam
+Soc Trang,1,0,Nam
+Ca Mau,1,0,Nam

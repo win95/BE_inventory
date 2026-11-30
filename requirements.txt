@@ -3,4 +3,9 @@ uvicorn[standard]==0.54.0
 pydantic==2.14.3
 PyJWT==2.15.1
 python-multipart==0.0.34  # BE 16: upload CV (multipart/form-data)
+h3==4.5.1  # R2-1 (BE 28): chỉ mục H3 res 7/8 cho heatmap
+openpyxl==3.1.5  # R2-1 (BE 37): xuất file XLSX
+reportlab==5.1.2  # R2-1 (BE 37): xuất file PDF
+# Test local (không đưa vào deploy): pytest + httpx (TestClient) — cài
+# riêng trong venv, không commit vào requirements (tran cấm push test).
 python-dotenv>=1.0

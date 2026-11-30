@@ -51,6 +51,19 @@ def send_otp_email(to: str, code: str, locale: str = "vi") -> bool:
     return _send(to, subject, body)
 
 
+def send_export_email(to: str, link: str, fmt: str) -> bool:
+    # R2-1 (BE 37): link tải file dữ liệu — GIẢ LẬP như OTP (chưa chốt
+    # provider): chỉ ghi log, không gửi thật. Link hết hạn sau
+    # EXPORT_LINK_TTL_DAYS ngày.
+    subject = "File dữ liệu AWING của bạn đã sẵn sàng"
+    body = (
+        f"File dữ liệu AWING ({fmt.upper()}) của bạn đã sẵn sàng.\n"
+        f"Tải tại: {link}\n"
+        f"Link hết hạn sau {config.EXPORT_LINK_TTL_DAYS} ngày."
+    )
+    return _send(to, subject, body)
+
+
 def send_newsletter_confirm(to: str, token: str, locale: str = "vi") -> bool:
     from . import config as _config
 

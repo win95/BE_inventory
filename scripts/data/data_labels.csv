@@ -1,0 +1,49 @@
+dim,code,label_vi,label_en
+metric,connections,Lượt tiếp cận,Reach
+metric,views,Lượt xem,Views
+metric,venues,Địa điểm,Venues
+metric,partners,Đối tác,Partners
+metric,connections_per_venue,Lượt tiếp cận / địa điểm,Reach per venue
+metric,growth_pct,Tăng trưởng,Growth
+metric,share_pct,Tỷ trọng,Share
+venue_type,Coffee,Cà phê & F&B,Coffee
+venue_type,Retail,Bán lẻ,Retail
+venue_type,Mall,Trung tâm thương mại,Shopping Mall
+venue_type,Airport,Sân bay & giao thông,Airport
+venue_type,Office,Văn phòng/Tòa nhà,Office
+venue_type,University,Trường học,University
+region,Bac,Miền Bắc,North
+region,Trung,Miền Trung,Central
+region,Nam,Miền Nam,South
+province,An Giang,An Giang,An Giang
+province,Bac Lieu,Bạc Liêu,Bac Lieu
+province,Bac Ninh,Bắc Ninh,Bac Ninh
+province,Ben Tre,Bến Tre,Ben Tre
+province,Bien Hoa,Biên Hòa,Bien Hoa
+province,Binh Dinh,Bình Định,Binh Dinh
+province,Binh Duong,Bình Dương,Binh Duong
+province,Binh Thuan,Bình Thuận,Binh Thuan
+province,Ca Mau,Cà Mau,Ca Mau
+province,Can Tho,Cần Thơ,Can Tho
+province,Da Nang,Đà Nẵng,Da Nang
+province,Dong Thap,Đồng Tháp,Dong Thap
+province,Ha Noi,Hà Nội,Ha Noi
+province,Ha Tinh,Hà Tĩnh,Ha Tinh
+province,Hai Phong,Hải Phòng,Hai Phong
+province,Ho Chi Minh,TP. Hồ Chí Minh,Ho Chi Minh
+province,Hue,Huế,Hue
+province,Khanh Hoa,Khánh Hòa,Khanh Hoa
+province,Kien Giang,Kiên Giang,Kien Giang
+province,Lam Dong,Lâm Đồng,Lam Dong
+province,Nam Dinh,Nam Định,Nam Dinh
+province,Nghe An,Nghệ An,Nghe An
+province,Quang Binh,Quảng Bình,Quang Binh
+province,Quang Nam,Quảng Nam,Quang Nam
+province,Quang Ninh,Quảng Ninh,Quang Ninh
+province,Soc Trang,Sóc Trăng,Soc Trang
+province,Tay Ninh,Tây Ninh,Tay Ninh
+province,Thai Nguyen,Thái Nguyên,Thai Nguyen
+province,Thanh Hoa,Thanh Hóa,Thanh Hoa
+province,Tien Giang,Tiền Giang,Tien Giang
+province,Vinh Long,Vĩnh Long,Vinh Long
+province,Vung Tau,Vũng Tàu,Vung Tau

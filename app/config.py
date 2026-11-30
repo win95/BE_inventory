@@ -115,3 +115,35 @@ UPLOADS_DIR = os.environ.get("UPLOADS_DIR", "./uploads")
 NEWSLETTER_CONFIRM_TTL_DAYS = int(
     os.environ.get("NEWSLETTER_CONFIRM_TTL_DAYS", "7")
 )
+
+# R2-1 — Data API + ETL mô phỏng (BE 27-38, Docs §6/§8.3).
+# ETL chạy 1 lần/ngày, xong trước 07:00 (DATA-01): scheduler kiểm tra mỗi
+# phút, chạy khi tới ETL_RUN_HOUR; tới ETL_ALERT_HOUR mà chưa có lần chạy
+# thành công trong ngày thì ghi cảnh báo [DATA_API_ALERT].
+ETL_RUN_HOUR = int(os.environ.get("ETL_RUN_HOUR", "6"))
+ETL_ALERT_HOUR = int(os.environ.get("ETL_ALERT_HOUR", "7"))
+# Số ngày lịch sử ETL giữ trong fact_daily_metrics (365 để thẻ "Mỗi tháng"
+# 12 tháng chạy được cho tầng cho phép; hex chỉ giữ ETL_HEX_HISTORY_DAYS).
+ETL_HISTORY_DAYS = int(os.environ.get("ETL_HISTORY_DAYS", "365"))
+ETL_HEX_HISTORY_DAYS = int(os.environ.get("ETL_HEX_HISTORY_DAYS", "90"))
+# Cache trong tiến trình (BE chưa có Redis — Redis là điểm thay sau, xem
+# app/data_api/cache.py): Khách 24h, Lead/Tài khoản 1h; xóa sau mỗi lần ETL.
+DATA_API_GUEST_CACHE_TTL_SECONDS = int(
+    os.environ.get("DATA_API_GUEST_CACHE_TTL_SECONDS", "86400")
+)
+DATA_API_LEAD_CACHE_TTL_SECONDS = int(
+    os.environ.get("DATA_API_LEAD_CACHE_TTL_SECONDS", "3600")
+)
+# Rate limit /v1/*: 60 req/phút theo danh tính (khách theo IP, lead theo
+# lead_id, tài khoản theo email) — theo mẫu rate_limit.py.
+DATA_API_RATE_LIMIT_PER_MINUTE = int(
+    os.environ.get("DATA_API_RATE_LIMIT_PER_MINUTE", "60")
+)
+# Xuất file (BE 37-38): thư mục chứa file đã tạo (thêm exports/ vào
+# .gitignore), link tải hết hạn sau số ngày này, hạn mức theo ngày.
+EXPORTS_DIR = os.environ.get("EXPORTS_DIR", "./exports")
+EXPORT_LINK_TTL_DAYS = int(os.environ.get("EXPORT_LINK_TTL_DAYS", "7"))
+EXPORT_DAILY_LIMIT_LEAD = int(os.environ.get("EXPORT_DAILY_LIMIT_LEAD", "3"))
+EXPORT_DAILY_LIMIT_ACCOUNT = int(
+    os.environ.get("EXPORT_DAILY_LIMIT_ACCOUNT", "5")
+)

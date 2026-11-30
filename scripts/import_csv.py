@@ -21,7 +21,7 @@ from app import db  # noqa: E402
 
 TABLES = {
     "network_stats": ("id,connections,provinces,chains,venues,engagement,off_peak", "id"),
-    "provinces": ("province,level,venues", "province"),
+    "provinces": ("province,level,venues,region", "province"),
     "venue_types": ("type,count", "type"),
     "locations": ("name,area,city,reach", "name,city"),
     "ad_formats": ("name,metric_label,metric_value,duration_seconds,description", "name"),

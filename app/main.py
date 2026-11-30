@@ -16,6 +16,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from . import config, crm, db
+from .data_api import exports as data_exports
+from .data_api import router as data_api_router
+from .data_api.etl import etl_scheduler
 from .realtime import broadcaster
 from .routers import auth, leads, registrations, search, stats, suggest, webhooks
 
@@ -33,10 +36,14 @@ async def lifespan(app: FastAPI):
         )
     broadcaster.start()
     crm.crm_worker.start()
+    etl_scheduler.start()
+    data_exports.export_worker.start()
     logger.info("AWING backend ready — SQLite: %s", config.DATABASE_PATH)
     yield
     await broadcaster.stop()
     await crm.crm_worker.stop()
+    await etl_scheduler.stop()
+    await data_exports.export_worker.stop()
 
 
 app = FastAPI(title="AWING Backend", version="0.1.0", lifespan=lifespan)
@@ -77,3 +84,4 @@ app.include_router(registrations.router)
 app.include_router(search.router)
 app.include_router(auth.router)
 app.include_router(webhooks.router)
+app.include_router(data_api_router.router)
