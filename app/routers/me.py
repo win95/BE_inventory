@@ -190,7 +190,7 @@ def patch_me(
                 "VALUES (?, 'marketing', ?, 'profile_patch')",
                 (email_norm, 1 if payload.consentMarketing else 0),
             )
-        # Quyền CHỈ TÍCH LUỸ (bản đề xuất chờ duyệt — xem accounts.seed_grants):
+        # Quyền CHỈ TÍCH LUỸ (bản đề xuất chờ duyệt — xem accounts_service.seed_grants):
         # thêm ngành/khu vực mới thì seed grant mới, không thu hồi grant cũ.
         if payload.industry is not None:
             conn.execute(

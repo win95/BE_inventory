@@ -281,7 +281,7 @@ CREATE TABLE IF NOT EXISTS user_identities (
 -- R2-3 (BE 36/40, LEAD-02): quyền mở khoá, key bằng email (không nằm
 -- trong token — token đổi nhưng quyền còn, "Như lúc đã mở").
 -- BẢN ĐỀ XUẤT: quyền chỉ tích luỹ — sửa profile không thu hồi quyền cũ
--- (chờ tran duyệt, xem app/routers/accounts.py::seed_grants).
+-- (chờ tran duyệt, xem app/accounts_service.py::seed_grants).
 CREATE TABLE IF NOT EXISTS unlock_grants (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL,
@@ -348,6 +348,19 @@ CREATE TABLE IF NOT EXISTS identity_audit (
     actor_email TEXT NOT NULL,
     action TEXT NOT NULL,  -- 'account_created' | 'account_linked' | 'account_deleted'
     detail_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Pipeline tạo tài khoản tự động (BE 40b): token kích hoạt chỉ lưu dạng
+-- SHA-256 hash (như OTP + newsletter confirm), hết hạn sau
+-- ACTIVATION_LINK_TTL_DAYS ngày, dùng 1 lần (used_at). Token gắn với
+-- đúng 1 user_id nên không kích hoạt hộ tài khoản khác được.
+CREATE TABLE IF NOT EXISTS account_activation_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users (id),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -691,6 +704,8 @@ def init_db() -> None:
                 ON consents (email, purpose, created_at);
             CREATE INDEX IF NOT EXISTS idx_leads_converted
                 ON leads (converted_account_id);
+            CREATE INDEX IF NOT EXISTS idx_activation_tokens_hash
+                ON account_activation_tokens (token_hash);
             """
         )
         _migrate(conn)

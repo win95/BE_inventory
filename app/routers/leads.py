@@ -25,7 +25,7 @@ import jwt
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import config, crm, db, email, otp, rate_limit, turnstile
+from .. import accounts_service, config, crm, db, email, otp, rate_limit, turnstile
 from ..schemas import (
     ContactPayload,
     LeadPayload,
@@ -252,6 +252,13 @@ def verify_lead(
             )
         except Exception:
             logger.exception("Không đẩy được lead %s vào hàng đợi CRM", lead_id)
+        # BE 40b: pipeline tạo tài khoản tự động — chạy sau khi lead xác
+        # thực xong (đã chứng minh sở hữu email). Lỗi pipeline KHÔNG làm
+        # verify fail: hàm tự log + trả None, và đây bọc thêm try/except.
+        try:
+            accounts_service.run_account_pipeline(conn, lead_id)
+        except Exception:
+            logger.exception("Pipeline tạo tài khoản cho lead %s thất bại", lead_id)
     return {"verified": True, "leadToken": _issue_lead_token(lead_id)}
 
 

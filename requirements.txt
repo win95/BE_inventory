@@ -7,6 +7,7 @@ h3==4.5.1  # R2-1 (BE 28): chỉ mục H3 res 7/8 cho heatmap
 openpyxl==3.1.5  # R2-1 (BE 37): xuất file XLSX
 reportlab==5.1.2  # R2-1 (BE 37): xuất file PDF
 httpx==0.29.0  # R2-3 (BE 39): OIDC Keycloak — discovery/token/userinfo
+argon2-cffi==25.1.0  # Pipeline tài khoản (BE 40b): hash mật khẩu argon2id (tran chốt 30/11/2026)
 # Test local (không đưa vào deploy): pytest — cài riêng trong venv, không
 # commit vào requirements (tran cấm push test). httpx giờ là dep runtime
 # (BE 39 OIDC) nên đã đưa lên trên.

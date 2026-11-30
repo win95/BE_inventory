@@ -136,6 +136,9 @@ LOGIN_RATE_LIMIT_PER_MINUTE = int(os.environ.get("LOGIN_RATE_LIMIT_PER_MINUTE", 
 ME_PATCH_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("ME_PATCH_RATE_LIMIT_PER_MINUTE", "5")
 )
+# Pipeline tạo tài khoản tự động (BE 40b): link kích hoạt trong email hết
+# hạn sau số ngày này (token chỉ lưu dạng hash, dùng 1 lần).
+ACTIVATION_LINK_TTL_DAYS = int(os.environ.get("ACTIVATION_LINK_TTL_DAYS", "7"))
 
 # R2-1 — Data API + ETL mô phỏng (BE 27-38, Docs §6/§8.3).
 # ETL chạy 1 lần/ngày, xong trước 07:00 (DATA-01): scheduler kiểm tra mỗi

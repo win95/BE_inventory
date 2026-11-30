@@ -226,8 +226,9 @@ class AccountCreatePayload(BaseModel):
     # Đăng ký tài khoản từ lead đã xác thực (BE 40, ACC-01). Lead token
     # (Bearer) đã chứng minh sở hữu email qua OTP nên email lấy từ lead —
     # body chỉ có thêm:
-    # - password: đặt mật khẩu cho tài khoản mới. Lib hash CHƯA CHỐT nên
-    #   nhánh mật khẩu trả 501 (xem app/routers/accounts.py).
+    # - password: đặt mật khẩu cho tài khoản mới — hash argon2id
+    #   (tran chốt 30/11/2026, xem app/passwords.py). Không gửi password
+    #   thì tạo tài khoản chưa đặt mật khẩu (password_hash NULL).
     # - email: email muốn đăng ký (FE điền sẵn từ lead). Khác email của
     #   lead mà email đó đã có tài khoản → 409 ACCOUNT_EXISTS; khác mà
     #   chưa có tài khoản → 400 EMAIL_MISMATCH (không đăng ký hộ email
@@ -238,10 +239,20 @@ class AccountCreatePayload(BaseModel):
 
 
 class LoginPayload(BaseModel):
-    # Đăng nhập bằng mật khẩu (BE 39). Lib hash CHƯA CHỐT (tran để sau)
-    # nên endpoint trả 501 AUTH_PASSWORD_NOT_CONFIGURED cho tới khi chốt.
+    # Đăng nhập bằng mật khẩu (BE 39): hash argon2id (tran chốt
+    # 30/11/2026), sai mật khẩu/không có tài khoản đều → 401
+    # INVALID_CREDENTIALS (không lộ user tồn tại hay không); tài khoản
+    # chưa đặt mật khẩu → 401 PASSWORD_NOT_SET.
     email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
     password: str = Field(min_length=1, max_length=200)
+
+
+class ActivatePayload(BaseModel):
+    # Kích hoạt tài khoản + đặt mật khẩu mới (BE 40b, pipeline lead →
+    # tài khoản): token lấy từ link trong email kích hoạt; mật khẩu mới
+    # tối thiểu 8 ký tự (ngắn hơn → 422 của Pydantic).
+    token: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
 
 
 class MePatchPayload(BaseModel):

@@ -51,6 +51,36 @@ def send_otp_email(to: str, code: str, locale: str = "vi") -> bool:
     return _send(to, subject, body)
 
 
+def send_account_activation(to: str, password: str, activation_url: str, locale: str = "vi") -> bool:
+    # Pipeline tạo tài khoản tự động (BE 40b): email gồm mật khẩu tạm thời
+    # + link kích hoạt/đổi mật khẩu. Mật khẩu thô chỉ xuất hiện trong
+    # body của log fake email này (cùng mẫu như OTP ở trên — cần để kiểm
+    # thử end-to-end khi chưa có email thật); provider thật không log body.
+    if locale == "en":
+        subject = "Your AWING account is ready — activate and set your password"
+        body = (
+            "Your AWING account has been created.\n"
+            f"Temporary password: {password}\n"
+            f"Open this link to activate your account and set a new password "
+            f"(valid {config.ACTIVATION_LINK_TTL_DAYS} days):\n{activation_url}\n"
+            "If you don't change it, you can keep signing in with the "
+            "temporary password above.\n"
+            "If you didn't request this, ignore this email."
+        )
+    else:
+        subject = "Tài khoản AWING của bạn đã sẵn sàng — kích hoạt và đặt mật khẩu"
+        body = (
+            "Tài khoản AWING của bạn đã được tạo.\n"
+            f"Mật khẩu tạm thời: {password}\n"
+            f"Bấm vào liên kết sau để kích hoạt tài khoản và đặt mật khẩu mới "
+            f"(hiệu lực {config.ACTIVATION_LINK_TTL_DAYS} ngày):\n{activation_url}\n"
+            "Nếu bạn không đổi mật khẩu, vẫn đăng nhập được bằng mật khẩu "
+            "tạm thời trên.\n"
+            "Nếu bạn không yêu cầu, cứ bỏ qua email này."
+        )
+    return _send(to, subject, body)
+
+
 def send_export_email(to: str, link: str, fmt: str) -> bool:
     # R2-1 (BE 37): link tải file dữ liệu — GIẢ LẬP như OTP (chưa chốt
     # provider): chỉ ghi log, không gửi thật. Link hết hạn sau
