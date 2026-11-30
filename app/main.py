@@ -20,7 +20,7 @@ from .data_api import exports as data_exports
 from .data_api import router as data_api_router
 from .data_api.etl import etl_scheduler
 from .realtime import broadcaster
-from .routers import accounts, activation, auth, auth_keycloak, leads, me, registrations, search, stats, suggest, webhooks
+from .routers import accounts, activation, auth_keycloak, leads, me, registrations, search, stats, suggest, webhooks
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("awing.backend")
@@ -82,7 +82,6 @@ app.include_router(suggest.router)
 app.include_router(leads.router)
 app.include_router(registrations.router)
 app.include_router(search.router)
-app.include_router(auth.router)
 app.include_router(auth_keycloak.router)
 app.include_router(accounts.router)
 app.include_router(activation.router)

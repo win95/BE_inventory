@@ -1,10 +1,15 @@
-"""Đăng nhập Keycloak OIDC (BE 39, D-R2-04: Keycloak tự host).
+"""Đăng nhập Keycloak OIDC (BE 39, D-R2-04: Keycloak tự host; BE 40c).
 
-Theo đúng mẫu Google hiện tại (app/routers/auth.py): IdP xác minh identity
-→ BE đổi code lấy token → lấy userinfo bằng access token → upsert
-users/user_identities theo email (link, không tạo trùng) → phát JWT 24h
-của BE {type:"user", sub:user_id} → redirect về Frontend kèm ?auth_token=.
-BE không giữ token của IdP; FE cũng không.
+BE 40c: Keycloak làm hết identity, BE không lưu user nữa — callback chỉ
+đổi code lấy token, lấy userinfo, suy account_type từ roles rồi phát JWT
+24h của BE {type:"user", sub:<keycloak-sub>, email, account_type} và
+redirect về Frontend kèm ?auth_token=. BE không giữ token của IdP; FE
+cũng không. Không còn upsert users/user_identities, không còn tạo tài
+khoản ở BE: tài khoản đã nằm ở Keycloak (pipeline tạo, hoặc admin tạo).
+
+Tài khoản đã xoá (DELETE /v1/me) thì không tự hồi sinh bằng OIDC — xoá
+là cuối cùng (NĐ 13): callback kiểm tra bảng deleted_accounts theo email
+và từ chối 403 ACCOUNT_DELETED.
 
 Keycloak chạy trong Compose ở repo FE (docker-compose.yml: keycloak +
 keycloak-db, realm `awing`, client `awing-web`); BE chạy trên host nên
@@ -12,7 +17,7 @@ KEYCLOAK_URL là địa chỉ Keycloak publish ra host (mặc định 8080).
 Redirect URI đăng ký trong realm: {FRONTEND_ORIGIN}/api/backend/auth/keycloak/callback.
 
 Chưa cấu hình (thiếu 1 trong 4 biến KEYCLOAK_*) thì endpoint trả 503
-AUTH_NOT_CONFIGURED (như Google), không crash.
+AUTH_NOT_CONFIGURED, không crash.
 
 Keycloak KHÔNG chạy được trên VM này (không có Docker) nên luồng thật chưa
 verify live ở đây — code test bằng OIDC mock (httpx MockTransport, xem
@@ -29,17 +34,17 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import access_log, config, db, rate_limit
-from ..schemas import ErrorResponse  # noqa: F401  (giữ response_model như auth.py)
+from .. import config, db, keycloak_admin, rate_limit
+from ..accounts_service import is_email_deleted
+from ..schemas import ErrorResponse  # noqa: F401  (giữ response_model như auth.py cũ)
 from ..tokens import issue_user_token
 
 logger = logging.getLogger("awing.backend.auth_keycloak")
 
 router = APIRouter()
 
-# Tên cookie lưu `state` chống login CSRF — DÙNG CHUNG tên với Google
-# (app/routers/auth.py::_STATE_COOKIE) theo thiết kế: một phiên đăng nhập
-# tại một thời điểm, cookie được xoá ở callback.
+# Tên cookie lưu `state` chống login CSRF. Trước BE 40c, Google dùng chung
+# tên này (app/routers/auth.py đã xoá); giờ chỉ còn Keycloak dùng.
 _STATE_COOKIE = "oauth_state"
 
 # Cache discovery document trong bộ nhớ (issuer không đổi khi chạy).
@@ -112,65 +117,6 @@ def get_discovery(client: httpx.Client) -> dict:
     _discovery_cache["at"] = now
     _discovery_cache["doc"] = doc
     return doc
-
-
-def upsert_oidc_user(conn: sqlite3.Connection, sub: str, email: str, name, picture):
-    """Link-by-email (kiến trúc Lead↔User §5): identity đã có → user đó;
-    email đã có user → link thêm identity; chưa có → tạo user mới.
-    Trả (user_row, created: bool). Tài khoản đã xoá (status='deleted')
-    thì từ chối — xoá là cuối cùng (NĐ 13), không tự hồi sinh.
-    """
-    email_norm = email.strip().lower()
-    row = conn.execute(
-        "SELECT u.* FROM user_identities i JOIN users u ON u.id = i.user_id "
-        "WHERE i.provider = 'oidc' AND i.provider_sub = ?",
-        (sub,),
-    ).fetchone()
-    if row is not None:
-        if row["status"] == "deleted":
-            return None, False
-        conn.execute(
-            "UPDATE users SET name = COALESCE(?, name), picture = COALESCE(?, picture), "
-            "last_login_at = datetime('now') WHERE id = ?",
-            (name, picture, row["id"]),
-        )
-        conn.commit()
-        return conn.execute("SELECT * FROM users WHERE id = ?", (row["id"],)).fetchone(), False
-    user = conn.execute("SELECT * FROM users WHERE email = ?", (email_norm,)).fetchone()
-    if user is not None:
-        if user["status"] == "deleted":
-            return None, False
-        conn.execute(
-            "INSERT OR IGNORE INTO user_identities (user_id, provider, provider_sub) "
-            "VALUES (?, 'oidc', ?)",
-            (user["id"], sub),
-        )
-        conn.execute(
-            "UPDATE users SET name = COALESCE(?, name), picture = COALESCE(?, picture), "
-            "last_login_at = datetime('now') WHERE id = ?",
-            (name, picture, user["id"]),
-        )
-        conn.commit()
-        access_log.log_identity_audit(
-            email_norm, "account_linked", {"provider": "oidc", "user_id": user["id"]}
-        )
-        return conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone(), False
-    cur = conn.execute(
-        "INSERT INTO users (email, name, picture, auth_provider, account_type, "
-        "email_verified, status, last_login_at) "
-        "VALUES (?, ?, ?, 'oidc', 'prospect', 1, 'active', datetime('now'))",
-        (email_norm, name, picture),
-    )
-    user_id = cur.lastrowid
-    conn.execute(
-        "INSERT INTO user_identities (user_id, provider, provider_sub) VALUES (?, 'oidc', ?)",
-        (user_id, sub),
-    )
-    conn.commit()
-    access_log.log_identity_audit(
-        email_norm, "account_created", {"provider": "oidc", "user_id": user_id}
-    )
-    return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone(), True
 
 
 @router.get("/api/auth/keycloak")
@@ -262,12 +208,11 @@ def auth_keycloak_callback(
         return _error(502, "OAUTH_USERINFO_FAILED", "Keycloak không trả đủ thông tin người dùng.")
     if userinfo.get("email_verified") is False:
         return _error(400, "OAUTH_EMAIL_UNVERIFIED", "Email Keycloak chưa được xác minh.")
-    user, _created = upsert_oidc_user(
-        conn, sub, email, userinfo.get("name"), userinfo.get("picture")
-    )
-    if user is None:
+    # BE 40c: tài khoản đã xoá thì không tự hồi sinh bằng OIDC.
+    if is_email_deleted(conn, email):
         return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
-    token_jwt = issue_user_token(user["id"], user["email"], user["account_type"] or "prospect")
+    account_type = keycloak_admin.account_type_from_userinfo(userinfo)
+    token_jwt = issue_user_token(sub, email.strip().lower(), account_type)
     frontend = config.FRONTEND_ORIGINS[0] if config.FRONTEND_ORIGINS else "http://localhost:3000"
     response = RedirectResponse(f"{frontend}/?auth_token={token_jwt}")
     response.delete_cookie(_STATE_COOKIE, path="/")

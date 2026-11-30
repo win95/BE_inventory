@@ -37,20 +37,22 @@ def _insert(table: str, columns: tuple[str, ...], values: tuple) -> None:
 
 def log_data_access(
     email: str | None,
-    user_id: int | None,
     lead_id: int | None,
     endpoint: str,
     filters: dict | None = None,
 ) -> None:
-    """Ghi 1 dòng lịch sử truy cập Data API. Guest (không email) thì bỏ qua."""
+    """Ghi 1 dòng lịch sử truy cập Data API. Guest (không email) thì bỏ qua.
+
+    BE 40c: không còn user_id (BE không lưu user) — lịch sử key bằng
+    email + lead_id.
+    """
     if not email:
         return
     _insert(
         "data_access_log",
-        ("email", "user_id", "lead_id", "endpoint", "filters_json"),
+        ("email", "lead_id", "endpoint", "filters_json"),
         (
             email.strip().lower(),
-            user_id,
             lead_id,
             endpoint,
             json.dumps(filters or {}, ensure_ascii=False),
@@ -60,7 +62,6 @@ def log_data_access(
 
 def log_document_view(
     email: str | None,
-    user_id: int | None,
     lead_id: int | None,
     resource_type: str | None,
     resource_slug: str | None,
@@ -69,8 +70,8 @@ def log_document_view(
         return
     _insert(
         "document_views",
-        ("email", "user_id", "lead_id", "resource_type", "resource_slug"),
-        (email.strip().lower(), user_id, lead_id, resource_type, resource_slug),
+        ("email", "lead_id", "resource_type", "resource_slug"),
+        (email.strip().lower(), lead_id, resource_type, resource_slug),
     )
 
 
@@ -84,8 +85,3 @@ def log_identity_audit(actor_email: str, action: str, detail: dict | None = None
             json.dumps(detail or {}, ensure_ascii=False),
         ),
     )
-
-
-def user_row(conn: sqlite3.Connection, user_id: int):
-    """Đọc 1 user theo id (dùng chung cho các router /v1/me/*)."""
-    return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()

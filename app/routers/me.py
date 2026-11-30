@@ -1,12 +1,18 @@
-"""Tài khoản của tôi — /v1/me/* (BE 41-42, ACC-02, NĐ 13/2023).
+"""Tài khoản của tôi — /v1/me/* (BE 41-42, ACC-02, NĐ 13/2023; BE 40c).
 
-Tất cả endpoint ở đây yêu cầu tầng TÀI KHOẢN (JWT type="user" hoặc JWT
-Google cũ): không token → 401, token lead → 403, token giả → 401.
-Tier suy từ token ở server (tiers.resolve_identity), kiểm tra trước khi
-truy vấn — FE chỉ ẩn/hiện.
+BE 40c: Keycloak làm hết identity, BE không lưu user nữa.
 
-Đọc theo email HOẶC user_id: dòng ghi trước chuyển đổi chỉ có email, dòng
-sau chuyển đổi có user_id — đọc cả hai cách đều ra một tập (kiến trúc §2).
+Tất cả endpoint ở đây yêu cầu tầng TÀI KHOẢN (JWT type="user"): không
+token → 401, token lead → 403, token giả → 401. Tier suy từ token ở
+server (tiers.resolve_identity), kiểm tra trước khi truy vấn — FE chỉ
+ẩn/hiện. Tài khoản đã xoá (bảng deleted_accounts) thì token hết hiệu lực
+ngay — kiểm tra ở `_require_account` (không còn bảng users để tra status).
+
+Hồ sơ: Keycloak user attributes là nguồn thật (phone/company/industry/
+brand/regions, regions = đa trị); trường nào Keycloak chưa có thì
+fallback từ lead đã link (mirror). Mọi bảng BE (grants/views/history/
+docs/registrations/applications/newsletter) key bằng EMAIL — không còn
+cột user_id nào (sub UUID không nhét được vào INTEGER).
 """
 
 import csv
@@ -17,11 +23,13 @@ import json
 import logging
 import sqlite3
 
+import jwt
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import access_log, config, db, rate_limit
-from ..data_api.tiers import InvalidTokenError, resolve_identity
+from .. import access_log, config, db, keycloak_admin, rate_limit
+from ..data_api.tiers import Identity, InvalidTokenError, resolve_identity
+from ..keycloak_admin import KeycloakUnavailable
 from ..schemas import MePatchPayload, SavedViewCreatePayload
 
 logger = logging.getLogger("awing.backend.me")
@@ -40,14 +48,15 @@ def _error(status: int, code: str, message: str, details: dict | None = None):
 
 
 def _require_account(request: Request, conn: sqlite3.Connection):
-    """Trả (user_row, None) khi là tài khoản hợp lệ; (None, response lỗi)
+    """Trả (identity, None) khi là tài khoản hợp lệ; (None, response lỗi)
     khi không. Lead token → 403 (không vào được /account — phải đăng ký
-    xong mới có user token, kiến trúc §7)."""
+    xong mới có user token, kiến trúc §7). Tài khoản đã xoá (tombstone
+    deleted_accounts) → 401."""
     try:
         identity = resolve_identity(request, conn)
     except InvalidTokenError as exc:
         return None, _error(401, "INVALID_TOKEN", str(exc))
-    if identity.tier != "account" or identity.user_id is None:
+    if identity.tier != "account" or not identity.keycloak_sub or not identity.email:
         if identity.tier == "lead":
             return None, _error(
                 403,
@@ -55,49 +64,114 @@ def _require_account(request: Request, conn: sqlite3.Connection):
                 "Cần tài khoản người dùng — token lead không vào được /account.",
             )
         return None, _error(401, "INVALID_TOKEN", "Cần đăng nhập bằng tài khoản.")
-    user = conn.execute("SELECT * FROM users WHERE id = ?", (identity.user_id,)).fetchone()
-    if user is None:
-        return None, _error(401, "INVALID_TOKEN", "Token không gắn với người dùng nào.")
-    return user, None
+    deleted = conn.execute(
+        "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?",
+        (identity.keycloak_sub,),
+    ).fetchone()
+    if deleted is not None:
+        return None, _error(401, "INVALID_TOKEN", "Tài khoản đã xoá.")
+    return identity, None
 
 
-def _profile(conn: sqlite3.Connection, user) -> dict:
-    """Hồ sơ: users là nguồn thật (P4); trường liên hệ chưa có trên users
-    thì fallback từ lead đã link (user Google cũ)."""
-    lead = None
-    if user["lead_id"]:
-        lead = conn.execute("SELECT * FROM leads WHERE id = ?", (user["lead_id"],)).fetchone()
+def _lead_for_identity(conn: sqlite3.Connection, identity: Identity):
+    """Lead đã link với tài khoản này (theo sub), fallback là lead mới
+    nhất cùng email (dùng làm mirror hồ sơ khi Keycloak chưa có attrs)."""
+    lead = conn.execute(
+        "SELECT * FROM leads WHERE converted_keycloak_sub = ?",
+        (identity.keycloak_sub,),
+    ).fetchone()
+    if lead is not None:
+        return lead
+    return conn.execute(
+        "SELECT * FROM leads WHERE email = ? ORDER BY id DESC LIMIT 1",
+        (identity.email,),
+    ).fetchone()
+
+
+def _kc_user(identity: Identity) -> dict | None:
+    """User Keycloak (best-effort): Keycloak lỗi thì trả None để hồ sơ
+    fallback sang lead mirror — đọc hồ sơ không được fail vì KC lag."""
+    try:
+        return keycloak_admin.get_user(identity.keycloak_sub)
+    except KeycloakUnavailable:
+        logger.warning(
+            "GET /v1/me: không đọc được Keycloak user %s, dùng lead mirror",
+            identity.keycloak_sub,
+        )
+        return None
+
+
+def _attr(attrs: dict | None, key: str):
+    """Giá trị đầu tiên của 1 Keycloak attribute (list[str])."""
+    if not attrs:
+        return None
+    values = attrs.get(key)
+    if isinstance(values, list):
+        return values[0] if values else None
+    return values
+
+
+def _profile(
+    conn: sqlite3.Connection,
+    identity: Identity,
+    account_type: str = "prospect",
+) -> dict:
+    """Hồ sơ: Keycloak attributes là nguồn thật; trường liên hệ chưa có
+    trên Keycloak thì fallback từ lead đã link. account_type lấy từ claim
+    trong BE JWT (caller truyền vào)."""
+    email_norm = (identity.email or "").strip().lower()
+    kc = _kc_user(identity)
+    attrs = (kc or {}).get("attributes") or {}
+    lead = _lead_for_identity(conn, identity)
     grants = conn.execute(
         "SELECT dimension, value, source, granted_at FROM unlock_grants "
         "WHERE email = ? ORDER BY dimension, value",
-        (user["email"],),
-    ).fetchall()
-    identities = conn.execute(
-        "SELECT provider, created_at FROM user_identities WHERE user_id = ?",
-        (user["id"],),
+        (email_norm,),
     ).fetchall()
     try:
-        regions = json.loads(user["regions"] or (lead["regions"] if lead else None) or "[]")
+        if attrs.get("regions"):
+            raw_regions = attrs["regions"]
+            regions = list(raw_regions) if isinstance(raw_regions, list) else [raw_regions]
+        else:
+            regions = json.loads((lead["regions"] if lead else None) or "[]")
     except (ValueError, TypeError):
         regions = []
+    if isinstance(regions, str):
+        regions = [regions]
+    created_at = None
+    if kc is not None and kc.get("createdTimestamp"):
+        created_at = datetime.datetime.fromtimestamp(
+            kc["createdTimestamp"] / 1000, datetime.timezone.utc
+        ).isoformat()
+    elif lead is not None:
+        created_at = lead["created_at"]
+    email_verified = bool(kc.get("emailVerified")) if kc is not None else bool(
+        lead["verified"] if lead is not None else False
+    )
+    status = "active"
+    if kc is not None and not kc.get("enabled", True):
+        status = "deleted"
     return {
-        "id": user["id"],
-        "email": user["email"],
-        "name": user["name"],
-        "picture": user["picture"],
-        "phone": user["phone"] or (lead["phone"] if lead else None),
-        "company": user["company"] or (lead["company"] if lead else None),
-        "industry": user["industry"] or (lead["industry"] if lead else None),
-        "brand": user["brand"] or (lead["brand"] if lead else None),
+        "id": identity.keycloak_sub,
+        "email": email_norm,
+        "name": (kc or {}).get("firstName")
+        or (kc or {}).get("username")
+        or (lead["name"] if lead else None),
+        "picture": _attr(attrs, "picture"),
+        "phone": _attr(attrs, "phone") or (lead["phone"] if lead else None),
+        "company": _attr(attrs, "company") or (lead["company"] if lead else None),
+        "industry": _attr(attrs, "industry")
+        or (lead["industry"] if lead else None),
+        "brand": _attr(attrs, "brand") or (lead["brand"] if lead else None),
         "regions": regions,
-        "notes": user["notes"] or (lead["notes"] if lead else None),
-        "authProvider": user["auth_provider"],
-        "accountType": user["account_type"],
-        "emailVerified": bool(user["email_verified"]),
-        "status": user["status"],
-        "leadId": user["lead_id"],
-        "createdAt": user["created_at"],
-        "lastLoginAt": user["last_login_at"],
+        "notes": _attr(attrs, "notes") or (lead["notes"] if lead else None),
+        "authProvider": "keycloak",
+        "accountType": account_type,
+        "emailVerified": email_verified,
+        "status": status,
+        "leadId": lead["id"] if lead else None,
+        "createdAt": created_at,
+        "lastLoginAt": None,  # BE 40c: BE không còn theo dõi last login (Keycloak giữ)
         "lead": (
             {
                 "id": lead["id"],
@@ -116,9 +190,16 @@ def _profile(conn: sqlite3.Connection, user) -> dict:
             }
             for g in grants
         ],
-        "identities": [
-            {"provider": i["provider"], "createdAt": i["created_at"]} for i in identities
-        ],
+        "identities": (
+            [
+                {
+                    "provider": "keycloak",
+                    "createdAt": created_at,
+                }
+            ]
+            if kc is not None
+            else []
+        ),
     }
 
 
@@ -126,12 +207,28 @@ def _page(limit: int, offset: int) -> tuple[int, int]:
     return max(1, min(_PAGE_LIMIT_MAX, limit)), max(0, offset)
 
 
+def _account_type_from_request(request: Request) -> str:
+    """account_type từ claim trong BE JWT (đã xác thực ở _require_account
+    nên ở đây chỉ giải mã lại để lấy claim, không xác thực lại)."""
+    try:
+        auth = request.headers.get("Authorization", "")
+        payload = jwt.decode(auth[7:], config.JWT_SECRET, algorithms=["HS256"])
+        return payload.get("account_type") or "prospect"
+    except Exception:  # noqa: BLE001
+        return "prospect"
+
+
 @router.get("/v1/me")
 def get_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn)):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
-    return _profile(conn, user)
+    profile = _profile(conn, identity, _account_type_from_request(request))
+    if profile["status"] == "deleted":
+        # User bị disable trên Keycloak (không qua DELETE /v1/me) — token
+        # hết hiệu lực ngay khi KC đọc được.
+        return _error(401, "INVALID_TOKEN", "Tài khoản đã xoá.")
+    return profile
 
 
 @router.patch("/v1/me")
@@ -140,14 +237,15 @@ def patch_me(
     request: Request,
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     if rate_limit.limited(
-        f"me-patch:user:{user['id']}", config.ME_PATCH_RATE_LIMIT_PER_MINUTE
+        f"me-patch:user:{identity.keycloak_sub}",
+        config.ME_PATCH_RATE_LIMIT_PER_MINUTE,
     ):
         return _error(429, "RATE_LIMITED", "Sửa hồ sơ quá nhanh, thử lại sau 1 phút.")
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     updates: dict[str, object] = {}
     if payload.name is not None:
         updates["name"] = payload.name
@@ -163,21 +261,42 @@ def patch_me(
         updates["regions"] = json.dumps(payload.regions, ensure_ascii=False)
     if payload.notes is not None:
         updates["notes"] = payload.notes
+    lead = _lead_for_identity(conn, identity)
+    lead_id = lead["id"] if lead else None
+    # 1. Keycloak attributes là nguồn thật — cập nhật TRƯỚC (lỗi thì 503,
+    #    không ghi DB nửa vời).
+    if updates:
+        kc_attrs: dict = {}
+        for key in ("phone", "company", "industry", "brand", "notes"):
+            if key in updates:
+                kc_attrs[key] = [updates[key]]
+        if "regions" in updates:
+            kc_attrs["regions"] = list(payload.regions or [])
+        try:
+            keycloak_admin.update_user_attributes(
+                identity.keycloak_sub,
+                kc_attrs,
+                name=payload.name,
+            )
+        except KeycloakUnavailable:
+            return _error(
+                503,
+                "KEYCLOAK_UNAVAILABLE",
+                "Dịch vụ hồ sơ chưa sẵn sàng, thử lại sau.",
+            )
+    # 2. Mirror sang lead đã link + consents + grants + CRM (1 transaction).
     try:
-        if updates:
-            assignments = ", ".join(f"{col} = ?" for col in updates)
-            conn.execute(
-                f"UPDATE users SET {assignments} WHERE id = ?",
-                (*updates.values(), user["id"]),
-            )
-        lead_id = user["lead_id"]
         if lead_id:
-            # Mirror sang lead đã link (P4): cùng các cột hồ sơ.
-            assignments = ", ".join(f"{col} = ?" for col in updates)
-            conn.execute(
-                f"UPDATE leads SET {assignments} WHERE id = ?",
-                (*updates.values(), lead_id),
-            )
+            # Mirror sang lead đã link: cùng các cột hồ sơ (trừ name —
+            # leads.name là tên lead, PATCH /v1/me đổi tên tài khoản
+            # không ghi đè tên lead gốc; các cột còn lại mirror như cũ).
+            mirror = {k: v for k, v in updates.items() if k != "name"}
+            if mirror:
+                assignments = ", ".join(f"{col} = ?" for col in mirror)
+                conn.execute(
+                    f"UPDATE leads SET {assignments} WHERE id = ?",
+                    (*mirror.values(), lead_id),
+                )
             if payload.consentMarketing is not None:
                 conn.execute(
                     "UPDATE leads SET consent_marketing = ? WHERE id = ?",
@@ -195,17 +314,17 @@ def patch_me(
         if payload.industry is not None:
             conn.execute(
                 "INSERT OR IGNORE INTO unlock_grants "
-                "(email, dimension, value, source, lead_id, user_id) "
-                "VALUES (?, 'industry', ?, 'profile_patch', ?, ?)",
-                (email_norm, payload.industry, lead_id, user["id"]),
+                "(email, dimension, value, source, lead_id) "
+                "VALUES (?, 'industry', ?, 'profile_patch', ?)",
+                (email_norm, payload.industry, lead_id),
             )
         if payload.regions is not None:
             for region in payload.regions:
                 conn.execute(
                     "INSERT OR IGNORE INTO unlock_grants "
-                    "(email, dimension, value, source, lead_id, user_id) "
-                    "VALUES (?, 'region', ?, 'profile_patch', ?, ?)",
-                    (email_norm, str(region), lead_id, user["id"]),
+                    "(email, dimension, value, source, lead_id) "
+                    "VALUES (?, 'region', ?, 'profile_patch', ?)",
+                    (email_norm, str(region), lead_id),
                 )
         if lead_id:
             # Queue CRM TRONG CÙNG transaction (INSERT trực tiếp — xem
@@ -214,10 +333,11 @@ def patch_me(
                 "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
                 (
                     "lead_profile_updated",
-                    user["id"],
+                    lead_id,
                     json.dumps(
                         {
-                            "account_id": user["id"],
+                            "account_id": identity.keycloak_sub,
+                            "keycloak_sub": identity.keycloak_sub,
                             "lead_id": lead_id,
                             "email": email_norm,
                             "updates": {k: (v if not isinstance(v, str) else v) for k, v in updates.items()},
@@ -230,10 +350,9 @@ def patch_me(
         conn.commit()
     except Exception:
         conn.rollback()
-        logger.exception("PATCH /v1/me user #%s thất bại", user["id"])
+        logger.exception("PATCH /v1/me %s thất bại", identity.keycloak_sub)
         return _error(500, "INTERNAL_ERROR", "Lỗi hệ thống, thử lại sau.")
-    fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone()
-    return _profile(conn, fresh)
+    return _profile(conn, identity, _account_type_from_request(request))
 
 
 @router.get("/v1/me/views")
@@ -243,19 +362,19 @@ def list_views(
     offset: int = Query(0, ge=0),
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     rows = conn.execute(
-        "SELECT * FROM saved_views WHERE user_id = ? OR (user_id IS NULL AND email = ?) "
+        "SELECT * FROM saved_views WHERE email = ? "
         "ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
-        (user["id"], email_norm, limit, offset),
+        (email_norm, limit, offset),
     ).fetchall()
     total = conn.execute(
-        "SELECT COUNT(*) AS n FROM saved_views WHERE user_id = ? OR (user_id IS NULL AND email = ?)",
-        (user["id"], email_norm),
+        "SELECT COUNT(*) AS n FROM saved_views WHERE email = ?",
+        (email_norm,),
     ).fetchone()["n"]
     return {
         "views": [
@@ -280,19 +399,19 @@ def create_view(
     request: Request,
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     if not isinstance(payload.filters, dict):
         return _error(400, "INVALID_FILTERS", "filters phải là một object JSON.")
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
+    lead = _lead_for_identity(conn, identity)
     cur = conn.execute(
-        "INSERT INTO saved_views (email, user_id, lead_id, name, filters_json) "
-        "VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO saved_views (email, lead_id, name, filters_json) "
+        "VALUES (?, ?, ?, ?)",
         (
             email_norm,
-            user["id"],
-            user["lead_id"],
+            lead["id"] if lead else None,
             payload.name,
             json.dumps(payload.filters, ensure_ascii=False),
         ),
@@ -314,13 +433,13 @@ def delete_view(
     request: Request,
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     cur = conn.execute(
-        "DELETE FROM saved_views WHERE id = ? AND (user_id = ? OR (user_id IS NULL AND email = ?))",
-        (view_id, user["id"], email_norm),
+        "DELETE FROM saved_views WHERE id = ? AND email = ?",
+        (view_id, email_norm),
     )
     conn.commit()
     if cur.rowcount == 0:
@@ -335,19 +454,19 @@ def list_history(
     offset: int = Query(0, ge=0),
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     rows = conn.execute(
         "SELECT endpoint, filters_json, viewed_at FROM data_access_log "
-        "WHERE email = ? OR user_id = ? ORDER BY viewed_at DESC, id DESC LIMIT ? OFFSET ?",
-        (email_norm, user["id"], limit, offset),
+        "WHERE email = ? ORDER BY viewed_at DESC, id DESC LIMIT ? OFFSET ?",
+        (email_norm, limit, offset),
     ).fetchall()
     total = conn.execute(
-        "SELECT COUNT(*) AS n FROM data_access_log WHERE email = ? OR user_id = ?",
-        (email_norm, user["id"]),
+        "SELECT COUNT(*) AS n FROM data_access_log WHERE email = ?",
+        (email_norm,),
     ).fetchone()["n"]
     return {
         "history": [
@@ -371,19 +490,19 @@ def list_documents(
     offset: int = Query(0, ge=0),
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     rows = conn.execute(
         "SELECT resource_type, resource_slug, viewed_at FROM document_views "
-        "WHERE email = ? OR user_id = ? ORDER BY viewed_at DESC, id DESC LIMIT ? OFFSET ?",
-        (email_norm, user["id"], limit, offset),
+        "WHERE email = ? ORDER BY viewed_at DESC, id DESC LIMIT ? OFFSET ?",
+        (email_norm, limit, offset),
     ).fetchall()
     total = conn.execute(
-        "SELECT COUNT(*) AS n FROM document_views WHERE email = ? OR user_id = ?",
-        (email_norm, user["id"]),
+        "SELECT COUNT(*) AS n FROM document_views WHERE email = ?",
+        (email_norm,),
     ).fetchone()["n"]
     return {
         "documents": [
@@ -407,16 +526,16 @@ def list_registrations(
     offset: int = Query(0, ge=0),
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     rows = conn.execute(
         "SELECT id, event_slug, event_title, name, phone, created_at "
-        "FROM event_registrations WHERE user_id = ? OR email = ? "
+        "FROM event_registrations WHERE email = ? "
         "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-        (user["id"], email_norm, limit, offset),
+        (email_norm, limit, offset),
     ).fetchall()
     return {
         "registrations": [
@@ -442,16 +561,16 @@ def list_applications(
     offset: int = Query(0, ge=0),
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     rows = conn.execute(
         "SELECT id, job_slug, name, file_name, file_size, created_at "
-        "FROM job_applications WHERE user_id = ? OR email = ? "
+        "FROM job_applications WHERE email = ? "
         "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
-        (user["id"], email_norm, limit, offset),
+        (email_norm, limit, offset),
     ).fetchall()
     return {
         "applications": [
@@ -472,10 +591,10 @@ def list_applications(
 
 @router.get("/v1/me/newsletter")
 def get_newsletter(request: Request, conn: sqlite3.Connection = Depends(db.get_conn)):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
-    email_norm = (user["email"] or "").strip().lower()
+    email_norm = (identity.email or "").strip().lower()
     row = conn.execute(
         "SELECT status, locale, confirmed_at FROM newsletter_subscribers WHERE email = ?",
         (email_norm,),
@@ -490,11 +609,13 @@ def get_newsletter(request: Request, conn: sqlite3.Connection = Depends(db.get_c
     }
 
 
-def _export_aggregate(conn: sqlite3.Connection, user) -> dict:
+def _export_aggregate(
+    conn: sqlite3.Connection, identity: Identity, account_type: str = "prospect"
+) -> dict:
     """Tổng hợp toàn bộ dữ liệu cá nhân (NĐ 13): hồ sơ, đồng ý, view,
     lịch sử, tài liệu, đăng ký, hồ sơ ứng tuyển, newsletter."""
-    email_norm = (user["email"] or "").strip().lower()
-    profile = _profile(conn, user)
+    email_norm = (identity.email or "").strip().lower()
+    profile = _profile(conn, identity, account_type)
     consents = conn.execute(
         "SELECT purpose, granted, source, created_at FROM consents "
         "WHERE email = ? ORDER BY created_at DESC, id DESC LIMIT ?",
@@ -502,28 +623,28 @@ def _export_aggregate(conn: sqlite3.Connection, user) -> dict:
     ).fetchall()
     views = conn.execute(
         "SELECT name, filters_json, created_at FROM saved_views "
-        "WHERE user_id = ? OR (user_id IS NULL AND email = ?) LIMIT ?",
-        (user["id"], email_norm, _EXPORT_LIST_CAP),
+        "WHERE email = ? LIMIT ?",
+        (email_norm, _EXPORT_LIST_CAP),
     ).fetchall()
     history = conn.execute(
         "SELECT endpoint, filters_json, viewed_at FROM data_access_log "
-        "WHERE email = ? OR user_id = ? ORDER BY viewed_at DESC LIMIT ?",
-        (email_norm, user["id"], _EXPORT_LIST_CAP),
+        "WHERE email = ? ORDER BY viewed_at DESC LIMIT ?",
+        (email_norm, _EXPORT_LIST_CAP),
     ).fetchall()
     documents = conn.execute(
         "SELECT resource_type, resource_slug, viewed_at FROM document_views "
-        "WHERE email = ? OR user_id = ? ORDER BY viewed_at DESC LIMIT ?",
-        (email_norm, user["id"], _EXPORT_LIST_CAP),
+        "WHERE email = ? ORDER BY viewed_at DESC LIMIT ?",
+        (email_norm, _EXPORT_LIST_CAP),
     ).fetchall()
     registrations = conn.execute(
         "SELECT event_slug, event_title, created_at FROM event_registrations "
-        "WHERE user_id = ? OR email = ? LIMIT ?",
-        (user["id"], email_norm, _EXPORT_LIST_CAP),
+        "WHERE email = ? LIMIT ?",
+        (email_norm, _EXPORT_LIST_CAP),
     ).fetchall()
     applications = conn.execute(
         "SELECT job_slug, file_name, file_size, created_at FROM job_applications "
-        "WHERE user_id = ? OR email = ? LIMIT ?",
-        (user["id"], email_norm, _EXPORT_LIST_CAP),
+        "WHERE email = ? LIMIT ?",
+        (email_norm, _EXPORT_LIST_CAP),
     ).fetchall()
     newsletter = conn.execute(
         "SELECT status, locale, confirmed_at FROM newsletter_subscribers WHERE email = ?",
@@ -579,12 +700,12 @@ def export_me(
     format: str = Query("json"),
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
     if format not in ("json", "csv"):
         return _error(400, "INVALID_FORMAT", "format chỉ nhận json|csv.")
-    data = _export_aggregate(conn, user)
+    data = _export_aggregate(conn, identity, _account_type_from_request(request))
     if format == "json":
         return data
     # CSV phẳng: section, field, value (tối đa _EXPORT_LIST_CAP dòng/nhóm).
@@ -616,35 +737,44 @@ def export_me(
 
 @router.delete("/v1/me")
 def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn)):
-    """Xoá tài khoản (NĐ 13): soft delete + ẩn danh hoá, không DELETE row
-    (giữ toàn vẹn FK + nhật ký pháp lý).
+    """Xoá tài khoản (NĐ 13): xoá user Keycloak + ẩn danh hoá dữ liệu BE.
 
-    - users: status='deleted', email/name/phone → ẩn danh (hash), xoá
-      google_sub/password_hash/picture + user_identities.
-    - leads đã link: ẩn danh tương tự (giữ converted_account_id).
-    - grants/views/history/docs: XOÁ hẳn.
-    - consents: GIỮ LẠI dạng ẩn danh (nghĩa vụ lưu nhật ký đồng ý).
-    - newsletter/event/job/contact: ẩn danh email/tên/SĐT, unlink user_id.
-    - export_jobs của người này: xoá row + file (sau commit, best-effort).
+    - Keycloak: DELETE user qua Admin API TRƯỚC (lỗi → 503, DB chưa
+      đụng tới). Đã xoá rồi (404) thì coi như xong.
+    - BE: ghi tombstone vào `deleted_accounts` (token cũ hết hiệu lực
+      ngay + chặn tạo lại tài khoản bằng email này); lead đã link ẩn
+      danh hoá (giữ converted_keycloak_sub); grants/views/history/docs:
+      XOÁ hẳn; consents GIỮ LẠI dạng ẩn danh (nghĩa vụ lưu nhật ký đồng
+      ý); newsletter/event/job/contact: ẩn danh email/tên/SĐT;
+      export_jobs của người này: xoá row + file (sau commit, best-effort).
     - CRM nhận DELETE qua crm_outbox.
-    Token hiện tại hết hiệu lực ngay (tiers từ chối status='deleted').
     """
-    user, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn)
     if err is not None:
         return err
-    user_id = user["id"]
-    email_norm = (user["email"] or "").strip().lower()
+    keycloak_sub = identity.keycloak_sub
+    email_norm = (identity.email or "").strip().lower()
+    lead = _lead_for_identity(conn, identity)
+    lead_id = lead["id"] if lead else None
+    try:
+        keycloak_admin.delete_user(keycloak_sub)
+    except KeycloakUnavailable:
+        return _error(
+            503,
+            "KEYCLOAK_UNAVAILABLE",
+            "Dịch vụ xoá tài khoản chưa sẵn sàng, thử lại sau.",
+        )
     anon = (
         "deleted-"
-        + hashlib.sha256(f"{user_id}:{email_norm}:{config.JWT_SECRET}".encode()).hexdigest()[:16]
+        + hashlib.sha256(f"{keycloak_sub}:{email_norm}:{config.JWT_SECRET}".encode()).hexdigest()[:16]
         + "@anonymized.local"
     )
     # Thu thập file cá nhân để xoá sau commit (CV + file export).
     cv_files = [
         r["file_path"]
         for r in conn.execute(
-            "SELECT file_path FROM job_applications WHERE user_id = ? OR email = ?",
-            (user_id, email_norm),
+            "SELECT file_path FROM job_applications WHERE email = ?",
+            (email_norm,),
         ).fetchall()
     ]
     export_files = [
@@ -656,35 +786,24 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
     ]
     try:
         conn.execute(
-            "UPDATE users SET status = 'deleted', email = ?, name = NULL, picture = NULL, "
-            "google_sub = NULL, password_hash = NULL, phone = NULL, company = NULL, "
-            "industry = NULL, brand = NULL, regions = NULL, notes = NULL WHERE id = ?",
-            (anon, user_id),
+            "INSERT INTO deleted_accounts (keycloak_sub, email) VALUES (?, ?)",
+            (keycloak_sub, email_norm),
         )
-        conn.execute("DELETE FROM user_identities WHERE user_id = ?", (user_id,))
         # Lead: name/phone/company là NOT NULL (schema R1) nên ẩn danh
         # bằng placeholder, không NULL được.
         conn.execute(
             "UPDATE leads SET email = ?, name = '[Đã xoá]', phone = '', company = '', "
             "brand = NULL, regions = NULL, notes = NULL, message = NULL, utm = NULL "
-            "WHERE converted_account_id = ? OR id = ?",
-            (anon, user_id, user["lead_id"] or -1),
+            "WHERE converted_keycloak_sub = ?",
+            (anon, keycloak_sub),
         )
-        conn.execute(
-            "DELETE FROM unlock_grants WHERE email = ? OR user_id = ?", (email_norm, user_id)
-        )
-        conn.execute(
-            "DELETE FROM saved_views WHERE email = ? OR user_id = ?", (email_norm, user_id)
-        )
-        conn.execute(
-            "DELETE FROM data_access_log WHERE email = ? OR user_id = ?", (email_norm, user_id)
-        )
-        conn.execute(
-            "DELETE FROM document_views WHERE email = ? OR user_id = ?", (email_norm, user_id)
-        )
+        conn.execute("DELETE FROM unlock_grants WHERE email = ?", (email_norm,))
+        conn.execute("DELETE FROM saved_views WHERE email = ?", (email_norm,))
+        conn.execute("DELETE FROM data_access_log WHERE email = ?", (email_norm,))
+        conn.execute("DELETE FROM document_views WHERE email = ?", (email_norm,))
         conn.execute("UPDATE consents SET email = ? WHERE email = ?", (anon, email_norm))
         conn.execute(
-            "UPDATE newsletter_subscribers SET email = ?, user_id = NULL WHERE email = ?",
+            "UPDATE newsletter_subscribers SET email = ? WHERE email = ?",
             (anon, email_norm),
         )
         # Mỗi bảng có NOT NULL khác nhau nên viết riêng, không dùng vòng lặp:
@@ -692,17 +811,17 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
         # message đều NOT NULL (message là nội dung cá nhân → xoá trắng).
         conn.execute(
             "UPDATE event_registrations SET email = ?, name = '[Đã xoá]', "
-            "phone = NULL, user_id = NULL WHERE email = ?",
+            "phone = NULL WHERE email = ?",
             (anon, email_norm),
         )
         conn.execute(
             "UPDATE job_applications SET email = ?, name = '[Đã xoá]', "
-            "phone = NULL, user_id = NULL WHERE email = ?",
+            "phone = NULL WHERE email = ?",
             (anon, email_norm),
         )
         conn.execute(
             "UPDATE contact_messages SET email = ?, name = '[Đã xoá]', "
-            "phone = '', message = '', user_id = NULL WHERE email = ?",
+            "phone = '', message = '' WHERE email = ?",
             (anon, email_norm),
         )
         conn.execute("DELETE FROM export_jobs WHERE owner_key = ?", (email_norm,))
@@ -710,9 +829,14 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
             "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
             (
                 "account_deleted",
-                user_id,
+                lead_id or 0,
                 json.dumps(
-                    {"account_id": user_id, "email_hash": anon, "type": "DELETE"},
+                    {
+                        "account_id": keycloak_sub,
+                        "keycloak_sub": keycloak_sub,
+                        "email_hash": anon,
+                        "type": "DELETE",
+                    },
                     ensure_ascii=False,
                 ),
             ),
@@ -720,9 +844,11 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
         conn.commit()
     except Exception:
         conn.rollback()
-        logger.exception("DELETE /v1/me user #%s thất bại", user_id)
+        logger.exception("DELETE /v1/me %s thất bại", keycloak_sub)
         return _error(500, "INTERNAL_ERROR", "Lỗi hệ thống, thử lại sau.")
-    access_log.log_identity_audit(email_norm, "account_deleted", {"user_id": user_id})
+    access_log.log_identity_audit(
+        email_norm, "account_deleted", {"keycloak_sub": keycloak_sub}
+    )
     # Xoá file cá nhân sau commit (best-effort — lỗi thì ghi log, không
     # làm hỏng response; file mồ côi không chứa email thật sau khi DB
     # đã ẩn danh, nhưng xoá vẫn đúng hơn).

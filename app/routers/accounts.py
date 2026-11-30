@@ -1,40 +1,51 @@
-"""Đăng ký tài khoản từ lead (BE 40, ACC-01) + đăng nhập mật khẩu (BE 39).
+"""Đăng ký tài khoản từ lead (BE 40, ACC-01) + đăng nhập mật khẩu (BE 39; BE 40c).
 
-POST /v1/accounts — chuyển đổi lead → user trong MỘT transaction: link
-user theo email (không tạo trùng) + set converted + backfill user_id theo
-email + seed grants + queue CRM account_created (UPDATE) + audit. Logic
-chuyển đổi nằm ở app/accounts_service.py::convert_lead — endpoint này và
-pipeline sau OTP verify (BE 40b) cùng gọi, không copy logic.
+BE 40c: Keycloak làm hết identity, BE không lưu user nữa.
 
-Đăng nhập mật khẩu dùng hash argon2id (tran chốt 30/11/2026, xem
-app/passwords.py). Sai mật khẩu/không có tài khoản đều → 401
-INVALID_CREDENTIALS (không lộ user tồn tại hay không); tài khoản chưa đặt
-mật khẩu → 401 PASSWORD_NOT_SET.
+POST /v1/accounts — chuyển đổi lead → tài khoản Keycloak trong MỘT
+transaction DB (link lead bằng converted_keycloak_sub + seed grants +
+queue CRM account_created UPDATE + audit). Logic chuyển đổi nằm ở
+app/accounts_service.py::convert_lead — endpoint này và pipeline sau OTP
+verify (BE 40b) cùng gọi, không copy logic.
+
+POST /v1/auth/login — BE kiểm tra mật khẩu bằng cách gọi Keycloak token
+endpoint với grant `password` (direct grant, client awing-web) rồi gọi
+userinfo để lấy email + roles → phát BE JWT 24h. BE không hash mật khẩu
+nữa. Direct grant đã deprecated ở OAuth 2.1 — chọn mẫu này để giữ nguyên
+form đăng nhập của FE (xem docs/r2-3-auth.md §BE 40c); phương án thay thế
+là redirect sang trang đăng nhập Keycloak (luồng OIDC đã có).
+
+Sai mật khẩu / user không có credential mật khẩu / không có tài khoản
+đều → 401 INVALID_CREDENTIALS (không lộ user tồn tại hay không).
+Keycloak chưa cấu hình hoặc gọi lỗi → 503 KEYCLOAK_UNAVAILABLE.
 
 Luật gộp (kiến trúc Lead↔User §5):
-- Lead đã xác thực + chưa có user + có password → tạo user mới với
-  password_hash (argon2id).
-- Lead đã xác thực + chưa có user + không password → tạo tài khoản chưa
-  đặt mật khẩu (password_hash NULL); đăng nhập mật khẩu trả 401
-  PASSWORD_NOT_SET cho tới khi đặt mật khẩu (qua link kích hoạt).
+- Lead đã xác thực + chưa có user Keycloak + có password → tạo user mới
+  qua Admin API với mật khẩu đó.
+- Lead đã xác thực + chưa có user + không password → tạo tài khoản
+  Keycloak không đặt mật khẩu (đăng nhập mật khẩu trả 401
+  INVALID_CREDENTIALS cho tới khi đặt mật khẩu qua link kích hoạt;
+  đăng nhập OIDC vẫn được).
 - Lead đã xác thực + đã có user → LINK (200), không tạo mới.
 - Lead chưa xác thực → 403 LEAD_NOT_VERIFIED (không tự chuyển đổi;
   OTP đã chứng minh sở hữu email mới được link).
 - Gọi lại sau khi lead đã chuyển đổi (pipeline BE 40b đã chuyển lúc
   verify) → LŨY ĐẲNG: trả tài khoản đã có (linked:true), không 409.
-  Kèm password thì ghi đè mật khẩu (đăng ký đặt mật khẩu sau verify).
+  Kèm password thì đặt lại mật khẩu Keycloak.
   Tài khoản đã xoá → 403 ACCOUNT_DELETED (xoá là cuối cùng, NĐ 13).
 """
 
 import logging
 import sqlite3
 
+import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import access_log, config, db, passwords, rate_limit
-from ..accounts_service import ConversionError, convert_lead
+from .. import access_log, config, db, keycloak_admin, rate_limit
+from ..accounts_service import ConversionError, convert_lead, is_email_deleted
 from ..data_api.tiers import InvalidTokenError, resolve_identity
+from ..keycloak_admin import KeycloakUnavailable
 from ..schemas import AccountCreatePayload, LoginPayload
 from ..tokens import issue_user_token
 
@@ -48,6 +59,52 @@ def _error(status: int, code: str, message: str, details: dict | None = None):
     if details is not None:
         body["details"] = details
     return JSONResponse(status_code=status, content={"error": body})
+
+
+def _kc_unavailable():
+    return _error(
+        503,
+        "KEYCLOAK_UNAVAILABLE",
+        "Dịch vụ đăng nhập chưa sẵn sàng, thử lại sau.",
+    )
+
+
+def _get_http_client() -> httpx.Client:
+    """Factory để test monkeypatch được (httpx MockTransport).
+
+    trust_env=False: bỏ qua biến proxy của host (xem keycloak_admin).
+    """
+    return httpx.Client(timeout=15.0, trust_env=False)
+
+
+def _lead_id_for_sub(conn: sqlite3.Connection, keycloak_sub: str) -> int | None:
+    """Lead đã link với Keycloak sub này (để trả leadId cho FE)."""
+    row = conn.execute(
+        "SELECT id FROM leads WHERE converted_keycloak_sub = ?",
+        (keycloak_sub,),
+    ).fetchone()
+    return row["id"] if row is not None else None
+
+
+def _account_type_for_sub(keycloak_sub: str) -> str:
+    """account_type từ role realm của user (có `customer` → customer)."""
+    try:
+        roles = keycloak_admin.get_roles(keycloak_sub)
+    except KeycloakUnavailable:
+        logger.warning("Không đọc được roles của %s, mặc định prospect", keycloak_sub)
+        return "prospect"
+    return keycloak_admin.account_type_from_roles(roles)
+
+
+def _user_body(kc_user: dict, account_type: str, lead_id: int | None) -> dict:
+    return {
+        "id": kc_user["id"],
+        "email": kc_user.get("email"),
+        "name": kc_user.get("firstName") or kc_user.get("username"),
+        "accountType": account_type,
+        "authProvider": "keycloak",
+        "leadId": lead_id,
+    }
 
 
 @router.post("/v1/accounts", status_code=201)
@@ -75,82 +132,70 @@ def post_account(
         # mới) nhưng KHÔNG tự chuyển đổi — OTP mới chứng minh sở hữu email.
         return _error(403, "LEAD_NOT_VERIFIED", "Lead chưa xác thực OTP, không thể tạo tài khoản.")
     lead_email = (lead["email"] or "").strip().lower()
+    if is_email_deleted(conn, lead_email):
+        return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
     # Email muốn đăng ký (FE điền sẵn từ lead). Khác email của lead:
-    # - email đó đã có tài khoản → 409 ACCOUNT_EXISTS (token lead không
-    #   chứng minh sở hữu email khác);
+    # - email đó đã có tài khoản Keycloak → 409 ACCOUNT_EXISTS (token
+    #   lead không chứng minh sở hữu email khác);
     # - email đó chưa có tài khoản → 400 (không đăng ký hộ email chưa OTP).
     if payload.email:
         want_email = payload.email.strip().lower()
         if want_email != lead_email:
-            other = conn.execute(
-                "SELECT id FROM users WHERE email = ?", (want_email,)
-            ).fetchone()
+            try:
+                other = keycloak_admin.get_user_by_email(want_email)
+            except KeycloakUnavailable:
+                return _kc_unavailable()
             if other is not None:
                 return _error(409, "ACCOUNT_EXISTS", "Email này đã có tài khoản, đăng nhập thay vì đăng ký.")
             return _error(400, "EMAIL_MISMATCH", "Email đăng ký phải là email của lead đã xác thực.")
-    if lead["converted_account_id"] is not None:
+    if lead["converted_keycloak_sub"] is not None:
         # BE 40b: pipeline đã chuyển đổi lead lúc verify — endpoint này
         # lũy đẳng: gọi lại trả tài khoản đã có thay vì 409 (tránh tạo
-        # trùng đã có convert_lead lo; /signup sau verify cần đường này
-        # để đặt mật khẩu). Kèm password thì ghi đè mật khẩu hiện tại.
-        user = conn.execute(
-            "SELECT * FROM users WHERE id = ?", (lead["converted_account_id"],)
-        ).fetchone()
-        if user is None:
+        # trùng; /signup sau verify cần đường này để đặt mật khẩu). Kèm
+        # password thì đặt lại mật khẩu Keycloak.
+        try:
+            kc_user = keycloak_admin.get_user(lead["converted_keycloak_sub"])
+        except KeycloakUnavailable:
+            return _kc_unavailable()
+        if kc_user is None:
             return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy tài khoản đã chuyển đổi.")
-        if user["status"] == "deleted":
+        if not kc_user.get("enabled", True):
             return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
         if payload.password:
-            conn.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
-                (passwords.hash_password(payload.password), user["id"]),
-            )
-            conn.commit()
-            user = conn.execute(
-                "SELECT * FROM users WHERE id = ?", (user["id"],)
-            ).fetchone()
-        token = issue_user_token(
-            user["id"], lead_email, user["account_type"] or "prospect"
-        )
+            try:
+                keycloak_admin.set_password(kc_user["id"], payload.password)
+            except KeycloakUnavailable:
+                return _kc_unavailable()
+        account_type = _account_type_for_sub(kc_user["id"])
+        token = issue_user_token(kc_user["id"], lead_email, account_type)
         return {
-            "user": {
-                "id": user["id"],
-                "email": user["email"],
-                "name": user["name"],
-                "accountType": user["account_type"],
-                "authProvider": user["auth_provider"],
-                "leadId": user["lead_id"],
-            },
+            "user": _user_body(kc_user, account_type, lead["id"]),
             "token": token,
             "linked": True,
         }
-    pw_hash = (
-        passwords.hash_password(payload.password) if payload.password else None
-    )
     try:
         # Chuyển đổi thủ công: email_verified=True (lead token đã chứng
         # minh sở hữu email qua OTP); khác pipeline BE 40b (tạo xong vẫn
         # chờ click link kích hoạt mới thành True).
-        fresh, created = convert_lead(conn, lead, password_hash=pw_hash)
+        kc_user, created = convert_lead(
+            conn, lead, password=payload.password, email_verified=True
+        )
     except ConversionError as exc:
         return _error(exc.status, exc.code, exc.message)
+    except KeycloakUnavailable:
+        return _kc_unavailable()
     except Exception:
+        logger.exception("POST /v1/accounts lead #%s thất bại", lead["id"])
         return _error(500, "INTERNAL_ERROR", "Lỗi hệ thống, thử lại sau.")
     access_log.log_identity_audit(
         lead_email,
         "account_created" if created else "account_linked",
-        {"lead_id": lead["id"], "user_id": fresh["id"]},
+        {"lead_id": lead["id"], "keycloak_sub": kc_user["id"]},
     )
-    token = issue_user_token(fresh["id"], lead_email, fresh["account_type"] or "prospect")
+    account_type = _account_type_for_sub(kc_user["id"])
+    token = issue_user_token(kc_user["id"], lead_email, account_type)
     return {
-        "user": {
-            "id": fresh["id"],
-            "email": fresh["email"],
-            "name": fresh["name"],
-            "accountType": fresh["account_type"],
-            "authProvider": fresh["auth_provider"],
-            "leadId": fresh["lead_id"],
-        },
+        "user": _user_body(kc_user, account_type, lead["id"]),
         "token": token,
         "linked": not created,
     }
@@ -162,14 +207,18 @@ def post_login(
     request: Request,
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
-    """Đăng nhập bằng mật khẩu (BE 39) — hash argon2id.
+    """Đăng nhập bằng mật khẩu (BE 39; BE 40c: direct grant Keycloak).
 
-    Không lộ user tồn tại hay không: email chưa có tài khoản, tài khoản
-    đã xoá hay sai mật khẩu đều → 401 INVALID_CREDENTIALS. Tài khoản
-    chưa đặt mật khẩu (password_hash NULL — tạo bằng OIDC hoặc chưa kích
-    hoạt) → 401 PASSWORD_NOT_SET. Không kiểm tra email_verified: tài
+    BE POST grant `password` tới Keycloak token endpoint (client
+    awing-web) → Keycloak kiểm tra mật khẩu → BE gọi userinfo lấy email
+    + roles → phát BE JWT 24h. Không kiểm tra `email_verified`: tài
     khoản pipeline tạo ra đăng nhập được bằng mật khẩu ngẫu nhiên ngay cả
     khi chưa click link kích hoạt (quyết định tran 30/11/2026).
+
+    Không lộ user tồn tại hay không: Keycloak trả 400/401 (sai mật khẩu,
+    user không có credential mật khẩu, user không tồn tại, user bị
+    disable) đều → 401 INVALID_CREDENTIALS. Keycloak 5xx / lỗi mạng /
+    chưa cấu hình → 503 KEYCLOAK_UNAVAILABLE.
     """
     # Key có tiền tố "login:" — các POST công khai khác (lead/contact/
     # newsletter/đăng ký sự kiện) cũng giới hạn theo email nhưng CHUNG
@@ -181,37 +230,67 @@ def post_login(
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
     ):
         return _error(429, "RATE_LIMITED", "Đăng nhập quá nhanh, thử lại sau 1 phút.")
+    if not keycloak_admin._login_configured():
+        return _kc_unavailable()
     email_norm = payload.email.strip().lower()
-    user = conn.execute(
-        "SELECT * FROM users WHERE email = ?", (email_norm,)
-    ).fetchone()
-    if user is None or user["status"] == "deleted":
-        return _error(401, "INVALID_CREDENTIALS", "Email hoặc mật khẩu chưa đúng.")
-    if not user["password_hash"]:
-        return _error(
-            401,
-            "PASSWORD_NOT_SET",
-            "Tài khoản này chưa đặt mật khẩu — mở link kích hoạt trong email "
-            "để đặt mật khẩu, hoặc đăng nhập bằng Google/Keycloak.",
-        )
-    if not passwords.verify_password(user["password_hash"], payload.password):
-        return _error(401, "INVALID_CREDENTIALS", "Email hoặc mật khẩu chưa đúng.")
-    conn.execute(
-        "UPDATE users SET last_login_at = datetime('now') WHERE id = ?",
-        (user["id"],),
+    token_url = (
+        f"{config.KEYCLOAK_URL}/realms/{config.KEYCLOAK_REALM}"
+        "/protocol/openid-connect/token"
     )
-    conn.commit()
-    token = issue_user_token(
-        user["id"], user["email"], user["account_type"] or "prospect"
+    userinfo_url = (
+        f"{config.KEYCLOAK_URL}/realms/{config.KEYCLOAK_REALM}"
+        "/protocol/openid-connect/userinfo"
     )
+    try:
+        with _get_http_client() as client:
+            token_resp = client.post(
+                token_url,
+                data={
+                    "grant_type": "password",
+                    "client_id": config.KEYCLOAK_CLIENT_ID,
+                    "client_secret": config.KEYCLOAK_CLIENT_SECRET,
+                    "username": email_norm,
+                    "password": payload.password,
+                    "scope": "openid email profile",
+                },
+            )
+            if token_resp.status_code in (400, 401):
+                # Sai mật khẩu / không có credential / không tồn tại /
+                # bị disable — đều là 401, không phân biệt.
+                return _error(401, "INVALID_CREDENTIALS", "Email hoặc mật khẩu chưa đúng.")
+            token_resp.raise_for_status()
+            token = token_resp.json()
+            access_token = token.get("access_token")
+            if not access_token:
+                return _kc_unavailable()
+            info_resp = client.get(
+                userinfo_url,
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            info_resp.raise_for_status()
+            userinfo = info_resp.json()
+    except httpx.HTTPStatusError as exc:
+        if exc.response is not None and exc.response.status_code in (400, 401):
+            return _error(401, "INVALID_CREDENTIALS", "Email hoặc mật khẩu chưa đúng.")
+        logger.warning("Keycloak login lỗi HTTP %s", exc.response.status_code if exc.response is not None else "?")
+        return _kc_unavailable()
+    except Exception:  # noqa: BLE001 - lỗi mạng
+        logger.warning("Keycloak login thất bại", exc_info=True)
+        return _kc_unavailable()
+    sub = str(userinfo.get("sub") or "")
+    email = str(userinfo.get("email") or email_norm).strip().lower()
+    if not sub or not email:
+        return _kc_unavailable()
+    account_type = keycloak_admin.account_type_from_userinfo(userinfo)
+    token_jwt = issue_user_token(sub, email, account_type)
     return {
         "user": {
-            "id": user["id"],
-            "email": user["email"],
-            "name": user["name"],
-            "accountType": user["account_type"],
-            "authProvider": user["auth_provider"],
-            "leadId": user["lead_id"],
+            "id": sub,
+            "email": email,
+            "name": userinfo.get("name"),
+            "accountType": account_type,
+            "authProvider": "keycloak",
+            "leadId": _lead_id_for_sub(conn, sub),
         },
-        "token": token,
+        "token": token_jwt,
     }

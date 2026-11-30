@@ -1,15 +1,22 @@
 """Chuyển đổi lead → tài khoản (dùng chung) + pipeline tạo tài khoản tự động.
 
+BE 40c: Keycloak làm hết identity, BE không lưu user nữa.
+
 Hai đường vào cùng gọi `convert_lead` (BE 40):
 - `POST /v1/accounts` (thủ công): lead đã verify tự đăng ký bằng lead token.
 - Pipeline sau OTP verify (BE 40b): tự động chạy khi lead xác thực xong.
 
 Một người = một danh tính, email là khoá nghiệp vụ (kiến trúc Lead↔User
-P1): create-or-link theo email trong MỘT transaction — link user, mirror
-hồ sơ, đánh dấu lead đã chuyển, backfill user_id, seed grants, copy
-consents, queue CRM `account_created` dạng UPDATE. Đồng bộ = 1 transaction
-+ CRM qua `crm_outbox` (INSERT trực tiếp — `crm.queue_outbox` tự commit
-nên không dùng trong transaction này).
+P1): create-or-link theo email — tài khoản nằm ở Keycloak (Admin API),
+link lead bằng `leads.converted_keycloak_sub` (UUID) + email; seed
+grants, copy consents, queue CRM `account_created` dạng UPDATE trong CÙNG
+1 transaction DB. Đồng bộ = 1 transaction + CRM qua `crm_outbox` (INSERT
+trực tiếp — `crm.queue_outbox` tự commit nên không dùng trong transaction
+này).
+
+Mật khẩu ngẫu nhiên pipeline: 12 ký tự chữ+số (module `secrets`) — chỉ
+còn hàm sinh ở đây; hash nằm ở Keycloak, BE không hash nữa (BE 40c xoá
+app/passwords.py + argon2-cffi khỏi requirements).
 """
 
 import datetime
@@ -18,22 +25,19 @@ import json
 import logging
 import secrets
 import sqlite3
+import string
 
-from . import access_log, config, db, email as email_mod, passwords
+from . import access_log, config, email as email_mod
+from . import keycloak_admin
 
 logger = logging.getLogger("awing.backend.accounts_service")
 
-# Bảng cần backfill user_id lúc chuyển đổi (khớp theo email).
-_BACKFILL_TABLES = (
-    "unlock_grants",
-    "saved_views",
-    "data_access_log",
-    "document_views",
-    "newsletter_subscribers",
-    "event_registrations",
-    "job_applications",
-    "contact_messages",
-)
+_ALPHABET = string.ascii_letters + string.digits
+
+
+def generate_random_password(length: int = 12) -> str:
+    """Mật khẩu ngẫu nhiên `length` ký tự chữ+số (module `secrets`)."""
+    return "".join(secrets.choice(_ALPHABET) for _ in range(length))
 
 
 class ConversionError(Exception):
@@ -60,21 +64,52 @@ def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
-def seed_grants(conn: sqlite3.Connection, email: str, lead, user_id: int) -> None:
+def is_email_deleted(conn: sqlite3.Connection, email: str) -> bool:
+    """Email đã xoá tài khoản (bảng deleted_accounts) thì không tạo lại —
+    xoá là cuối cùng (NĐ 13)."""
+    row = conn.execute(
+        "SELECT 1 FROM deleted_accounts WHERE email = ?",
+        ((email or "").strip().lower(),),
+    ).fetchone()
+    return row is not None
+
+
+def _profile_attributes(lead) -> dict:
+    """Hồ sơ lead → Keycloak user attributes (regions = đa trị)."""
+    attrs: dict = {}
+    if lead["phone"]:
+        attrs["phone"] = [lead["phone"]]
+    if lead["company"]:
+        attrs["company"] = [lead["company"]]
+    if lead["industry"]:
+        attrs["industry"] = [lead["industry"]]
+    if lead["brand"]:
+        attrs["brand"] = [lead["brand"]]
+    try:
+        regions = json.loads(lead["regions"] or "[]")
+    except (ValueError, TypeError):
+        regions = []
+    if regions:
+        attrs["regions"] = [str(r) for r in regions]
+    return attrs
+
+
+def seed_grants(conn: sqlite3.Connection, email: str, lead) -> None:
     """Seed quyền mở khoá từ lead.industry/regions lúc chuyển đổi.
 
     BẢN ĐỀ XUẤT, CHỜ DUYỆT (luật "quyền chỉ tích luỹ" — kiến trúc §4):
     grants chỉ thêm, không xoá. Sửa profile thêm ngành/khu vực mới thì
     seed thêm; không thu hồi grant cũ. Nếu tran chốt thu hồi, đổi luật ở
-    đây + PATCH /v1/me (không đổi Data API).
+    đây + PATCH /v1/me (không đổi Data API). BE 40c: grants key bằng
+    email, không còn cột user_id.
     """
     email_norm = email.strip().lower()
     if lead["industry"]:
         conn.execute(
             "INSERT OR IGNORE INTO unlock_grants "
-            "(email, dimension, value, source, lead_id, user_id) "
-            "VALUES (?, 'industry', ?, 'registration', ?, ?)",
-            (email_norm, lead["industry"], lead["id"], user_id),
+            "(email, dimension, value, source, lead_id) "
+            "VALUES (?, 'industry', ?, 'registration', ?)",
+            (email_norm, lead["industry"], lead["id"]),
         )
     try:
         regions = json.loads(lead["regions"] or "[]")
@@ -83,21 +118,9 @@ def seed_grants(conn: sqlite3.Connection, email: str, lead, user_id: int) -> Non
     for region in regions or []:
         conn.execute(
             "INSERT OR IGNORE INTO unlock_grants "
-            "(email, dimension, value, source, lead_id, user_id) "
-            "VALUES (?, 'region', ?, 'registration', ?, ?)",
-            (email_norm, str(region), lead["id"], user_id),
-        )
-
-
-def _backfill_user_id(conn: sqlite3.Connection, email: str, user_id: int) -> None:
-    """Điền user_id cho mọi dòng của người này (khớp email) — lịch sử,
-    view, grants, newsletter, event, job, contact nối liền qua chuyển đổi."""
-    email_norm = email.strip().lower()
-    for table in _BACKFILL_TABLES:
-        conn.execute(
-            f"UPDATE {table} SET user_id = ? "
-            "WHERE email = ? AND (user_id IS NULL OR user_id != ?)",
-            (user_id, email_norm, user_id),
+            "(email, dimension, value, source, lead_id) "
+            "VALUES (?, 'region', ?, 'registration', ?)",
+            (email_norm, str(region), lead["id"]),
         )
 
 
@@ -126,109 +149,73 @@ def convert_lead(
     conn: sqlite3.Connection,
     lead,
     *,
-    password_hash: str | None = None,
+    password: str | None = None,
     email_verified: bool = True,
-) -> tuple[sqlite3.Row, bool]:
-    """Chuyển đổi lead đã xác thực thành tài khoản (1 transaction).
+) -> tuple[dict, bool]:
+    """Chuyển đổi lead đã xác thực thành tài khoản Keycloak.
 
-    - Chưa có user với email lead → TẠO MỚI (auth_provider='password',
-      `password_hash` truyền vào — None = "chưa đặt mật khẩu").
-    - Đã có user → LINK (không tạo trùng, không đổi auth_provider).
-      Nếu caller truyền `password_hash` (đăng ký thủ công kèm mật khẩu)
-      thì ghi đè password_hash hiện tại — tài khoản pipeline tạo trước
-      chỉ có mật khẩu ngẫu nhiên. Không truyền thì giữ nguyên mật khẩu
-      của họ (pipeline link không đụng tới password_hash).
+    - Chưa có user Keycloak với email lead → TẠO MỚI qua Admin API
+      (mật khẩu truyền vào — None = không đặt mật khẩu lúc tạo; tài khoản
+      OIDC-only vẫn đăng nhập được bằng Keycloak).
+    - Đã có user → LINK (không tạo trùng, không đổi attributes của họ).
+      Nếu caller truyền `password` (đăng ký thủ công kèm mật khẩu) thì
+      đặt lại mật khẩu Keycloak của họ (lead token đã chứng minh sở hữu
+      email qua OTP).
     - `email_verified`: False khi pipeline tạo (chờ click link kích hoạt
       mới thành True); True khi chuyển đổi thủ công qua /v1/accounts
       (lead token đã chứng minh sở hữu email qua OTP).
-    Trả (user_row, created). Lỗi nghiệp vụ → ConversionError; lỗi hệ
-    thống → rollback rồi raise lại cho caller xử lý.
+    - Lead đã chuyển đổi rồi → trả user Keycloak đã link, không làm lại.
+    Trả (kc_user_dict, created). Lỗi nghiệp vụ → ConversionError;
+    Keycloak lỗi → KeycloakUnavailable (caller đổi thành 503).
     """
     lead_email = (lead["email"] or "").strip().lower()
-    user = conn.execute(
-        "SELECT * FROM users WHERE email = ?", (lead_email,)
-    ).fetchone()
-    if user is not None and user["status"] == "deleted":
+    if is_email_deleted(conn, lead_email):
         raise ConversionError(
             403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ."
         )
-    created = user is None
+    if lead["converted_keycloak_sub"]:
+        existing = keycloak_admin.get_user(lead["converted_keycloak_sub"])
+        if existing is not None:
+            return existing, False
+    kc_user = keycloak_admin.get_user_by_email(lead_email)
+    created = kc_user is None
+    if created:
+        kc_user = keycloak_admin.create_user(
+            email=lead_email,
+            name=lead["name"],
+            password=password,
+            email_verified=email_verified,
+            attributes=_profile_attributes(lead),
+        )
+    else:
+        if not kc_user.get("enabled", True):
+            raise ConversionError(
+                403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ."
+            )
+        if password is not None:
+            keycloak_admin.set_password(kc_user["id"], password)
+    keycloak_sub = kc_user["id"]
     try:
-        if created:
-            cur = conn.execute(
-                "INSERT INTO users (email, name, phone, company, industry, brand, "
-                "regions, notes, password_hash, auth_provider, account_type, "
-                "email_verified, status, lead_id, last_login_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'password', 'prospect', ?, "
-                "'active', ?, datetime('now'))",
-                (
-                    lead_email,
-                    lead["name"],
-                    lead["phone"],
-                    lead["company"],
-                    lead["industry"],
-                    lead["brand"],
-                    lead["regions"],
-                    lead["notes"],
-                    password_hash,
-                    1 if email_verified else 0,
-                    lead["id"],
-                ),
-            )
-            user_id = cur.lastrowid
-        else:
-            user_id = user["id"]
-            if password_hash is not None:
-                # Đăng ký thủ công kèm mật khẩu: tài khoản pipeline tạo
-                # trước đó chỉ có mật khẩu ngẫu nhiên — mật khẩu user vừa
-                # chọn ghi đè. Lead token đã chứng minh sở hữu email qua
-                # OTP nên người gọi là chủ tài khoản; link không bao giờ
-                # chạy 2 lần cho 1 lead (đã chuyển đổi thì 409 trước khi
-                # tới đây). Không đổi email_verified ở đây — chỉ click
-                # link kích hoạt mới lật cờ đó (pipeline BE 40b).
-                conn.execute(
-                    "UPDATE users SET password_hash = ? WHERE id = ?",
-                    (password_hash, user_id),
-                )
-        if user is not None and user["lead_id"] is None:
-            conn.execute(
-                "UPDATE users SET lead_id = ? WHERE id = ?", (lead["id"], user_id)
-            )
-        # Mirror hồ sơ lead vào user khi user chưa có (user là nguồn thật).
-        # User vừa tạo đã mang hồ sơ lead từ INSERT nên bước này là no-op
-        # với user mới (COALESCE giữ giá trị đã có).
         conn.execute(
-            "UPDATE users SET phone = COALESCE(phone, ?), company = COALESCE(company, ?), "
-            "industry = COALESCE(industry, ?), brand = COALESCE(brand, ?), "
-            "regions = COALESCE(regions, ?), notes = COALESCE(notes, ?) WHERE id = ?",
-            (
-                lead["phone"],
-                lead["company"],
-                lead["industry"],
-                lead["brand"],
-                lead["regions"],
-                lead["notes"],
-                user_id,
-            ),
+            "UPDATE leads SET converted_keycloak_sub = ?, "
+            "converted_at = datetime('now') WHERE id = ?",
+            (keycloak_sub, lead["id"]),
         )
-        conn.execute(
-            "UPDATE leads SET converted_account_id = ?, converted_at = datetime('now') WHERE id = ?",
-            (user_id, lead["id"]),
-        )
-        _backfill_user_id(conn, lead_email, user_id)
-        seed_grants(conn, lead_email, lead, user_id)
+        seed_grants(conn, lead_email, lead)
         _copy_lead_consents(conn, lead["id"], lead_email)
         # Queue CRM TRONG CÙNG transaction (INSERT trực tiếp, không dùng
         # crm.queue_outbox — hàm đó commit ngay, sẽ phá vỡ tính nguyên tử
         # của chuyển đổi: lỗi ở bước sau không rollback được bước trước).
+        # ref_id = lead_id (INTEGER); keycloak_sub nằm trong payload JSON.
         conn.execute(
             "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
             (
                 "account_created",
-                user_id,
+                lead["id"],
                 json.dumps(
                     {
-                        "account_id": user_id,
+                        "account_id": keycloak_sub,
+                        "keycloak_sub": keycloak_sub,
                         "lead_id": lead["id"],
                         "email": lead_email,
                         "name": lead["name"],
@@ -244,8 +231,7 @@ def convert_lead(
         conn.rollback()
         logger.exception("Chuyển đổi lead #%s thất bại", lead["id"])
         raise
-    fresh = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-    return fresh, created
+    return kc_user, created
 
 
 def _activation_url(raw_token: str) -> str:
@@ -255,17 +241,20 @@ def _activation_url(raw_token: str) -> str:
     return f"{frontend}/account/activate?token={raw_token}"
 
 
-def create_activation_token(conn: sqlite3.Connection, user_id: int) -> str:
+def create_activation_token(
+    conn: sqlite3.Connection, email: str, keycloak_sub: str | None
+) -> str:
     """Tạo token kích hoạt: trả token GỐC (chỉ caller này được thấy — gửi
     vào email rồi quên); DB chỉ lưu SHA-256 hash, hết hạn sau
-    ACTIVATION_LINK_TTL_DAYS ngày, dùng 1 lần (cột used_at)."""
+    ACTIVATION_LINK_TTL_DAYS ngày, dùng 1 lần (cột used_at). BE 40c:
+    token gắn với email + Keycloak sub (không còn user_id)."""
     raw = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
     expires = _now() + datetime.timedelta(days=config.ACTIVATION_LINK_TTL_DAYS)
     conn.execute(
-        "INSERT INTO account_activation_tokens (user_id, token_hash, expires_at) "
-        "VALUES (?, ?, ?)",
-        (user_id, token_hash, expires.isoformat()),
+        "INSERT INTO account_activation_tokens "
+        "(email, keycloak_sub, token_hash, expires_at) VALUES (?, ?, ?, ?)",
+        ((email or "").strip().lower(), keycloak_sub, token_hash, expires.isoformat()),
     )
     conn.commit()
     return raw
@@ -273,10 +262,10 @@ def create_activation_token(conn: sqlite3.Connection, user_id: int) -> str:
 
 def lookup_activation_token(
     conn: sqlite3.Connection, raw_token: str
-) -> tuple[sqlite3.Row, sqlite3.Row]:
-    """Tra token kích hoạt: trả (token_row, user_row). Token lạ → 404;
-    đã dùng → 410 USED; hết hạn → 410 EXPIRED. Token gắn với đúng 1 user
-    nên không kích hoạt hộ tài khoản khác được."""
+) -> tuple[sqlite3.Row, str, str | None]:
+    """Tra token kích hoạt: trả (token_row, email, keycloak_sub). Token lạ
+    → 404; đã dùng → 410 USED; hết hạn → 410 EXPIRED. Token gắn với đúng
+    1 tài khoản nên không kích hoạt hộ tài khoản khác được."""
     token_hash = hashlib.sha256((raw_token or "").encode()).hexdigest()
     row = conn.execute(
         "SELECT * FROM account_activation_tokens WHERE token_hash = ?",
@@ -294,26 +283,13 @@ def lookup_activation_token(
         raise ActivationTokenError(
             410, "ACTIVATION_LINK_EXPIRED", "Liên kết kích hoạt đã hết hạn."
         )
-    user = conn.execute(
-        "SELECT * FROM users WHERE id = ?", (row["user_id"],)
-    ).fetchone()
-    if user is None:
-        raise ActivationTokenError(
-            404, "ACTIVATION_TOKEN_NOT_FOUND", "Liên kết kích hoạt không đúng."
-        )
-    return row, user
+    return row, row["email"], row["keycloak_sub"]
 
 
-def consume_activation_token(
-    conn: sqlite3.Connection, token_row, new_password_hash: str
-) -> None:
-    """Kích hoạt: email_verified=true + đặt mật khẩu mới + đánh dấu token
-    đã dùng — 1 transaction (lỗi thì không đổi gì cả)."""
-    conn.execute(
-        "UPDATE users SET email_verified = 1, status = 'active', "
-        "password_hash = ? WHERE id = ?",
-        (new_password_hash, token_row["user_id"]),
-    )
+def consume_activation_token(conn: sqlite3.Connection, token_row) -> None:
+    """Đánh dấu token đã dùng (1 transaction). Mật khẩu + emailVerified
+    đã được đặt qua Keycloak Admin API TRƯỚC khi gọi hàm này (xem
+    app/routers/activation.py) — hàm này chỉ ghi DB."""
     conn.execute(
         "UPDATE account_activation_tokens SET used_at = ? WHERE id = ?",
         (_now().isoformat(), token_row["id"]),
@@ -322,15 +298,17 @@ def consume_activation_token(
 
 
 def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
-    """Pipeline tạo tài khoản tự động sau OTP verify (BE 40b).
+    """Pipeline tạo tài khoản tự động sau OTP verify (BE 40b, BE 40c
+    chuyển sang Keycloak).
 
-    - Chưa có user với email lead → tạo tài khoản (mật khẩu ngẫu nhiên 12
-      ký tự, hash argon2id), tạo token kích hoạt, gửi email gồm mật khẩu
-      tạm thời + link kích hoạt. Tài khoản active ngay, email_verified=0
-      (click link mới thành 1) — mật khẩu ngẫu nhiên đăng nhập được ngay
-      cả khi chưa click link.
+    - Chưa có user Keycloak với email lead → tạo user Keycloak (mật khẩu
+      ngẫu nhiên 12 ký tự, `temporary: false`, không required action),
+      tạo token kích hoạt, gửi email gồm mật khẩu tạm thời + link kích
+      hoạt. Tài khoản active ngay, emailVerified=false (click link mới
+      thành true) — mật khẩu ngẫu nhiên đăng nhập được ngay cả khi chưa
+      click link.
     - Đã có user → chỉ LINK (convert_lead), KHÔNG gửi email mật khẩu,
-      KHÔNG ghi đè password_hash của họ.
+      KHÔNG đổi mật khẩu của họ.
     - Lead đã chuyển đổi rồi → không làm gì (None).
     Trả dict kết quả; mọi lỗi đều log + trả None (caller bọc try/except
     thêm một lớp — pipeline lỗi không được làm verify fail).
@@ -339,19 +317,18 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
         lead = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
         if lead is None or not lead["verified"]:
             return None
-        if lead["converted_account_id"] is not None:
+        if lead["converted_keycloak_sub"] is not None:
             return None
         lead_email = (lead["email"] or "").strip().lower()
-        existing = conn.execute(
-            "SELECT * FROM users WHERE email = ?", (lead_email,)
-        ).fetchone()
+        existing = keycloak_admin.get_user_by_email(lead_email)
         if existing is None:
-            password = passwords.generate_random_password(12)
-            pw_hash = passwords.hash_password(password)
-            user_row, _created = convert_lead(
-                conn, lead, password_hash=pw_hash, email_verified=False
+            password = generate_random_password(12)
+            kc_user, _created = convert_lead(
+                conn, lead, password=password, email_verified=False
             )
-            raw_token = create_activation_token(conn, user_row["id"])
+            raw_token = create_activation_token(
+                conn, lead_email, kc_user["id"]
+            )
             url = _activation_url(raw_token)
             email_sent = email_mod.send_account_activation(
                 lead_email, password, url, lead["language"] or "vi"
@@ -361,27 +338,27 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
                 # Chưa có endpoint gửi lại (follow-up): ghi lỗi rõ để xử
                 # lý tay, không fail verify.
                 logger.error(
-                    "Pipeline lead #%s: tạo tài khoản %s xong nhưng gửi email "
+                    "Pipeline lead #%s: tạo tài khoản Keycloak %s xong nhưng gửi email "
                     "kích hoạt thất bại (EMAIL_PROVIDER=%s)",
                     lead_id, lead_email, config.EMAIL_PROVIDER,
                 )
             access_log.log_identity_audit(
                 lead_email,
                 "account_created",
-                {"lead_id": lead["id"], "user_id": user_row["id"], "pipeline": True},
+                {"lead_id": lead["id"], "keycloak_sub": kc_user["id"], "pipeline": True},
             )
             return {
-                "user_id": user_row["id"],
+                "keycloak_sub": kc_user["id"],
                 "created": True,
                 "email_sent": email_sent,
             }
-        user_row, _created = convert_lead(conn, lead)
+        kc_user, _created = convert_lead(conn, lead)
         access_log.log_identity_audit(
             lead_email,
             "account_linked",
-            {"lead_id": lead["id"], "user_id": user_row["id"], "pipeline": True},
+            {"lead_id": lead["id"], "keycloak_sub": kc_user["id"], "pipeline": True},
         )
-        return {"user_id": user_row["id"], "created": False, "linked": True}
+        return {"keycloak_sub": kc_user["id"], "created": False, "linked": True}
     except Exception:
         logger.exception("Pipeline tạo tài khoản cho lead #%s thất bại", lead_id)
         return None

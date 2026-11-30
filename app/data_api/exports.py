@@ -138,10 +138,9 @@ def _identity_for_job(conn: sqlite3.Connection, row: sqlite3.Row) -> Identity | 
         return Identity(tier="lead", lead_id=lead["id"], email=lead["email"],
                         industry=(lead["industry"] or None), regions=sorted(set(regions)))
     email = row["owner_key"]
-    user = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
-    if user is None:
-        return None
-    return Identity(tier="account", user_id=user["id"], email=email)
+    # BE 40c: owner_key của job tầng account là email — dựng identity
+    # từ email, không lookup bảng users (đã bỏ).
+    return Identity(tier="account", email=email)
 
 
 def _rows_for_export(conn: sqlite3.Connection, identity: Identity, params: dict):

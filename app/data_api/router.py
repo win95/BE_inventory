@@ -74,7 +74,7 @@ def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
     if identity.tier in ("lead", "account") and identity.email:
         path = endpoint if endpoint.startswith("/") else f"/v1/{endpoint}"
         access_log.log_data_access(
-            identity.email, identity.user_id, identity.lead_id, path, params
+            identity.email, identity.lead_id, path, params
         )
 
 

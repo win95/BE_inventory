@@ -10,10 +10,15 @@ dữ liệu để xem/kiểm thử thì nhập vào SQLite (xem scripts/import_c
 Kho nào rỗng thì API tương ứng trả rỗng, giao diện hiện trạng thái rỗng.
 """
 
+import datetime
+import json
+import logging
 import sqlite3
 from pathlib import Path
 
 from . import config
+
+logger = logging.getLogger("awing.backend.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS network_stats (
@@ -114,7 +119,9 @@ CREATE TABLE IF NOT EXISTS leads (
     verified INTEGER NOT NULL DEFAULT 0,
     verified_at TEXT,
     -- R2-3 (BE 40): link sang tài khoản (1 transaction lúc chuyển đổi).
-    converted_account_id INTEGER REFERENCES users (id),
+    -- BE 40c: link bằng Keycloak sub (UUID, dạng chuỗi) + email — BE
+    -- không còn bảng users nên không còn FK id số nào nữa.
+    converted_keycloak_sub TEXT,
     converted_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -165,8 +172,6 @@ CREATE TABLE IF NOT EXISTS newsletter_subscribers (
     confirm_token_hash TEXT,
     confirm_token_created_at TEXT,
     confirmed_at TEXT,
-    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
-    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -177,8 +182,6 @@ CREATE TABLE IF NOT EXISTS contact_messages (
     email TEXT NOT NULL,
     phone TEXT NOT NULL,
     message TEXT NOT NULL,
-    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
-    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -196,8 +199,6 @@ CREATE TABLE IF NOT EXISTS event_registrations (
     locale TEXT NOT NULL DEFAULT 'vi',
     start_date TEXT,
     end_date TEXT,
-    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
-    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -215,8 +216,6 @@ CREATE TABLE IF NOT EXISTS job_applications (
     file_name TEXT NOT NULL,
     file_size INTEGER NOT NULL,
     consent INTEGER NOT NULL DEFAULT 0,
-    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
-    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -235,49 +234,6 @@ CREATE TABLE IF NOT EXISTS crm_outbox (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    google_sub TEXT UNIQUE,
-    -- R2-3 (BE 39-42): email là khoá nghiệp vụ, DUY NHẤT (một người = một
-    -- identity — kiến trúc Lead↔User P1). Database cũ được migration kiểm
-    -- tra trùng trước, có trùng thì báo lỗi, không tự gộp (xem _migrate).
-    email TEXT NOT NULL UNIQUE,
-    name TEXT,
-    picture TEXT,
-    -- R2-3: đăng nhập mật khẩu/OIDC (password_hash NULLABLE — mật khẩu
-    -- chỉ có khi đăng ký bằng mật khẩu; lib hash CHƯA CHỐT nên chưa dùng).
-    password_hash TEXT,
-    -- 'google' | 'password' | 'microsoft' | 'oidc'. Người dùng có thể có
-    -- nhiều identity (bảng user_identities mới là nguồn thật); cột này chỉ
-    -- ghi provider tạo tài khoản lần đầu, không ghi đè khi link thêm.
-    auth_provider TEXT,
-    account_type TEXT NOT NULL DEFAULT 'prospect',  -- 'prospect' | 'customer'
-    lead_id INTEGER REFERENCES leads (id),  -- lead sinh ra account này
-    -- Hồ sơ liên hệ (nguồn thật sau chuyển đổi — kiến trúc P4; mirror sang
-    -- leads). NULL được: user Google cũ chưa có các trường này thì đọc
-    -- fallback từ lead đã link.
-    phone TEXT,
-    company TEXT,
-    industry TEXT,
-    brand TEXT,
-    regions TEXT,  -- JSON: ["TP.HCM", ...]
-    notes TEXT,
-    email_verified INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'active',  -- 'active' | 'deleted'
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    last_login_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
--- R2-3 (BE 39-42): identity theo provider (chuẩn bị Microsoft + OIDC R4).
--- Google hiện tại: 1 dòng cho mỗi users.google_sub (migrate 1 lần).
-CREATE TABLE IF NOT EXISTS user_identities (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users (id),
-    provider TEXT NOT NULL,  -- 'google' | 'microsoft' | 'oidc'
-    provider_sub TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
 -- R2-3 (BE 36/40, LEAD-02): quyền mở khoá, key bằng email (không nằm
 -- trong token — token đổi nhưng quyền còn, "Như lúc đã mở").
 -- BẢN ĐỀ XUẤT: quyền chỉ tích luỹ — sửa profile không thu hồi quyền cũ
@@ -289,17 +245,15 @@ CREATE TABLE IF NOT EXISTS unlock_grants (
     value TEXT NOT NULL,
     source TEXT NOT NULL,  -- 'lead_form' | 'profile_patch' | 'registration'
     lead_id INTEGER REFERENCES leads (id),
-    user_id INTEGER REFERENCES users (id),
     granted_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (email, dimension, value)
 );
 
 -- R2-3 (BE 41): view đã lưu — tên chốt là saved_views (khung Data API
--- gọi là lead_views). Key bằng email; user_id NULL khi còn là lead.
+-- gọi là lead_views). Key bằng email (BE 40c: không còn user_id nữa).
 CREATE TABLE IF NOT EXISTS saved_views (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL,
-    user_id INTEGER REFERENCES users (id),
     lead_id INTEGER REFERENCES leads (id),
     name TEXT,
     filters_json TEXT NOT NULL,  -- bộ lọc Data (thời gian/khu vực/loại/chỉ số)
@@ -312,7 +266,6 @@ CREATE TABLE IF NOT EXISTS saved_views (
 CREATE TABLE IF NOT EXISTS data_access_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL,
-    user_id INTEGER REFERENCES users (id),
     lead_id INTEGER REFERENCES leads (id),
     endpoint TEXT NOT NULL,
     filters_json TEXT,
@@ -323,7 +276,6 @@ CREATE TABLE IF NOT EXISTS data_access_log (
 CREATE TABLE IF NOT EXISTS document_views (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT NOT NULL,
-    user_id INTEGER REFERENCES users (id),
     lead_id INTEGER REFERENCES leads (id),
     resource_type TEXT,
     resource_slug TEXT,
@@ -351,17 +303,30 @@ CREATE TABLE IF NOT EXISTS identity_audit (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
--- Pipeline tạo tài khoản tự động (BE 40b): token kích hoạt chỉ lưu dạng
+-- Pipeline tạo tài khoản tự động (BE 40b; BE 40c đổi user_id -> email +
+-- keycloak_sub vì BE không còn bảng users): token kích hoạt chỉ lưu dạng
 -- SHA-256 hash (như OTP + newsletter confirm), hết hạn sau
 -- ACTIVATION_LINK_TTL_DAYS ngày, dùng 1 lần (used_at). Token gắn với
--- đúng 1 user_id nên không kích hoạt hộ tài khoản khác được.
+-- đúng 1 tài khoản (email + Keycloak sub) nên không kích hoạt hộ được.
 CREATE TABLE IF NOT EXISTS account_activation_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER NOT NULL REFERENCES users (id),
+    email TEXT NOT NULL,
+    keycloak_sub TEXT,
     token_hash TEXT NOT NULL UNIQUE,
     expires_at TEXT NOT NULL,
     used_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- BE 40c: tombstone tài khoản đã xoá (DELETE /v1/me). BE JWT còn hạn vẫn
+-- phải hết hiệu lực ngay sau khi xoá — kiểm tra bảng này trong
+-- /v1/me/* (không còn bảng users để tra status). Xoá là cuối cùng: email
+-- trong bảng này cũng chặn tạo lại tài khoản (pipeline + /v1/accounts +
+-- OIDC callback đều từ chối 403 ACCOUNT_DELETED).
+CREATE TABLE IF NOT EXISTS deleted_accounts (
+    keycloak_sub TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    deleted_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS prompt_logs (
@@ -493,6 +458,34 @@ def _table_sql(conn: sqlite3.Connection, table: str) -> str:
     return row[0] if row else ""
 
 
+def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
+    return _table_sql(conn, table) != ""
+
+
+def _drop_column(conn: sqlite3.Connection, table: str, col: str) -> None:
+    """Bỏ 1 cột (SQLite ≥ 3.35). DROP COLUMN thất bại khi cột còn nằm
+    trong index — DROP INDEX liên quan trước. Cột không tồn tại thì
+    không làm gì; lỗi khác thì chỉ ghi log (không chặn khởi động)."""
+    if not _table_exists(conn, table) or col not in _columns(conn, table):
+        return
+    for row in conn.execute(
+        "SELECT name, sql FROM sqlite_master "
+        "WHERE type = 'index' AND tbl_name = ?",
+        (table,),
+    ).fetchall():
+        if row["sql"] and col in row["sql"]:
+            conn.execute(f'DROP INDEX IF EXISTS "{row["name"]}"')
+    try:
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {col}")
+    except sqlite3.Error:
+        logger.warning(
+            "Không bỏ được cột %s.%s (giữ lại, code không dùng tới)",
+            table,
+            col,
+            exc_info=True,
+        )
+
+
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
 
@@ -590,88 +583,125 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE newsletter_subscribers ADD COLUMN {col} {ddl}"
             )
-    # R2-3 (BE 39-42): users mở rộng + email UNIQUE + 7 bảng mới.
-    # SQLite không thêm được UNIQUE bằng ADD COLUMN nên bảng users phải
-    # dựng lại. Trước khi dựng lại: kiểm tra trùng email (không phân biệt
-    # hoa/thường) — CÓ TRÙNG thì migration BÁO LỖI RÕ RÀNG, không tự gộp
-    # (gộp tay trước khi bật UNIQUE; xem kiến trúc Lead↔User §8).
-    if "password_hash" not in _columns(conn, "users"):
-        dupes = conn.execute(
-            "SELECT lower(email) AS email, COUNT(*) AS n FROM users "
-            "GROUP BY lower(email) HAVING n > 1"
-        ).fetchall()
-        if dupes:
-            emails = ", ".join(f"{r['email']} ({r['n']} tài khoản)" for r in dupes)
-            raise RuntimeError(
-                "Migration R2-3 dừng: bảng users có email trùng — "
-                f"{emails}. Gộp tay các tài khoản trùng email (giữ tài khoản "
-                "cũ nhất, chuyển user_identities sang) rồi chạy lại."
-            )
-        conn.executescript(
-            """
-            CREATE TABLE users_new (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                google_sub TEXT UNIQUE,
-                email TEXT NOT NULL UNIQUE,
-                name TEXT,
-                picture TEXT,
-                password_hash TEXT,
-                auth_provider TEXT,
-                account_type TEXT NOT NULL DEFAULT 'prospect',
-                lead_id INTEGER REFERENCES leads (id),
-                phone TEXT,
-                company TEXT,
-                industry TEXT,
-                brand TEXT,
-                regions TEXT,
-                notes TEXT,
-                email_verified INTEGER NOT NULL DEFAULT 0,
-                status TEXT NOT NULL DEFAULT 'active',
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                last_login_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-            INSERT INTO users_new (
-                id, google_sub, email, name, picture, auth_provider,
-                account_type, email_verified, status, created_at, last_login_at
-            )
-            SELECT id, google_sub, email, name, picture,
-                CASE WHEN google_sub IS NOT NULL THEN 'google' ELSE NULL END,
-                'prospect', 1, 'active', created_at,
-                COALESCE(last_login_at, created_at)
-            FROM users;
-            DROP TABLE users;
-            ALTER TABLE users_new RENAME TO users;
-            """
-        )
-        # Backfill user_identities từ google_sub (1 dòng / user Google).
-        conn.execute(
-            "INSERT OR IGNORE INTO user_identities (user_id, provider, provider_sub) "
-            "SELECT id, 'google', google_sub FROM users WHERE google_sub IS NOT NULL"
-        )
-    # leads: link chuyển đổi (ADD COLUMN an toàn, không mất dữ liệu).
-    for col, ddl in (
-        ("converted_account_id", "INTEGER REFERENCES users (id)"),
-        ("converted_at", "TEXT"),
-    ):
-        if col not in _columns(conn, "leads"):
-            conn.execute(f"ALTER TABLE leads ADD COLUMN {col} {ddl}")
-    # newsletter/contact/event/job: user_id (ADD COLUMN an toàn).
-    for table in (
-        "newsletter_subscribers",
-        "contact_messages",
-        "event_registrations",
-        "job_applications",
-    ):
-        if "user_id" not in _columns(conn, table):
+    # BE 40c: BỎ bảng users + user_identities — Keycloak làm hết identity,
+    # BE không lưu user nữa. Thứ tự bắt buộc:
+    #   1. Thêm leads.converted_keycloak_sub rồi backfill từ OIDC sub
+    #      (user_identities provider='oidc') trước khi drop — link lead →
+    #      tài khoản giữ lại được bằng sub; user chỉ có Google/mật khẩu
+    #      (không có OIDC sub) thì link lại bằng email sau này.
+    #   2. ARCHIVE toàn bộ users (+ identities) ra file JSON local
+    #      (exports/users-backup-<ngày>.json, gitignored) — gồm cả hash
+    #      argon2id để sau này import sang Keycloak được (Keycloak đọc
+    #      được hash argon2). Rồi mới DROP 2 bảng.
+    #   3. Bỏ cột user_id (INTEGER, không chứa được sub UUID) khỏi các
+    #      bảng key bằng email; bỏ leads.converted_account_id; dựng lại
+    #      bảng account_activation_tokens theo shape mới (email +
+    #      keycloak_sub — token cũ bỏ vì chưa có link nào phát hành thật).
+    #   DROP COLUMN của SQLite thất bại khi cột còn nằm trong index — phải
+    #   DROP INDEX liên quan trước (xem _drop_column).
+    # DB trống/mới: bảng users không tồn tại nên bước này không làm gì.
+    if _table_exists(conn, "users"):
+        if "converted_keycloak_sub" not in _columns(conn, "leads"):
             conn.execute(
-                f"ALTER TABLE {table} ADD COLUMN user_id INTEGER REFERENCES users (id)"
+                "ALTER TABLE leads ADD COLUMN converted_keycloak_sub TEXT"
             )
+        if (
+            "converted_account_id" in _columns(conn, "leads")
+            and _table_exists(conn, "user_identities")
+        ):
+            conn.execute(
+                "UPDATE leads SET converted_keycloak_sub = "
+                "(SELECT i.provider_sub FROM user_identities i "
+                "WHERE i.provider = 'oidc' AND i.user_id = "
+                "leads.converted_account_id) "
+                "WHERE converted_account_id IS NOT NULL "
+                "AND converted_keycloak_sub IS NULL"
+            )
+        users = [
+            dict(r) for r in conn.execute("SELECT * FROM users").fetchall()
+        ]
+        identities: list[dict] = []
+        if _table_exists(conn, "user_identities"):
+            identities = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM user_identities").fetchall()
+            ]
+        by_user: dict[int, list[dict]] = {}
+        for ident in identities:
+            by_user.setdefault(ident.get("user_id"), []).append(ident)
+        archive = {
+            "archived_at": datetime.datetime.now(
+                datetime.timezone.utc
+            ).isoformat(),
+            "reason": "BE 40c: bo bang users + user_identities, Keycloak lam identity",
+            "users": [
+                {**u, "identities": by_user.get(u.get("id"), [])}
+                for u in users
+            ],
+        }
+        exports_dir = Path(config.EXPORTS_DIR)
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        archive_path = exports_dir / f"users-backup-{stamp}.json"
+        archive_path.write_text(
+            json.dumps(archive, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        logger.info(
+            "Migration BE 40c: archive %d user (%d identities) -> %s",
+            len(users),
+            len(identities),
+            archive_path,
+        )
+        conn.execute("DROP TABLE IF EXISTS user_identities")
+        conn.execute("DROP TABLE IF EXISTS users")
+    # leads: link chuyển đổi bằng Keycloak sub (ADD COLUMN an toàn).
+    if "converted_keycloak_sub" not in _columns(conn, "leads"):
+        conn.execute(
+            "ALTER TABLE leads ADD COLUMN converted_keycloak_sub TEXT"
+        )
+    if "converted_at" not in _columns(conn, "leads"):
+        conn.execute("ALTER TABLE leads ADD COLUMN converted_at TEXT")
+    # Bỏ cột user_id khỏi các bảng key bằng email + cột converted_account_id
+    # cũ của leads (không chứa được sub UUID, không còn dùng).
+    for table, col in (
+        ("unlock_grants", "user_id"),
+        ("saved_views", "user_id"),
+        ("data_access_log", "user_id"),
+        ("document_views", "user_id"),
+        ("newsletter_subscribers", "user_id"),
+        ("contact_messages", "user_id"),
+        ("event_registrations", "user_id"),
+        ("job_applications", "user_id"),
+        ("leads", "converted_account_id"),
+    ):
+        _drop_column(conn, table, col)
+    # account_activation_tokens: shape cũ có user_id INTEGER REFERENCES
+    # users (id) — dựng lại theo shape mới (email + keycloak_sub). Token
+    # cũ bỏ: chưa có link kích hoạt nào phát hành thật trước BE 40c.
+    if "user_id" in _columns(conn, "account_activation_tokens"):
+        conn.execute("DROP TABLE account_activation_tokens")
+        conn.execute(
+            """
+            CREATE TABLE account_activation_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                keycloak_sub TEXT,
+                token_hash TEXT NOT NULL UNIQUE,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """
+        )
 
 
 def init_db() -> None:
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        # _migrate TRƯỚC khi tạo index: migration BE 40c DROP COLUMN
+        # (cần DROP INDEX liên quan trước) nên index phải tạo sau.
+        _migrate(conn)
         # Index cho các cột hay tra cứu (dedupe/verify): không có index thì
         # mỗi lần verify OTP, dedupe lead/event đều quét toàn bảng.
         conn.executescript(
@@ -690,12 +720,10 @@ def init_db() -> None:
                 ON export_jobs (owner_key, created_at);
             CREATE INDEX IF NOT EXISTS idx_etl_runs_date
                 ON etl_runs (run_date);
-            CREATE INDEX IF NOT EXISTS idx_user_identities_user
-                ON user_identities (user_id);
             CREATE INDEX IF NOT EXISTS idx_unlock_grants_email
                 ON unlock_grants (email);
-            CREATE INDEX IF NOT EXISTS idx_saved_views_user
-                ON saved_views (user_id, email);
+            CREATE INDEX IF NOT EXISTS idx_saved_views_email
+                ON saved_views (email);
             CREATE INDEX IF NOT EXISTS idx_data_access_log_email
                 ON data_access_log (email, viewed_at);
             CREATE INDEX IF NOT EXISTS idx_document_views_email
@@ -703,12 +731,13 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_consents_email
                 ON consents (email, purpose, created_at);
             CREATE INDEX IF NOT EXISTS idx_leads_converted
-                ON leads (converted_account_id);
+                ON leads (converted_keycloak_sub);
             CREATE INDEX IF NOT EXISTS idx_activation_tokens_hash
                 ON account_activation_tokens (token_hash);
+            CREATE INDEX IF NOT EXISTS idx_deleted_accounts_email
+                ON deleted_accounts (email);
             """
         )
-        _migrate(conn)
         # R2-1: seed bảng lookup (nhãn, alias, region) từ file dữ liệu
         # scripts/data/*.csv — idempotent, thiếu file thì bỏ qua.
         from .data_api import labels as _labels

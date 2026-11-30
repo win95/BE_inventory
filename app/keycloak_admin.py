@@ -1,0 +1,440 @@
+"""Keycloak Admin API client (BE 40c) — BE không lưu user nữa.
+
+Keycloak làm hết phần identity; khi BE cần đọc/tạo/sửa/xoá tài khoản thì
+gọi sang Admin API bằng client dịch vụ `awing-be` (client-credentials,
+service account). Mật khẩu nằm ở Keycloak, BE không hash gì cả.
+
+- Admin token lấy bằng client-credentials, cache trong bộ nhớ tới gần
+  hết hạn (trừ 30s biên) rồi lấy lại.
+- Keycloak chưa cấu hình (thiếu URL/realm/client/secret) hoặc gọi lỗi
+  (mạng, 4xx/5xx) → `KeycloakUnavailable`; router đổi thành 503
+  `KEYCLOAK_UNAVAILABLE`, không 500 mù, không lộ chi tiết lỗi.
+- `httpx.Client(trust_env=False)`: bỏ qua biến proxy của host. Biến
+  no_proxy mặc định trên một số máy chứa IPv6 dạng [::1] làm httpx lỗi
+  `InvalidURL: Invalid port: ':1]'` khi gọi Keycloak local — BE gọi
+  thẳng Keycloak, không cần proxy (xem ~/TOOLS.md).
+
+Hồ sơ (phone/company/industry/brand/regions) lưu ở Keycloak user
+attributes: `attributes` là dict key → list[str]; regions là attribute
+đa trị (một phần tử / khu vực). Tên đầy đủ lưu ở `firstName`.
+`account_type` KHÔNG lưu ở Keycloak attributes — nó suy từ role lúc
+login/callback: có role realm `customer` → customer, không thì prospect
+(xem `account_type_from_userinfo`).
+"""
+
+import logging
+import time
+
+import httpx
+
+from . import config
+
+logger = logging.getLogger("awing.backend.keycloak_admin")
+
+
+class KeycloakUnavailable(Exception):
+    """Keycloak chưa cấu hình hoặc không gọi được — router trả 503."""
+
+
+class KeycloakConflict(Exception):
+    """Tạo user trùng (409) — caller tự xử lý (thường là link, không tạo)."""
+
+
+# Cache admin token trong bộ nhớ: {"token": str, "expires_at": monotonic}.
+_token_cache: dict = {"token": None, "expires_at": 0.0}
+_TOKEN_EXPIRY_MARGIN_SECONDS = 30
+
+
+def admin_base_url() -> str:
+    """Gốc Admin API: KEYCLOAK_ADMIN_URL (mặc định = KEYCLOAK_URL)."""
+    base = (config.KEYCLOAK_ADMIN_URL or config.KEYCLOAK_URL or "").rstrip("/")
+    return f"{base}/admin/realms/{config.KEYCLOAK_REALM}"
+
+
+def _admin_configured() -> bool:
+    return bool(
+        (config.KEYCLOAK_ADMIN_URL or config.KEYCLOAK_URL)
+        and config.KEYCLOAK_REALM
+        and config.KEYCLOAK_SERVICE_CLIENT_ID
+        and config.KEYCLOAK_SERVICE_CLIENT_SECRET
+    )
+
+
+def _login_configured() -> bool:
+    """Đủ cấu hình cho direct grant (POST /v1/auth/login, client awing-web)."""
+    return bool(
+        config.KEYCLOAK_URL
+        and config.KEYCLOAK_REALM
+        and config.KEYCLOAK_CLIENT_ID
+        and config.KEYCLOAK_CLIENT_SECRET
+    )
+
+
+def _get_http_client() -> httpx.Client:
+    """Factory để test monkeypatch được (httpx MockTransport)."""
+    return httpx.Client(timeout=15.0, trust_env=False)
+
+
+def reset_token_cache() -> None:
+    """Xoá cache admin token (test dùng để giả lập token hết hạn/lỗi)."""
+    _token_cache["token"] = None
+    _token_cache["expires_at"] = 0.0
+
+
+def get_admin_token(client: httpx.Client | None = None) -> str:
+    """Admin token (client-credentials, client dịch vụ awing-be).
+
+    Cache tới gần hết hạn rồi lấy lại. Client tự truyền vào thì dùng
+    client đó (test); không thì mở client mới.
+    """
+    if not _admin_configured():
+        raise KeycloakUnavailable(
+            "Keycloak Admin API chưa cấu hình: thiếu KEYCLOAK_URL, "
+            "KEYCLOAK_REALM, KEYCLOAK_SERVICE_CLIENT_ID hoặc "
+            "KEYCLOAK_SERVICE_CLIENT_SECRET."
+        )
+    now = time.monotonic()
+    if _token_cache.get("token") and now < _token_cache.get("expires_at", 0.0):
+        return _token_cache["token"]
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.post(
+            f"{(config.KEYCLOAK_ADMIN_URL or config.KEYCLOAK_URL).rstrip('/')}"
+            f"/realms/{config.KEYCLOAK_REALM}/protocol/openid-connect/token",
+            data={
+                "grant_type": "client_credentials",
+                "client_id": config.KEYCLOAK_SERVICE_CLIENT_ID,
+                "client_secret": config.KEYCLOAK_SERVICE_CLIENT_SECRET,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except httpx.HTTPStatusError as exc:
+        logger.warning(
+            "Keycloak admin token lỗi HTTP %s", exc.response.status_code
+        )
+        raise KeycloakUnavailable(
+            "Không lấy được admin token từ Keycloak."
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - lỗi mạng
+        logger.warning("Keycloak admin token thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+    token = data.get("access_token")
+    if not token:
+        raise KeycloakUnavailable("Keycloak không trả admin token.")
+    expires_in = int(data.get("expires_in") or 300)
+    _token_cache["token"] = token
+    _token_cache["expires_at"] = now + max(
+        0, expires_in - _TOKEN_EXPIRY_MARGIN_SECONDS
+    )
+    return token
+
+
+def _auth_headers(client: httpx.Client | None = None) -> dict:
+    return {"Authorization": f"Bearer {get_admin_token(client)}"}
+
+
+def _users_url(user_id: str | None = None) -> str:
+    url = f"{admin_base_url()}/users"
+    return f"{url}/{user_id}" if user_id else url
+
+
+def _handle_error(resp: httpx.Response, what: str) -> None:
+    """4xx/5xx từ Admin API → KeycloakUnavailable (không lộ chi tiết)."""
+    if resp.status_code == 404:
+        return  # caller tự coi là "không có"
+    if resp.status_code == 409:
+        raise KeycloakConflict(f"{what}: đã tồn tại.")
+    logger.warning("Keycloak Admin API %s lỗi HTTP %s", what, resp.status_code)
+    raise KeycloakUnavailable(f"Keycloak lỗi khi {what}.")
+
+
+def get_user_by_email(email: str, client: httpx.Client | None = None) -> dict | None:
+    """Tìm user Keycloak theo email (username = email). Không có → None."""
+    email_norm = (email or "").strip().lower()
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.get(
+            _users_url(),
+            params={"email": email_norm, "exact": "true"},
+            headers=_auth_headers(client),
+        )
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        users = resp.json() or []
+        return users[0] if users else None
+    except KeycloakUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "tìm user theo email")
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak get_user_by_email thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def get_user(user_id: str, client: httpx.Client | None = None) -> dict | None:
+    """Đọc 1 user theo Keycloak sub (UUID). Không có → None."""
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.get(_users_url(user_id), headers=_auth_headers(client))
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return resp.json()
+    except KeycloakUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "đọc user")
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak get_user thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def create_user(
+    *,
+    email: str,
+    name: str | None = None,
+    password: str | None = None,
+    email_verified: bool = False,
+    attributes: dict | None = None,
+    client: httpx.Client | None = None,
+) -> dict:
+    """Tạo user Keycloak: username = email, enabled, emailVerified theo
+    tham số, mật khẩu (nếu có) với `temporary: false` và KHÔNG gắn
+    required action nào — mật khẩu ngẫu nhiên pipeline gửi qua email vẫn
+    dùng được ngay cả khi user không click link kích hoạt.
+
+    Trùng email (409) → trả user đã có (caller coi là link, không tạo).
+    Trả representation đầy đủ của user vừa tạo (đọc lại sau 201).
+    """
+    email_norm = (email or "").strip().lower()
+    rep: dict = {
+        "username": email_norm,
+        "email": email_norm,
+        "enabled": True,
+        "emailVerified": bool(email_verified),
+    }
+    if name:
+        rep["firstName"] = name
+    if attributes:
+        rep["attributes"] = {
+            k: (v if isinstance(v, list) else [v])
+            for k, v in attributes.items()
+            if v is not None and v != "" and v != []
+        }
+    if password:
+        rep["credentials"] = [
+            {"type": "password", "value": password, "temporary": False}
+        ]
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.post(
+            _users_url(), json=rep, headers=_auth_headers(client)
+        )
+        if resp.status_code == 409:
+            logger.info("Keycloak user %s đã tồn tại — link thay vì tạo", email_norm)
+            existing = get_user_by_email(email_norm, client)
+            if existing is None:
+                raise KeycloakUnavailable("Keycloak báo trùng nhưng không tìm thấy user.")
+            return existing
+        resp.raise_for_status()
+        location = resp.headers.get("location") or resp.headers.get("Location") or ""
+        user_id = location.rstrip("/").rsplit("/", 1)[-1] if location else ""
+        if not user_id:
+            # Keycloak có thể không trả Location (mock/server lạ) — tìm lại theo email.
+            created = get_user_by_email(email_norm, client)
+            if created is None:
+                raise KeycloakUnavailable("Keycloak tạo user nhưng không tìm thấy lại.")
+            return created
+        created = get_user(user_id, client)
+        if created is None:
+            raise KeycloakUnavailable("Keycloak tạo user nhưng không đọc lại được.")
+        return created
+    except (KeycloakUnavailable, KeycloakConflict):
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "tạo user")
+        raise KeycloakUnavailable("Keycloak lỗi khi tạo user.") from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak create_user thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def set_password(
+    user_id: str, new_password: str, client: httpx.Client | None = None
+) -> None:
+    """Đặt mật khẩu mới (reset-password, temporary=false)."""
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.put(
+            f"{_users_url(user_id)}/reset-password",
+            json={"type": "password", "value": new_password, "temporary": False},
+            headers=_auth_headers(client),
+        )
+        if resp.status_code == 404:
+            raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
+        resp.raise_for_status()
+    except KeycloakUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "đặt mật khẩu")
+        raise KeycloakUnavailable("Keycloak lỗi khi đặt mật khẩu.") from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak set_password thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def set_email_verified(
+    user_id: str, verified: bool = True, client: httpx.Client | None = None
+) -> None:
+    """Lật cờ emailVerified (PUT partial — Keycloak merge các trường đã gửi)."""
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.put(
+            _users_url(user_id),
+            json={"emailVerified": bool(verified)},
+            headers=_auth_headers(client),
+        )
+        if resp.status_code == 404:
+            raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
+        resp.raise_for_status()
+    except KeycloakUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "cập nhật emailVerified")
+        raise KeycloakUnavailable("Keycloak lỗi khi cập nhật emailVerified.") from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak set_email_verified thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def update_user_attributes(
+    user_id: str,
+    attributes: dict,
+    name: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict:
+    """Cập nhật hồ sơ: đọc user hiện tại, merge attributes (key mới ghi
+    đè, key cũ giữ nguyên), PUT lại. Trả representation mới."""
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        current = get_user(user_id, client)
+        if current is None:
+            raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
+        merged = dict(current.get("attributes") or {})
+        for key, value in (attributes or {}).items():
+            if value is None or value == "" or value == []:
+                merged.pop(key, None)
+            else:
+                merged[key] = value if isinstance(value, list) else [value]
+        rep: dict = {"attributes": merged}
+        if name is not None:
+            rep["firstName"] = name
+        resp = client.put(
+            _users_url(user_id), json=rep, headers=_auth_headers(client)
+        )
+        if resp.status_code == 404:
+            raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
+        resp.raise_for_status()
+        updated = get_user(user_id, client)
+        return updated or current
+    except KeycloakUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "cập nhật hồ sơ")
+        raise KeycloakUnavailable("Keycloak lỗi khi cập nhật hồ sơ.") from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak update_user_attributes thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def delete_user(user_id: str, client: httpx.Client | None = None) -> None:
+    """Xoá user Keycloak. Đã xoá rồi (404) thì coi như xong."""
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.delete(_users_url(user_id), headers=_auth_headers(client))
+        if resp.status_code == 404:
+            return
+        resp.raise_for_status()
+    except KeycloakUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        _handle_error(exc.response, "xoá user")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak delete_user thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def get_roles(user_id: str, client: httpx.Client | None = None) -> list[str]:
+    """Role realm của user (để suy account_type). Lỗi → []."""
+    own_client = client is None
+    client = client or _get_http_client()
+    try:
+        resp = client.get(
+            f"{_users_url(user_id)}/role-mappings/realm",
+            headers=_auth_headers(client),
+        )
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        return [r.get("name") for r in (resp.json() or []) if r.get("name")]
+    except KeycloakUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Keycloak get_roles thất bại: %s", exc)
+        raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
+    finally:
+        if own_client:
+            client.close()
+
+
+def account_type_from_roles(roles: list[str] | None) -> str:
+    """Có role realm `customer` → customer, không thì prospect."""
+    return "customer" if roles and "customer" in roles else "prospect"
+
+
+def account_type_from_userinfo(userinfo: dict) -> str:
+    """Đọc roles từ userinfo lúc login/callback: `realm_access.roles`
+    (chuẩn OIDC Keycloak) hoặc `roles` top-level (một số cấu hình)."""
+    roles: list[str] = []
+    realm_access = userinfo.get("realm_access") or {}
+    if isinstance(realm_access, dict):
+        roles += [str(r) for r in (realm_access.get("roles") or [])]
+    if isinstance(userinfo.get("roles"), list):
+        roles += [str(r) for r in userinfo["roles"]]
+    return account_type_from_roles(roles)

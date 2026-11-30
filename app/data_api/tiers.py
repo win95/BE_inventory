@@ -28,7 +28,9 @@ class Identity:
 
     tier: str = "guest"  # 'guest' | 'lead' | 'account'
     lead_id: int | None = None
-    user_id: int | None = None
+    # BE 40c: Keycloak sub (UUID, chuỗi) của tài khoản — BE không lưu
+    # user nên không còn id số nội bộ. Mọi bảng BE key bằng email.
+    keycloak_sub: str | None = None
     email: str | None = None
     industry: str | None = None  # lead.industry (Lead+Ngành khi có)
     regions: list[str] = field(default_factory=list)  # province code đã resolve
@@ -110,33 +112,17 @@ def resolve_identity(request: Request, conn: sqlite3.Connection) -> Identity:
             industry=(lead["industry"] or None),
             regions=sorted(set(regions)),
         )
-    if token_type == "user" or "sub" in payload:
-        # JWT user mới (BE 39-40) có type="user" + sub là id số của users.
-        # JWT Google R1 KHÔNG có claim "type" — token có "sub" (google_sub)
-        # được coi là account (tương thích ngược).
+    if token_type == "user":
+        # BE 40c: JWT user có type="user" + sub là Keycloak sub (UUID) +
+        # email + account_type. Tier suy từ claim trong JWT, KHÔNG lookup
+        # DB/Keycloak (BE không lưu user). Token cũ không có claim type
+        # (JWT Google R1, sub = google_sub) KHÔNG còn được chấp nhận —
+        # Google flow của BE đã xoá ở BE 40c, token 24h cũ cũng đã hết hạn.
+        sub = str(payload.get("sub") or "")
         email = (payload.get("email") or "").strip().lower()
-        user = None
-        if token_type == "user" and payload.get("sub") is not None:
-            try:
-                user = conn.execute(
-                    "SELECT * FROM users WHERE id = ?", (int(payload["sub"]),)
-                ).fetchone()
-            except (ValueError, TypeError):
-                user = None
-        if user is None and payload.get("sub"):
-            user = conn.execute(
-                "SELECT * FROM users WHERE google_sub = ?", (str(payload["sub"]),)
-            ).fetchone()
-        if user is None and email:
-            user = conn.execute(
-                "SELECT * FROM users WHERE email = ?", (email,)
-            ).fetchone()
-        if user is None:
-            raise InvalidTokenError("Token không gắn với người dùng nào.")
-        if "status" in user.keys() and user["status"] == "deleted":
-            # Tài khoản đã xoá (DELETE /v1/me) thì token hết hiệu lực ngay.
-            raise InvalidTokenError("Tài khoản đã xoá.")
-        return Identity(tier="account", user_id=user["id"], email=email)
+        if not sub or not email:
+            raise InvalidTokenError("Token tài khoản thiếu sub/email.")
+        return Identity(tier="account", keycloak_sub=sub, email=email)
     raise InvalidTokenError("Token không rõ loại (thiếu type/sub).")
 
 

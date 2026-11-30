@@ -5,15 +5,16 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
 
 ## Nguyên tắc
 
-- **Một người = một danh tính, email là khoá nghiệp vụ.** `users.email`
-  UNIQUE (migration kiểm tra trùng TRƯỚC khi tạo UNIQUE — có trùng thì
-  báo lỗi rõ ràng, không tự gộp).
-- **Lead và User là 2 bảng riêng, link bằng FK 2 chiều**
-  (`users.lead_id`, `leads.converted_account_id` + `converted_at`).
+- **Một người = một danh tính, email là khoá nghiệp vụ.** BE 40c: email
+  vẫn là khoá nghiệp vụ, nhưng tài khoản nằm ở Keycloak (không còn
+  bảng `users`/`user_identities` — xem §BE 40c). Link lead → tài khoản
+  bằng `leads.converted_keycloak_sub` (UUID) + email.
 - **Quyền mở khoá lưu ở server, key theo email** (`unlock_grants`:
   UNIQUE(email, dimension, value)) — đổi từ lead token sang JWT user
   vẫn giữ nguyên quyền ("Như lúc đã mở").
-- **Sau chuyển đổi, users là nguồn thật**; lead là mirror + cập nhật CRM.
+- **Sau chuyển đổi, Keycloak attributes là nguồn thật cho hồ sơ**;
+  lead là mirror + cập nhật CRM. Mọi bảng BE key bằng email (không còn
+  cột `user_id` nào — sub UUID không nhét được vào INTEGER).
 - **Đồng bộ = 1 transaction DB + CRM qua `crm_outbox`, không gọi CRM
   đồng bộ.** Lưu ý kỹ thuật: `crm.queue_outbox` tự commit — trong
   transaction chuyển đổi/sửa hồ sơ phải INSERT trực tiếp vào
@@ -28,7 +29,7 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
 |---|---|---|
 | GET | `/api/auth/keycloak` | — (503 nếu chưa cấu hình) |
 | GET | `/api/auth/keycloak/callback` | — |
-| POST | `/v1/auth/login` | — (mật khẩu argon2id, xem dưới) |
+| POST | `/v1/auth/login` | — (direct grant Keycloak, xem dưới) |
 | GET | `/v1/auth/activate?token=...` | — (kiểm tra link kích hoạt) |
 | POST | `/v1/auth/activate` | — (kích hoạt + đặt mật khẩu mới) |
 | POST | `/v1/accounts` | Lead token |
@@ -41,64 +42,68 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
 | DELETE | `/v1/me` | JWT user |
 
 - Không token → 401; token lead trên `/v1/me/*` → 403; token giả → 401.
-- JWT user mới: `{type:"user", sub:user_id, email, account_type, exp 24h}`.
-  JWT Google R1 (không có `type`, sub = google_sub) vẫn được chấp nhận
-  là account (tương thích ngược) — xem `app/data_api/tiers.py`.
+- JWT user mới: `{type:"user", sub:<keycloak-sub UUID>, email, account_type, exp 24h}`.
+  JWT cũ không có claim `type` (Google R1) KHÔNG còn được chấp nhận
+  (BE 40c xoá luồng Google — token 24h cũ cũng đã hết hạn từ lâu).
 - `POST /v1/accounts`: lead chưa xác thực → 403 `LEAD_NOT_VERIFIED`;
   đã chuyển đổi (pipeline BE 40b chuyển lúc verify) → LŨY ĐẲNG: trả tài
-  khoản đã có (`linked:true`), kèm `password` thì ghi đè mật khẩu;
-  email khác đã có tài khoản → 409 `ACCOUNT_EXISTS`; gửi `password`
-  (tối thiểu 8 ký tự) → tạo tài khoản mới với `password_hash` argon2id. Không gửi password thì
-  tạo tài khoản chưa đặt mật khẩu (`auth_provider='password'`,
-  `password_hash` NULL) — đăng nhập mật khẩu trả 401 `PASSWORD_NOT_SET`
-  cho tới khi đặt mật khẩu (qua link kích hoạt), đăng nhập OIDC
-  link-by-email vẫn được.
-  Lead đã verify + user cùng email đã tồn tại → LINK (200, `linked:true`),
-  không tạo trùng. Sau chuyển đổi, `PATCH /api/leads/{id}` → 409
+  khoản đã có (`linked:true`), kèm `password` thì đặt lại mật khẩu
+  Keycloak; email khác đã có tài khoản → 409 `ACCOUNT_EXISTS`; gửi
+  `password` (tối thiểu 8 ký tự) → tạo tài khoản Keycloak mới với mật
+  khẩu đó. Không gửi password thì tạo tài khoản Keycloak chưa đặt mật
+  khẩu — đăng nhập mật khẩu trả 401 `INVALID_CREDENTIALS` cho tới khi
+  đặt mật khẩu (qua link kích hoạt), đăng nhập OIDC link-by-email vẫn
+  được. Lead đã verify + user cùng email đã tồn tại → LINK (200,
+  `linked:true`), không tạo trùng. Sau chuyển đổi, `PATCH /api/leads/{id}` → 409
   `LEAD_CONVERTED`.
-- `POST /v1/auth/login`: email chưa có tài khoản, tài khoản đã xoá hay
-  sai mật khẩu đều → 401 `INVALID_CREDENTIALS` (không lộ user tồn tại
-  hay không); tài khoản chưa đặt mật khẩu → 401 `PASSWORD_NOT_SET`;
-  đúng → JWT BE 24h `{type:"user", sub:user_id, email}`. Rate limit
-  5/phút/email. Không kiểm tra `email_verified` — tài khoản pipeline
-  tạo ra đăng nhập được bằng mật khẩu ngẫu nhiên ngay cả khi chưa click
-  link kích hoạt.
+- `POST /v1/auth/login`: BE gọi Keycloak token endpoint grant `password`
+  (direct grant, client awing-web) rồi gọi userinfo lấy email + roles →
+  phát BE JWT 24h. Email chưa có tài khoản, tài khoản chưa đặt mật khẩu
+  hay sai mật khẩu đều → 401 `INVALID_CREDENTIALS` (không lộ user tồn
+  tại hay không); Keycloak lỗi/chưa cấu hình → 503
+  `KEYCLOAK_UNAVAILABLE`. Rate limit 5/phút/email. Không kiểm tra
+  `email_verified` — tài khoản pipeline tạo ra đăng nhập được bằng mật
+  khẩu ngẫu nhiên ngay cả khi chưa click link kích hoạt.
 
-## Pipeline tạo tài khoản tự động từ lead (BE 40b — 30/11/2026)
+## Pipeline tạo tài khoản tự động từ lead (BE 40b — 30/11/2026; BE 40c chuyển sang Keycloak)
 
-Mật khẩu hash **argon2id qua argon2-cffi** (tran chốt 30/11/2026),
-params mặc định của lib (time_cost=3, memory_cost=64 MiB, parallelism=4);
-xem `app/passwords.py`.
+BE 40c: mật khẩu nằm ở Keycloak — BE không hash gì nữa
+(`app/passwords.py` đã xoá, argon2-cffi ra khỏi requirements.txt).
 
 **Trigger:** `POST /api/leads/{id}/verify` thành công lần đầu (chuyển từ
 chưa xác thực sang đã xác thực) — không phải lúc nhập form (phải chứng
 minh sở hữu email bằng OTP trước). Lead đã xác thực verify lại để lấy
 token mới thì pipeline không chạy lại.
 
-**Luồng:**
-1. Chưa có user với email lead → tạo tài khoản (status `active` ngay,
-   `email_verified=0`): mật khẩu ngẫu nhiên **12 ký tự chữ+số** (module
-   `secrets`), hash argon2id rồi lưu; tạo token kích hoạt
-   (`secrets.token_urlsafe(32)`, chỉ lưu SHA-256 hash trong bảng
-   `account_activation_tokens`, hạn `ACTIVATION_LINK_TTL_DAYS` = 7 ngày,
-   dùng 1 lần); gửi email (fake log hiện tại, SES sau này) gồm mật khẩu
-   tạm thời + link `{FRONTEND_ORIGINS[0]}/account/activate?token=<raw>`.
+**Luồng (BE 40c: tài khoản nằm ở Keycloak):**
+1. Chưa có user Keycloak với email lead → tạo user Keycloak qua Admin
+   API (mật khẩu ngẫu nhiên **12 ký tự chữ+số**, `temporary: false`,
+   KHÔNG gắn required action nào; `emailVerified=false`; hồ sơ lead
+   vào user attributes: phone/company/industry/brand/regions đa trị);
+   tạo token kích hoạt (chỉ lưu SHA-256 hash trong bảng
+   `account_activation_tokens` — BE 40c đổi `user_id` → `email` +
+   `keycloak_sub` — hạn `ACTIVATION_LINK_TTL_DAYS` = 7 ngày, dùng 1
+   lần); gửi email (fake log hiện tại, SES sau này) gồm mật khẩu tạm
+   thời + link `{FRONTEND_ORIGINS[0]}/account/activate?token=<raw>`.
    Mật khẩu ngẫu nhiên đăng nhập được ngay cả khi chưa click link.
 2. Đã có user → chỉ LINK (dùng chung `convert_lead`), KHÔNG gửi email
-   mật khẩu, KHÔNG ghi đè `password_hash` của họ.
-3. Pipeline lỗi (gửi email lỗi...) không làm verify fail: lỗi được log,
-   verify vẫn 200 (xem `app/accounts_service.py::run_account_pipeline`).
-   Lưu ý: nếu email gửi thất bại, tài khoản + token đã lưu nhưng user
-   chưa nhận được mật khẩu — chưa có endpoint gửi lại (follow-up).
+   mật khẩu, KHÔNG đổi mật khẩu của họ.
+3. Pipeline lỗi (Keycloak down, gửi email lỗi...) không làm verify fail:
+   lỗi được log, verify vẫn 200 (xem
+   `app/accounts_service.py::run_account_pipeline`). Lưu ý: nếu email
+   gửi thất bại, tài khoản + token đã lưu nhưng user chưa nhận được mật
+   khẩu — chưa có endpoint gửi lại (follow-up).
 
 **Endpoint kích hoạt:**
 - `GET /v1/auth/activate?token=...` → 200 `{email}` khi token hợp lệ;
   token lạ → 404 `ACTIVATION_TOKEN_NOT_FOUND`; đã dùng → 410
   `ACTIVATION_LINK_USED`; hết hạn → 410 `ACTIVATION_LINK_EXPIRED`.
 - `POST /v1/auth/activate` `{token, new_password}` (mật khẩu mới tối
-  thiểu 8 ký tự, ngắn hơn → 422) → `email_verified=true` + đặt mật khẩu
-  mới + đánh dấu token đã dùng → 200 `{activated:true, email}`. Token
-  gắn với đúng 1 `user_id` nên không kích hoạt hộ tài khoản khác được.
+  thiểu 8 ký tự, ngắn hơn → 422) → đặt mật khẩu qua Keycloak Admin API
+  (reset-password) + `emailVerified=true` + đánh dấu token đã dùng →
+  200 `{activated:true, email}`. Token gắn với đúng 1 tài khoản (email
+  + Keycloak sub) nên không kích hoạt hộ tài khoản khác được. Keycloak
+  lỗi → 503 `KEYCLOAK_UNAVAILABLE` (token vẫn chưa dùng, thử lại được).
 - Rate limit cả hai: 5/phút/IP (token là bí mật duy nhất trong request
   nên giới hạn theo IP — chống đoán token).
 
@@ -123,6 +128,10 @@ KEYCLOAK_URL=http://localhost:8080   # từ góc BE (host)
 KEYCLOAK_REALM=awing
 KEYCLOAK_CLIENT_ID=awing-web
 KEYCLOAK_CLIENT_SECRET=<secret của client awing-web trong Admin Console>
+# BE 40c — Admin API (client dịch vụ awing-be, service account enabled):
+KEYCLOAK_SERVICE_CLIENT_ID=awing-be
+KEYCLOAK_SERVICE_CLIENT_SECRET=<secret của client awing-be trong Admin Console>
+KEYCLOAK_ADMIN_URL=   # mặc định = KEYCLOAK_URL
 LOGIN_RATE_LIMIT_PER_MINUTE=5
 REGISTER_RATE_LIMIT_PER_MINUTE=5
 ME_PATCH_RATE_LIMIT_PER_MINUTE=5
@@ -133,30 +142,141 @@ Keycloak chạy trong Compose của FE repo (`docker-compose.yml`,
 service `keycloak` + `keycloak-db`, realm import từ
 `keycloak/realm-awing.json`). Client secret KHÔNG nằm trong repo —
 lấy trong Admin Console (Clients → awing-web → Credentials) sau khi
-import realm, rồi điền vào `.env` của BE.
+import realm, rồi điền vào `.env` của BE. Client `awing-be` (dịch vụ)
+cũng lấy secret ở Clients → awing-be → Credentials; client `awing-web`
+phải bật `directAccessGrantsEnabled=true` để `POST /v1/auth/login`
+(direct grant) chạy được — FE repo đang làm song song.
+
+## BE 40c — Chuyển toàn bộ identity sang Keycloak (30/11/2026)
+
+Quyết định tran chốt: Keycloak làm hết phần identity; BE không lưu user
+nữa; khi cần thì BE gọi sang Keycloak (Admin API / userinfo). Mật khẩu
+chuyển sang Keycloak. Phân quyền 3 lớp (Guest/Lead/Tài khoản) vẫn do BE
+quản lý server-side như cũ — Keycloak chỉ gánh phía Tài khoản qua role.
+
+**Thay đổi chính:**
+- MỚI `app/keycloak_admin.py`: Admin API client — admin token bằng
+  client-credentials (client dịch vụ `awing-be`, cache tới gần hết hạn),
+  `get_user_by_email`, `create_user` (username=email, `temporary:false`,
+  không required action), `set_password` (reset-password),
+  `set_email_verified`, `delete_user`, `get_user`, `get_roles`;
+  `httpx.Client(trust_env=False)` (quirk no_proxy IPv6). Keycloak chưa
+  cấu hình hoặc gọi lỗi → 503 `KEYCLOAK_UNAVAILABLE`, không 500 mù.
+- BỎ bảng `users` + `user_identities` (migration trong `app/db.py`):
+  trước khi drop, archive toàn bộ user ra `exports/users-backup-<ngày>.json`
+  (gitignored — gồm email, Keycloak-sub-nếu-có, account_type, profile,
+  hash argon2id giữ nguyên để sau này import sang Keycloak được vì
+  Keycloak đọc được hash argon2) rồi mới DROP; backfill
+  `leads.converted_keycloak_sub` từ OIDC sub trước khi drop. DB trống
+  thì migration chạy thẳng. Cột `user_id` (INTEGER) bỏ khỏi mọi bảng key
+  bằng email; `account_activation_tokens` dựng lại theo shape mới
+  (`email` + `keycloak_sub` — token cũ bỏ vì chưa có link nào phát hành
+  thật). MỚI bảng `deleted_accounts` (tombstone): token BE còn hạn vẫn
+  hết hiệu lực ngay sau DELETE, và chặn tạo lại tài khoản bằng email đã
+  xoá (xoá là cuối cùng).
+- Tier resolution (`app/data_api/tiers.py`): chỉ tin claim trong BE JWT
+  (`type=user`, sub = Keycloak sub, email, account_type) — không lookup
+  DB/Keycloak. Token cũ không có claim `type` (Google R1) bị từ chối.
+- `POST /v1/accounts`: tạo/link user qua Admin API (đã có → link, không
+  tạo trùng; seed grants theo email như cũ).
+- Pipeline (`leads.py` verify): sau OTP verify → tạo user Keycloak
+  (mật khẩu ngẫu nhiên 12 ký tự, `temporary:false`, không required
+  action) → ghi `converted_keycloak_sub`/`converted_at` → seed grants →
+  CRM `account_created` → email mật khẩu + link kích hoạt (giữ nguyên
+  mẫu email). Đã có user → chỉ link, không gửi email mật khẩu. Pipeline
+  lỗi không làm verify fail.
+- Activation: `POST /v1/auth/activate` → Admin API `set_password` +
+  `set_email_verified(true)` → đánh dấu token đã dùng. Mã lỗi giữ
+  nguyên (404/410 USED/410 EXPIRED).
+- Login (`POST /v1/auth/login`): direct grant sang Keycloak
+  (`awing-web` + client secret) → userinfo (email + roles) → BE JWT 24h
+  `{type:"user", sub:<keycloak-sub>, email, account_type}`. Direct grant
+  đã **deprecated ở OAuth 2.1** — chọn vì giữ nguyên form đăng nhập của
+  FE; phương án thay thế là redirect sang trang đăng nhập Keycloak
+  (luồng OIDC đã có ở `GET /api/auth/keycloak`).
+- Google: XOÁ luồng Google của BE (`app/routers/auth.py` đã xoá,
+  route `/api/auth/google*` trả 404; `GOOGLE_CLIENT_ID/SECRET` ra khỏi
+  config + `.env.example`). Login Google thật cần tạo OAuth client +
+  điền env trên máy tran (chưa từng verify live; BE cũ cũng 503 khi
+  chưa cấu hình nên không mất gì đang chạy). Keycloak brokering phía FE
+  repo đang làm song song.
+- `DELETE /v1/me`: Admin API xoá user Keycloak + ẩn danh các dòng BE
+  key theo email (grants/views/history/docs/consents + newsletter/
+  contact/event/job khớp email) + CRM DELETE như cũ.
+- Roles: BE đọc roles từ userinfo lúc login/callback → `account_type`
+  (có role realm `customer` → customer, không thì prospect) → đưa vào
+  BE JWT.
+- `app/passwords.py` ĐÃ XOÁ + argon2-cffi ra khỏi requirements.txt —
+  BE không hash mật khẩu nữa.
+
+**Đã kiểm chứng ở VM này (không có Docker — Keycloak thật chưa verify):**
+- `pytest tests/` — 62 passed (test viết lại với fake Keycloak bằng
+  httpx MockTransport: `tests/fake_keycloak.py`).
+- Live server trên DB scratch + fake Keycloak bằng stdlib HTTP server:
+  full flow lead → OTP → verify → mock Keycloak có user mới → email kích
+  hoạt → login bằng mật khẩu ngẫu nhiên TRƯỚC click → activate → login
+  mật khẩu mới → `/v1/me` → PATCH → DELETE (25/25 check PASS) + OIDC
+  callback live (307 về FE kèm `?auth_token=`, JWT decode đúng sub +
+  email) + migration trên bản copy của `awing.db` thật (0 user → archive
+  rỗng, 4 leads giữ nguyên, bảng users/user_identities đã drop).
+- `grep -rn "FROM users\|users\." app/` chỉ còn 1 dòng trong
+  migration/archive (`app/db.py`, SELECT để archive trước khi DROP).
+
+**Hạn chế đã biết (ghi rõ, không giấu):**
+- Vô hiệu hoá user trực tiếp trên Keycloak (disable, không qua DELETE
+  `/v1/me`): BE JWT còn hạn vẫn dùng được cho tới khi hết hạn 24h, trừ
+  `GET /v1/me` (đọc được trạng thái disable khi gọi được Keycloak thì
+  trả 401 ngay). Muốn thu hồi ngay thì xoá qua `DELETE /v1/me`
+  (tombstone chặn token ngay).
+- `PATCH /v1/me` yêu cầu Keycloak sẵn sàng (503 khi KC down) — hồ sơ
+  ghi ở Keycloak trước, rồi mới mirror sang lead/CRM.
+- `GET /v1/me` khi Keycloak lag/down vẫn trả hồ sơ từ lead mirror
+  (best-effort) — các trường chỉ có trên Keycloak (vd. tên đổi sau khi
+  tạo) có thể cũ hơn cho tới khi KC đọc lại được.
 
 ## Live-verify trên máy tran (Keycloak thật — chưa verify ở VM này)
 
 VM này không có Docker nên luồng Keycloak thật chưa chạy được ở đây
-(code đã test bằng mock OIDC, xem `tests/test_r2_3_auth.py`).
+(code đã test bằng mock OIDC + fake Keycloak live, xem trên).
 
 1. `docker compose up -d` ở FE repo; chờ `docker compose ps keycloak`
    healthy; kiểm tra `curl http://localhost:8080/realms/awing`
    trả JSON (realm đã import).
-2. Lấy client secret: Keycloak Admin Console
+2. Kiểm tra realm có client `awing-be` (confidential, service account
+   enabled) + role realm `account`/`customer` (FE repo làm song song —
+   nếu chưa có thì tạo trong Admin Console: Clients → Create client
+   `awing-be`, bật Client authentication + Service accounts; Realm roles
+   → Create role `customer` nếu thiếu).
+3. Lấy client secret: Keycloak Admin Console
    `http://localhost:8080/admin` → Clients → awing-web → Credentials
-   → điền `KEYCLOAK_CLIENT_SECRET` vào `.env` của BE, restart backend.
-3. Mở `GET /api/auth/keycloak` (hoặc bấm nút đăng nhập ở FE khi có)
+   → điền `KEYCLOAK_CLIENT_SECRET` vào `.env` của BE; Clients →
+   awing-be → Credentials → điền `KEYCLOAK_SERVICE_CLIENT_SECRET`;
+   kiểm tra Clients → awing-web → Settings →
+   `directAccessGrantsEnabled=true`; restart backend.
+4. Sao lưu DB trước khi chạy lần đầu: `cp awing.db awing.db.bak-40c`
+   (migration BE 40c archive user ra `exports/users-backup-<ngày>.json`
+   rồi DROP bảng users/user_identities — kiểm tra file archive có đủ
+   user + hash argon2id trước khi tiếp tục).
+5. Mở `GET /api/auth/keycloak` (hoặc bấm nút đăng nhập ở FE khi có)
    → phải redirect tới
    `http://localhost:8080/realms/awing/protocol/openid-connect/auth?...`
    (không phải 503).
-4. Đăng nhập bằng user test tạo trong Admin Console (Users → Add user,
+6. Đăng nhập bằng user test tạo trong Admin Console (Users → Add user,
    đặt password ở tab Credentials) → phải về lại FE kèm `?auth_token=`,
-   token decode ra `{type:"user", sub:<id số>, email, exp 24h}`.
-5. Gọi `GET /v1/me` với token đó → 200, đúng email; gọi với lead token
+   token decode ra `{type:"user", sub:<keycloak-sub UUID>, email, exp 24h}`.
+7. Gọi `GET /v1/me` với token đó → 200, đúng email; gọi với lead token
    → 403; không token → 401.
-6. Luồng lead→tài khoản: tạo lead → OTP (đọc từ log BE, `EMAIL_PROVIDER=fake`)
-   → verify → tài khoản tự tạo (pipeline BE 40b) + email mật khẩu tạm thời
-   + link kích hoạt (đọc từ log BE) → `POST /v1/accounts` với lead token
-   → 201 + user JWT (lũy đẳng, `linked:true`) → `GET /v1/me` → 200;
-   `PATCH /api/leads/{id}` → 409 `LEAD_CONVERTED`.
+8. Luồng lead→tài khoản: tạo lead → OTP (đọc từ log BE, `EMAIL_PROVIDER=fake`)
+   → verify → kiểm tra user mới xuất hiện trong Admin Console
+   (Users → tìm email, Credentials có password, Attributes có
+   company/industry/regions, emailVerified=false) + email mật khẩu tạm
+   thời + link kích hoạt (đọc từ log BE) → login bằng mật khẩu ngẫu
+   nhiên TRƯỚC click → 200 → click link kích hoạt (hoặc gọi
+   `POST /v1/auth/activate`) → login mật khẩu mới → 200 → `GET /v1/me`
+   → 200 (`emailVerified=true`) → `POST /v1/accounts` với lead token
+   → 201 + user JWT (lũy đẳng, `linked:true`) → `PATCH /api/leads/{id}`
+   → 409 `LEAD_CONVERTED`.
+9. Login trực tiếp: `POST /v1/auth/login` với email+mật khẩu của user
+   pipeline → 200 + BE JWT; sai mật khẩu → 401 `INVALID_CREDENTIALS`.
+10. `DELETE /v1/me` với token đó → 200 → user biến mất khỏi Admin
+    Console, token cũ gọi `GET /v1/me` → 401.

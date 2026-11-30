@@ -21,8 +21,9 @@ FRONTEND_ORIGINS = [
     if origin.strip()
 ]
 
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
-GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
+# BE 40c: luồng Google của BE đã XOÁ (xem docs/r2-3-auth.md §BE 40c).
+# Đăng nhập Google (nếu cần) đi qua Keycloak IdP brokering — FE repo làm
+# song song; BE không giữ GOOGLE_CLIENT_ID/SECRET nữa.
 
 # Secret ký JWT. Không có env thì FAIL NGAY lúc khởi động (không dùng secret
 # mặc định mà ai cũng đọc được trong repo). Giá trị mặc định trong
@@ -127,6 +128,15 @@ KEYCLOAK_URL = os.environ.get("KEYCLOAK_URL", "").rstrip("/")
 KEYCLOAK_REALM = os.environ.get("KEYCLOAK_REALM", "awing")
 KEYCLOAK_CLIENT_ID = os.environ.get("KEYCLOAK_CLIENT_ID", "")
 KEYCLOAK_CLIENT_SECRET = os.environ.get("KEYCLOAK_CLIENT_SECRET", "")
+# BE 40c — Keycloak Admin API (BE gọi sang Keycloak để quản lý tài khoản,
+# vì BE không lưu user nữa). Client dịch vụ `awing-be` (confidential,
+# service account enabled) trong cùng realm; secret lấy trong Admin
+# Console (Clients → awing-be → Credentials) sau khi import realm.
+# KEYCLOAK_ADMIN_URL mặc định = KEYCLOAK_URL (cùng host); đặt riêng khi
+# Admin API đi qua địa chỉ nội bộ khác với URL public.
+KEYCLOAK_SERVICE_CLIENT_ID = os.environ.get("KEYCLOAK_SERVICE_CLIENT_ID", "awing-be")
+KEYCLOAK_SERVICE_CLIENT_SECRET = os.environ.get("KEYCLOAK_SERVICE_CLIENT_SECRET", "")
+KEYCLOAK_ADMIN_URL = os.environ.get("KEYCLOAK_ADMIN_URL", "").rstrip("/")
 # Rate limit đăng ký/tài khoản (kiến trúc Lead↔User §8): đăng ký 5/phút/IP,
 # đăng nhập 5/phút/email+IP, PATCH /v1/me 5/phút/user.
 REGISTER_RATE_LIMIT_PER_MINUTE = int(

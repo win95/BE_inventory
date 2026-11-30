@@ -308,9 +308,10 @@ def patch_lead(
     lead = _lead_row(conn, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
-    # R2-3 (BE 40): lead đã chuyển thành tài khoản thì không PATCH lead
-    # nữa — sửa hồ sơ ở PATCH /v1/me (users là nguồn thật, lead là mirror).
-    if lead["converted_account_id"] is not None:
+    # R2-3 (BE 40; BE 40c: link bằng Keycloak sub): lead đã chuyển thành
+    # tài khoản thì không PATCH lead nữa — sửa hồ sơ ở PATCH /v1/me
+    # (Keycloak attributes là nguồn thật, lead là mirror).
+    if lead["converted_keycloak_sub"] is not None:
         return _error(
             409,
             "LEAD_CONVERTED",
