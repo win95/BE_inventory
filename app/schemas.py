@@ -220,3 +220,47 @@ class StrapiWebhookPayload(BaseModel):
     event: str
     model: Optional[str] = None
     entry: Optional[dict] = None
+
+
+class AccountCreatePayload(BaseModel):
+    # Đăng ký tài khoản từ lead đã xác thực (BE 40, ACC-01). Lead token
+    # (Bearer) đã chứng minh sở hữu email qua OTP nên email lấy từ lead —
+    # body chỉ có thêm:
+    # - password: đặt mật khẩu cho tài khoản mới. Lib hash CHƯA CHỐT nên
+    #   nhánh mật khẩu trả 501 (xem app/routers/accounts.py).
+    # - email: email muốn đăng ký (FE điền sẵn từ lead). Khác email của
+    #   lead mà email đó đã có tài khoản → 409 ACCOUNT_EXISTS; khác mà
+    #   chưa có tài khoản → 400 EMAIL_MISMATCH (không đăng ký hộ email
+    #   chưa xác thực OTP).
+    password: Optional[str] = Field(default=None, min_length=8, max_length=200)
+    email: Optional[str] = Field(default=None, max_length=200)
+    name: Optional[str] = Field(default=None, max_length=200)
+
+
+class LoginPayload(BaseModel):
+    # Đăng nhập bằng mật khẩu (BE 39). Lib hash CHƯA CHỐT (tran để sau)
+    # nên endpoint trả 501 AUTH_PASSWORD_NOT_CONFIGURED cho tới khi chốt.
+    email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class MePatchPayload(BaseModel):
+    # Sửa hồ sơ tài khoản (BE 42): chỉ cập nhật trường nào gửi lên.
+    # Mirror sang lead đã link + queue CRM update (kiến trúc P4).
+    # Quyền mở khoá CHỈ TÍCH LUỸ (bản đề xuất chờ duyệt): thêm ngành/khu
+    # vực mới thì seed grant mới, không thu hồi grant cũ.
+    name: Optional[str] = Field(default=None, max_length=200)
+    phone: Optional[str] = Field(default=None, max_length=20)
+    company: Optional[str] = Field(default=None, max_length=200)
+    industry: Optional[str] = Field(default=None, max_length=100)
+    brand: Optional[str] = Field(default=None, max_length=200)
+    regions: Optional[list[str]] = None
+    notes: Optional[str] = Field(default=None, max_length=5000)
+    consentMarketing: Optional[bool] = None
+
+
+class SavedViewCreatePayload(BaseModel):
+    # Lưu view Data (BE 41): tên + bộ lọc (dict JSON tự do — thời gian,
+    # khu vực, loại địa điểm, chỉ số...).
+    name: Optional[str] = Field(default=None, max_length=200)
+    filters: dict = Field(default_factory=dict)

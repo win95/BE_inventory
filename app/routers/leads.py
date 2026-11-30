@@ -53,12 +53,21 @@ def _error(status: int, code: str, message: str, details: dict | None = None):
     return JSONResponse(status_code=status, content={"error": body})
 
 
-def _log_consents(conn, lead_id: int, contact: bool, marketing: bool) -> None:
+def _log_consents(conn, lead_id: int, contact: bool, marketing: bool, email: str | None = None) -> None:
     for purpose, granted in (("contact", contact), ("marketing", marketing)):
         conn.execute(
             "INSERT INTO lead_consents (lead_id, purpose, granted) VALUES (?, ?, ?)",
             (lead_id, purpose, 1 if granted else 0),
         )
+    # R2-3: từ R2, mọi ghi consent mới (cả lead lẫn user) vào bảng consents
+    # hợp nhất (key email) — trạng thái đồng ý của một người là một.
+    if email:
+        for purpose, granted in (("contact", contact), ("marketing", marketing)):
+            conn.execute(
+                "INSERT INTO consents (email, purpose, granted, source) "
+                "VALUES (?, ?, ?, 'lead_form')",
+                (email.strip().lower(), purpose, 1 if granted else 0),
+            )
 
 
 def _issue_lead_token(lead_id: int) -> str:
@@ -171,7 +180,7 @@ def post_lead(
             ),
         )
         lead_id = cur.lastrowid
-    _log_consents(conn, lead_id, payload.consentContact, payload.consentMarketing)
+    _log_consents(conn, lead_id, payload.consentContact, payload.consentMarketing, payload.email)
     conn.commit()
     code = otp.create_otp(conn, lead_id)
     otp_sent = email.send_otp_email(payload.email, code, payload.language)
@@ -292,6 +301,14 @@ def patch_lead(
     lead = _lead_row(conn, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
+    # R2-3 (BE 40): lead đã chuyển thành tài khoản thì không PATCH lead
+    # nữa — sửa hồ sơ ở PATCH /v1/me (users là nguồn thật, lead là mirror).
+    if lead["converted_account_id"] is not None:
+        return _error(
+            409,
+            "LEAD_CONVERTED",
+            "Lead này đã chuyển thành tài khoản, sửa hồ sơ ở /v1/me.",
+        )
     updates: dict[str, object] = {}
     if payload.industry is not None:
         updates["industry"] = payload.industry

@@ -113,6 +113,9 @@ CREATE TABLE IF NOT EXISTS leads (
     turnstile_checked INTEGER NOT NULL DEFAULT 0,
     verified INTEGER NOT NULL DEFAULT 0,
     verified_at TEXT,
+    -- R2-3 (BE 40): link sang tài khoản (1 transaction lúc chuyển đổi).
+    converted_account_id INTEGER REFERENCES users (id),
+    converted_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -162,6 +165,8 @@ CREATE TABLE IF NOT EXISTS newsletter_subscribers (
     confirm_token_hash TEXT,
     confirm_token_created_at TEXT,
     confirmed_at TEXT,
+    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
+    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -172,6 +177,8 @@ CREATE TABLE IF NOT EXISTS contact_messages (
     email TEXT NOT NULL,
     phone TEXT NOT NULL,
     message TEXT NOT NULL,
+    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
+    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -189,6 +196,8 @@ CREATE TABLE IF NOT EXISTS event_registrations (
     locale TEXT NOT NULL DEFAULT 'vi',
     start_date TEXT,
     end_date TEXT,
+    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
+    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -206,6 +215,8 @@ CREATE TABLE IF NOT EXISTS job_applications (
     file_name TEXT NOT NULL,
     file_size INTEGER NOT NULL,
     consent INTEGER NOT NULL DEFAULT 0,
+    -- R2-3: link sang tài khoản (điền lúc chuyển đổi theo email).
+    user_id INTEGER REFERENCES users (id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -227,11 +238,117 @@ CREATE TABLE IF NOT EXISTS crm_outbox (
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     google_sub TEXT UNIQUE,
-    email TEXT NOT NULL,
+    -- R2-3 (BE 39-42): email là khoá nghiệp vụ, DUY NHẤT (một người = một
+    -- identity — kiến trúc Lead↔User P1). Database cũ được migration kiểm
+    -- tra trùng trước, có trùng thì báo lỗi, không tự gộp (xem _migrate).
+    email TEXT NOT NULL UNIQUE,
     name TEXT,
     picture TEXT,
+    -- R2-3: đăng nhập mật khẩu/OIDC (password_hash NULLABLE — mật khẩu
+    -- chỉ có khi đăng ký bằng mật khẩu; lib hash CHƯA CHỐT nên chưa dùng).
+    password_hash TEXT,
+    -- 'google' | 'password' | 'microsoft' | 'oidc'. Người dùng có thể có
+    -- nhiều identity (bảng user_identities mới là nguồn thật); cột này chỉ
+    -- ghi provider tạo tài khoản lần đầu, không ghi đè khi link thêm.
+    auth_provider TEXT,
+    account_type TEXT NOT NULL DEFAULT 'prospect',  -- 'prospect' | 'customer'
+    lead_id INTEGER REFERENCES leads (id),  -- lead sinh ra account này
+    -- Hồ sơ liên hệ (nguồn thật sau chuyển đổi — kiến trúc P4; mirror sang
+    -- leads). NULL được: user Google cũ chưa có các trường này thì đọc
+    -- fallback từ lead đã link.
+    phone TEXT,
+    company TEXT,
+    industry TEXT,
+    brand TEXT,
+    regions TEXT,  -- JSON: ["TP.HCM", ...]
+    notes TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',  -- 'active' | 'deleted'
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_login_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- R2-3 (BE 39-42): identity theo provider (chuẩn bị Microsoft + OIDC R4).
+-- Google hiện tại: 1 dòng cho mỗi users.google_sub (migrate 1 lần).
+CREATE TABLE IF NOT EXISTS user_identities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users (id),
+    provider TEXT NOT NULL,  -- 'google' | 'microsoft' | 'oidc'
+    provider_sub TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- R2-3 (BE 36/40, LEAD-02): quyền mở khoá, key bằng email (không nằm
+-- trong token — token đổi nhưng quyền còn, "Như lúc đã mở").
+-- BẢN ĐỀ XUẤT: quyền chỉ tích luỹ — sửa profile không thu hồi quyền cũ
+-- (chờ tran duyệt, xem app/routers/accounts.py::seed_grants).
+CREATE TABLE IF NOT EXISTS unlock_grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    dimension TEXT NOT NULL,  -- 'industry' | 'region' | 'format'
+    value TEXT NOT NULL,
+    source TEXT NOT NULL,  -- 'lead_form' | 'profile_patch' | 'registration'
+    lead_id INTEGER REFERENCES leads (id),
+    user_id INTEGER REFERENCES users (id),
+    granted_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (email, dimension, value)
+);
+
+-- R2-3 (BE 41): view đã lưu — tên chốt là saved_views (khung Data API
+-- gọi là lead_views). Key bằng email; user_id NULL khi còn là lead.
+CREATE TABLE IF NOT EXISTS saved_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    user_id INTEGER REFERENCES users (id),
+    lead_id INTEGER REFERENCES leads (id),
+    name TEXT,
+    filters_json TEXT NOT NULL,  -- bộ lọc Data (thời gian/khu vực/loại/chỉ số)
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- R2-3 (BE 41-42): lịch sử truy cập Data API — append-only, key bằng
+-- email để lịch sử nối liền qua chuyển đổi lead → user.
+CREATE TABLE IF NOT EXISTS data_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    user_id INTEGER REFERENCES users (id),
+    lead_id INTEGER REFERENCES leads (id),
+    endpoint TEXT NOT NULL,
+    filters_json TEXT,
+    viewed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- R2-3 (BE 41-42): tài liệu đã xem/tải có gate.
+CREATE TABLE IF NOT EXISTS document_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    user_id INTEGER REFERENCES users (id),
+    lead_id INTEGER REFERENCES leads (id),
+    resource_type TEXT,
+    resource_slug TEXT,
+    viewed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- R2-3: đồng ý hợp nhất (thay lead_consents cho dữ liệu mới) — key bằng
+-- email, append-only. lead_consents R1 giữ nguyên làm lịch sử. Trạng thái
+-- đồng ý của một người là một, không tách lead/user.
+CREATE TABLE IF NOT EXISTS consents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL,  -- 'contact' | 'marketing'
+    granted INTEGER NOT NULL,
+    source TEXT,  -- 'lead_form' | 'account' | 'profile_patch'
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- R2-3: nhật ký chuyển đổi/link/xoá tài khoản (tách khỏi data_access_log).
+CREATE TABLE IF NOT EXISTS identity_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_email TEXT NOT NULL,
+    action TEXT NOT NULL,  -- 'account_created' | 'account_linked' | 'account_deleted'
+    detail_json TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS prompt_logs (
@@ -460,6 +577,82 @@ def _migrate(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE newsletter_subscribers ADD COLUMN {col} {ddl}"
             )
+    # R2-3 (BE 39-42): users mở rộng + email UNIQUE + 7 bảng mới.
+    # SQLite không thêm được UNIQUE bằng ADD COLUMN nên bảng users phải
+    # dựng lại. Trước khi dựng lại: kiểm tra trùng email (không phân biệt
+    # hoa/thường) — CÓ TRÙNG thì migration BÁO LỖI RÕ RÀNG, không tự gộp
+    # (gộp tay trước khi bật UNIQUE; xem kiến trúc Lead↔User §8).
+    if "password_hash" not in _columns(conn, "users"):
+        dupes = conn.execute(
+            "SELECT lower(email) AS email, COUNT(*) AS n FROM users "
+            "GROUP BY lower(email) HAVING n > 1"
+        ).fetchall()
+        if dupes:
+            emails = ", ".join(f"{r['email']} ({r['n']} tài khoản)" for r in dupes)
+            raise RuntimeError(
+                "Migration R2-3 dừng: bảng users có email trùng — "
+                f"{emails}. Gộp tay các tài khoản trùng email (giữ tài khoản "
+                "cũ nhất, chuyển user_identities sang) rồi chạy lại."
+            )
+        conn.executescript(
+            """
+            CREATE TABLE users_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                google_sub TEXT UNIQUE,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT,
+                picture TEXT,
+                password_hash TEXT,
+                auth_provider TEXT,
+                account_type TEXT NOT NULL DEFAULT 'prospect',
+                lead_id INTEGER REFERENCES leads (id),
+                phone TEXT,
+                company TEXT,
+                industry TEXT,
+                brand TEXT,
+                regions TEXT,
+                notes TEXT,
+                email_verified INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                last_login_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            INSERT INTO users_new (
+                id, google_sub, email, name, picture, auth_provider,
+                account_type, email_verified, status, created_at, last_login_at
+            )
+            SELECT id, google_sub, email, name, picture,
+                CASE WHEN google_sub IS NOT NULL THEN 'google' ELSE NULL END,
+                'prospect', 1, 'active', created_at,
+                COALESCE(last_login_at, created_at)
+            FROM users;
+            DROP TABLE users;
+            ALTER TABLE users_new RENAME TO users;
+            """
+        )
+        # Backfill user_identities từ google_sub (1 dòng / user Google).
+        conn.execute(
+            "INSERT OR IGNORE INTO user_identities (user_id, provider, provider_sub) "
+            "SELECT id, 'google', google_sub FROM users WHERE google_sub IS NOT NULL"
+        )
+    # leads: link chuyển đổi (ADD COLUMN an toàn, không mất dữ liệu).
+    for col, ddl in (
+        ("converted_account_id", "INTEGER REFERENCES users (id)"),
+        ("converted_at", "TEXT"),
+    ):
+        if col not in _columns(conn, "leads"):
+            conn.execute(f"ALTER TABLE leads ADD COLUMN {col} {ddl}")
+    # newsletter/contact/event/job: user_id (ADD COLUMN an toàn).
+    for table in (
+        "newsletter_subscribers",
+        "contact_messages",
+        "event_registrations",
+        "job_applications",
+    ):
+        if "user_id" not in _columns(conn, table):
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN user_id INTEGER REFERENCES users (id)"
+            )
 
 
 def init_db() -> None:
@@ -484,6 +677,20 @@ def init_db() -> None:
                 ON export_jobs (owner_key, created_at);
             CREATE INDEX IF NOT EXISTS idx_etl_runs_date
                 ON etl_runs (run_date);
+            CREATE INDEX IF NOT EXISTS idx_user_identities_user
+                ON user_identities (user_id);
+            CREATE INDEX IF NOT EXISTS idx_unlock_grants_email
+                ON unlock_grants (email);
+            CREATE INDEX IF NOT EXISTS idx_saved_views_user
+                ON saved_views (user_id, email);
+            CREATE INDEX IF NOT EXISTS idx_data_access_log_email
+                ON data_access_log (email, viewed_at);
+            CREATE INDEX IF NOT EXISTS idx_document_views_email
+                ON document_views (email, viewed_at);
+            CREATE INDEX IF NOT EXISTS idx_consents_email
+                ON consents (email, purpose, created_at);
+            CREATE INDEX IF NOT EXISTS idx_leads_converted
+                ON leads (converted_account_id);
             """
         )
         _migrate(conn)

@@ -51,6 +51,22 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 | `GET` | `/api/events/stats` | SSE: full snapshot số liệu mỗi 30 giây (realtime, trễ tối đa 1 phút). |
 | `GET` | `/api/auth/google` | Bắt đầu đăng nhập Google (F13). |
 | `GET` | `/api/auth/google/callback` | Callback Google, phát JWT 24h, chuyển về Frontend. |
+| `GET` | `/api/auth/keycloak` | R2-3 (BE 39): bắt đầu đăng nhập Keycloak OIDC — chuyển tới authorize URL của Keycloak; chưa cấu hình → 503 `AUTH_NOT_CONFIGURED`. |
+| `GET` | `/api/auth/keycloak/callback` | R2-3 (BE 39): callback Keycloak — đổi code → userinfo → upsert/link user theo email → phát JWT user 24h `{type:"user", sub:user_id, email}` → redirect về Frontend kèm `?auth_token=`. |
+| `POST` | `/v1/auth/login` | R2-3 (BE 39): đăng nhập bằng mật khẩu — ĐANG ĐỂ SAU (chưa chốt lib hash argon2id vs scrypt) → 501 `AUTH_PASSWORD_NOT_CONFIGURED`. |
+| `POST` | `/v1/accounts` | R2-3 (BE 40): đăng ký tài khoản từ lead đã xác thực OTP — cần `Authorization: Bearer <leadToken>`; tạo-mới-hoặc-link theo email trong MỘT transaction (user + identity + chuyển đổi lead + backfill user_id + seed grants + CRM UPDATE); trả `{ user, token, linked }`. Lead chưa xác thực → 403; đã chuyển đổi rồi → 409 `LEAD_ALREADY_CONVERTED`; email khác đã có tài khoản → 409 `ACCOUNT_EXISTS`; có mật khẩu → 501 (chờ chốt lib hash). |
+| `GET` | `/v1/me` | R2-3 (BE 42): hồ sơ tài khoản (users là nguồn thật, fallback lead đã link) + grants + identities. Cần JWT user; không token → 401, token lead → 403. |
+| `PATCH` | `/v1/me` | R2-3 (BE 42): sửa hồ sơ — cập nhật users + mirror sang lead đã link + ghi consents + seed grant mới cho ngành/khu vực mới (chỉ tích lũy, không thu hồi) + CRM `lead_profile_updated`. Rate limit 5/phút/user. |
+| `GET` | `/v1/me/views` | R2-3 (BE 41): danh sách view đã lưu (`?limit&offset`). |
+| `POST` | `/v1/me/views` | R2-3 (BE 41): lưu view — body `{ name?, filters: {} }` → 201. |
+| `DELETE` | `/v1/me/views/{id}` | R2-3 (BE 41): xoá view của mình; view của người khác → 404. |
+| `GET` | `/v1/me/history` | R2-3 (BE 41): lịch sử truy cập Data API (data_access_log, mới nhất trước). |
+| `GET` | `/v1/me/documents` | R2-3 (BE 41): tài liệu đã mở (document_views). |
+| `GET` | `/v1/me/registrations` | R2-3 (BE 42): các đăng ký sự kiện của tài khoản. |
+| `GET` | `/v1/me/applications` | R2-3 (BE 42): các hồ sơ ứng tuyển của tài khoản. |
+| `GET` | `/v1/me/newsletter` | R2-3 (BE 42): trạng thái đăng ký newsletter. |
+| `GET` | `/v1/me/export?format=json\|csv` | R2-3 (BE 42): xuất toàn bộ dữ liệu cá nhân (NĐ 13) — hồ sơ, đồng ý, views, lịch sử, tài liệu, đăng ký, ứng tuyển, newsletter. |
+| `DELETE` | `/v1/me` | R2-3 (BE 42): xoá tài khoản (NĐ 13) — soft delete + ẩn danh hoá users/leads, xoá grants/views/history/docs, giữ consent logs dạng ẩn danh, CRM nhận DELETE, file CV + file export bị xoá; token hết hiệu lực ngay. |
 | `POST` | `/api/webhooks/strapi` | Nhận webhook publish từ Strapi, đẩy sự kiện `content-updated` qua SSE + gọi `POST /api/revalidate` của Frontend để xóa tag `strapi:<collection>` (BE 8; cần `FRONTEND_URL` + `REVALIDATE_SECRET` trùng với Frontend, thiếu secret thì bỏ qua bước revalidate). |
 
 Định dạng lỗi thống nhất: `{"error": {"code": "...", "message": "..."}}` (+ `details` tùy endpoint, vd. OTP sai kèm `attemptsLeft`).

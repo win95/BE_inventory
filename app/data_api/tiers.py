@@ -111,11 +111,19 @@ def resolve_identity(request: Request, conn: sqlite3.Connection) -> Identity:
             regions=sorted(set(regions)),
         )
     if token_type == "user" or "sub" in payload:
-        # JWT Google hiện tại KHÔNG có claim "type" — token có "sub" được
-        # coi là account (tương thích ngược; token mới nên có type="user").
+        # JWT user mới (BE 39-40) có type="user" + sub là id số của users.
+        # JWT Google R1 KHÔNG có claim "type" — token có "sub" (google_sub)
+        # được coi là account (tương thích ngược).
         email = (payload.get("email") or "").strip().lower()
         user = None
-        if payload.get("sub"):
+        if token_type == "user" and payload.get("sub") is not None:
+            try:
+                user = conn.execute(
+                    "SELECT * FROM users WHERE id = ?", (int(payload["sub"]),)
+                ).fetchone()
+            except (ValueError, TypeError):
+                user = None
+        if user is None and payload.get("sub"):
             user = conn.execute(
                 "SELECT * FROM users WHERE google_sub = ?", (str(payload["sub"]),)
             ).fetchone()
@@ -125,6 +133,9 @@ def resolve_identity(request: Request, conn: sqlite3.Connection) -> Identity:
             ).fetchone()
         if user is None:
             raise InvalidTokenError("Token không gắn với người dùng nào.")
+        if "status" in user.keys() and user["status"] == "deleted":
+            # Tài khoản đã xoá (DELETE /v1/me) thì token hết hiệu lực ngay.
+            raise InvalidTokenError("Tài khoản đã xoá.")
         return Identity(tier="account", user_id=user["id"], email=email)
     raise InvalidTokenError("Token không rõ loại (thiếu type/sub).")
 

@@ -116,6 +116,27 @@ NEWSLETTER_CONFIRM_TTL_DAYS = int(
     os.environ.get("NEWSLETTER_CONFIRM_TTL_DAYS", "7")
 )
 
+# R2-3 — Tài khoản + đăng nhập (BE 39-42, D-R2-04: Keycloak tự host).
+# Keycloak chạy trong Compose ở repo FE (docker-compose.yml: keycloak +
+# keycloak-db, realm `awing`, client `awing-web`). BE chạy trên host nên
+# KEYCLOAK_URL là địa chỉ Keycloak publish ra host (mặc định 8080).
+# Client secret KHÔNG nằm trong repo: lấy trong Admin Console (Clients →
+# awing-web → Credentials) sau khi import realm. Để trống cả 4 biến thì
+# GET /api/auth/keycloak trả 503 AUTH_NOT_CONFIGURED (như Google).
+KEYCLOAK_URL = os.environ.get("KEYCLOAK_URL", "").rstrip("/")
+KEYCLOAK_REALM = os.environ.get("KEYCLOAK_REALM", "awing")
+KEYCLOAK_CLIENT_ID = os.environ.get("KEYCLOAK_CLIENT_ID", "")
+KEYCLOAK_CLIENT_SECRET = os.environ.get("KEYCLOAK_CLIENT_SECRET", "")
+# Rate limit đăng ký/tài khoản (kiến trúc Lead↔User §8): đăng ký 5/phút/IP,
+# đăng nhập 5/phút/email+IP, PATCH /v1/me 5/phút/user.
+REGISTER_RATE_LIMIT_PER_MINUTE = int(
+    os.environ.get("REGISTER_RATE_LIMIT_PER_MINUTE", "5")
+)
+LOGIN_RATE_LIMIT_PER_MINUTE = int(os.environ.get("LOGIN_RATE_LIMIT_PER_MINUTE", "5"))
+ME_PATCH_RATE_LIMIT_PER_MINUTE = int(
+    os.environ.get("ME_PATCH_RATE_LIMIT_PER_MINUTE", "5")
+)
+
 # R2-1 — Data API + ETL mô phỏng (BE 27-38, Docs §6/§8.3).
 # ETL chạy 1 lần/ngày, xong trước 07:00 (DATA-01): scheduler kiểm tra mỗi
 # phút, chạy khi tới ETL_RUN_HOUR; tới ETL_ALERT_HOUR mà chưa có lần chạy

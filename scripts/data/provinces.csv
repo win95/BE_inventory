@@ -1,33 +1,35 @@
 province,level,venues,region
+Ho Chi Minh,5,4500,Nam
 Ha Noi,5,3200,Bac
-Ho Chi Minh,5,4100,Nam
 Da Nang,4,1100,Trung
-Hai Phong,4,650,Bac
 Can Tho,3,850,Nam
-Bien Hoa,3,300,Nam
-Binh Duong,3,400,Nam
+Hai Phong,4,650,Bac
+Dong Nai,3,300,Nam
+Khanh Hoa,2,200,Trung
+Nghe An,2,100,Trung
 Hue,3,53,Trung
 Thai Nguyen,2,0,Bac
 Quang Ninh,2,0,Bac
 Thanh Hoa,2,0,Trung
 Bac Ninh,2,0,Bac
-Nghe An,2,100,Trung
-Quang Nam,2,0,Trung
 Lam Dong,2,0,Trung
-Khanh Hoa,2,200,Trung
-Binh Thuan,2,0,Trung
 Tay Ninh,2,0,Nam
 An Giang,2,0,Nam
-Nam Dinh,1,0,Bac
+Lai Chau,1,0,Bac
+Dien Bien,1,0,Bac
+Son La,1,0,Bac
+Lang Son,1,0,Bac
+Cao Bang,1,0,Bac
+Tuyen Quang,1,0,Bac
+Lao Cai,1,0,Bac
+Phu Tho,1,0,Bac
+Hung Yen,1,0,Bac
+Ninh Binh,1,0,Bac
 Ha Tinh,1,0,Trung
-Quang Binh,1,0,Trung
-Binh Dinh,1,0,Trung
+Quang Tri,1,0,Trung
+Quang Ngai,1,0,Trung
+Gia Lai,1,0,Trung
+Dak Lak,1,0,Trung
 Dong Thap,1,0,Nam
-Tien Giang,1,0,Nam
-Vung Tau,3,0,Nam
-Kien Giang,1,0,Nam
 Vinh Long,1,0,Nam
-Ben Tre,1,0,Nam
-Bac Lieu,1,0,Nam
-Soc Trang,1,0,Nam
 Ca Mau,1,0,Nam

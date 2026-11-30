@@ -58,6 +58,27 @@ def _send_to_outbox(kind: str, payload: dict) -> None:
             payload.get("application_id"),
             json.dumps(payload, ensure_ascii=False),
         )
+    elif kind == "account_created":
+        # R2-3: lead đã có trong CRM từ lúc verify — đây là UPDATE, không
+        # tạo lead mới.
+        logger.info(
+            "[FAKE CRM] tài khoản #%s tạo từ lead #%s (UPDATE): %s",
+            payload.get("account_id"),
+            payload.get("lead_id"),
+            json.dumps(payload, ensure_ascii=False),
+        )
+    elif kind == "lead_profile_updated":
+        logger.info(
+            "[FAKE CRM] hồ sơ tài khoản #%s cập nhật (UPDATE): %s",
+            payload.get("account_id"),
+            json.dumps(payload, ensure_ascii=False),
+        )
+    elif kind == "account_deleted":
+        logger.info(
+            "[FAKE CRM] tài khoản #%s đã xoá (DELETE — không chứa email thật): %s",
+            payload.get("account_id"),
+            json.dumps(payload, ensure_ascii=False),
+        )
     else:
         logger.info("[FAKE CRM] outbox %s: %s", kind, json.dumps(payload, ensure_ascii=False))
 

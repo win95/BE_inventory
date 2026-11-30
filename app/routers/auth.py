@@ -165,12 +165,55 @@ def auth_google_callback(
             status_code=400,
             content={"error": {"code": "OAUTH_EMAIL_UNVERIFIED", "message": "Email Google chưa được xác minh."}},
         )
-    conn.execute(
-        "INSERT INTO users (google_sub, email, name, picture, last_login_at) VALUES (?, ?, ?, ?, datetime('now')) "
-        "ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email, name=excluded.name, "
-        "picture=excluded.picture, last_login_at=datetime('now')",
-        (google_sub, email, userinfo.get("name"), userinfo.get("picture")),
-    )
+    # R2-3: tài khoản đã xoá (DELETE /v1/me) thì không tự hồi sinh bằng
+    # OAuth — xoá là cuối cùng (NĐ 13).
+    existing = conn.execute(
+        "SELECT * FROM users WHERE email = ?", (email,)
+    ).fetchone()
+    if existing is not None and existing["status"] == "deleted":
+        return JSONResponse(
+            status_code=403,
+            content={"error": {"code": "ACCOUNT_DELETED", "message": "Tài khoản này đã xoá, liên hệ hỗ trợ."}},
+        )
+    by_sub = conn.execute(
+        "SELECT * FROM users WHERE google_sub = ?", (google_sub,)
+    ).fetchone()
+    if by_sub is not None:
+        # Người dùng Google cũ: cập nhật hồ sơ.
+        conn.execute(
+            "UPDATE users SET email = ?, name = ?, picture = ?, email_verified = 1, "
+            "last_login_at = datetime('now') WHERE google_sub = ?",
+            (email, userinfo.get("name"), userinfo.get("picture"), google_sub),
+        )
+        user_row = by_sub
+    elif existing is not None:
+        # Link-by-email (kiến trúc §5): user đã tồn tại bằng Keycloak/mật
+        # khẩu với cùng email → gán google_sub, KHÔNG tạo trùng.
+        conn.execute(
+            "UPDATE users SET google_sub = ?, name = COALESCE(name, ?), "
+            "picture = COALESCE(picture, ?), email_verified = 1, "
+            "last_login_at = datetime('now') WHERE id = ?",
+            (google_sub, userinfo.get("name"), userinfo.get("picture"), existing["id"]),
+        )
+        user_row = existing
+    else:
+        conn.execute(
+            "INSERT INTO users (google_sub, email, name, picture, auth_provider, "
+            "account_type, email_verified, status, last_login_at) "
+            "VALUES (?, ?, ?, ?, 'google', 'prospect', 1, 'active', datetime('now'))",
+            (google_sub, email, userinfo.get("name"), userinfo.get("picture")),
+        )
+        user_row = conn.execute(
+            "SELECT id FROM users WHERE google_sub = ?", (google_sub,)
+        ).fetchone()
+    # R2-3: identity Google vào bảng user_identities (migration backfill
+    # user cũ; login mới ghi luôn).
+    if user_row is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO user_identities (user_id, provider, provider_sub) "
+            "VALUES (?, 'google', ?)",
+            (user_row["id"], google_sub),
+        )
     conn.commit()
 
     now = datetime.datetime.now(datetime.timezone.utc)

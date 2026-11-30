@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import config, db, rate_limit
+from .. import access_log, config, db, rate_limit
 from . import cache, exports, policy, queries
 from .etl import etl_status
 from .tiers import (
@@ -66,15 +66,29 @@ def _rate_limit(request: Request, identity: Identity) -> JSONResponse | None:
     return None
 
 
+def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
+    """Ghi lịch sử truy cập Data API (BE 41) — chỉ lead/user có email.
+    Endpoint lưu dạng đường dẫn (/v1/snapshot) cho lịch sử đọc được;
+    tên nội bộ ("snapshot") chỉ dùng làm cache key, không đổi.
+    Best-effort: lỗi ghi log không được làm hỏng response."""
+    if identity.tier in ("lead", "account") and identity.email:
+        path = endpoint if endpoint.startswith("/") else f"/v1/{endpoint}"
+        access_log.log_data_access(
+            identity.email, identity.user_id, identity.lead_id, path, params
+        )
+
+
 def _cached_or_query(
     identity: Identity, endpoint: str, params: dict, query_fn,
 ):
     key = cache.make_key(identity.tier, endpoint, params)
     cached = cache.get(key)
     if cached is not None:
+        _log_access(identity, endpoint, params)
         return cached
     result = query_fn()
     cache.set(key, result, identity.tier)
+    _log_access(identity, endpoint, params)
     return result
 
 
@@ -340,6 +354,7 @@ def post_export(
         )
     except exports.QuotaError as exc:
         return _error(429, "EXPORT_QUOTA", str(exc))
+    _log_access(identity, "POST /v1/exports", {**params, "kind": payload.kind})
     return {"job_id": job_id, "status": "pending",
             "message": "Job đã nhận — file sẽ gửi qua email khi xong."}
 
