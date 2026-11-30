@@ -13,6 +13,7 @@ Kho nào rỗng thì API tương ứng trả rỗng, giao diện hiện trạng 
 import datetime
 import json
 import logging
+import os
 import sqlite3
 from pathlib import Path
 
@@ -641,11 +642,21 @@ def _migrate(conn: sqlite3.Connection) -> None:
         }
         exports_dir = Path(config.EXPORTS_DIR)
         exports_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-        archive_path = exports_dir / f"users-backup-{stamp}.json"
-        archive_path.write_text(
-            json.dumps(archive, ensure_ascii=False, indent=2), encoding="utf-8"
+        # Minor 11: file archive chứa PII + hash mật khẩu → ghi với quyền
+        # 0o600 (chỉ owner đọc), stamp tới giây để 2 lần archive cùng
+        # ngày không ghi đè nhau (trước đây chỉ tới ngày).
+        stamp = datetime.datetime.now(datetime.UTC).strftime(
+            "%Y-%m-%d-%H%M%S"
         )
+        archive_path = exports_dir / f"users-backup-{stamp}.json"
+        fd = os.open(archive_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(
+                fd,
+                json.dumps(archive, ensure_ascii=False, indent=2).encode("utf-8"),
+            )
+        finally:
+            os.close(fd)
         logger.info(
             "Migration BE 40c: archive %d user (%d identities) -> %s",
             len(users),

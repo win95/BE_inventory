@@ -45,7 +45,7 @@ from fastapi.responses import JSONResponse
 from .. import access_log, config, db, keycloak_admin, rate_limit
 from ..accounts_service import ConversionError, convert_lead, is_email_deleted
 from ..data_api.tiers import InvalidTokenError, resolve_identity
-from ..keycloak_admin import KeycloakUnavailable
+from ..keycloak_admin import KeycloakUnavailable, KeycloakValidationError
 from ..schemas import AccountCreatePayload, LoginPayload
 from ..tokens import issue_user_token
 
@@ -87,12 +87,13 @@ def _lead_id_for_sub(conn: sqlite3.Connection, keycloak_sub: str) -> int | None:
 
 
 def _account_type_for_sub(keycloak_sub: str) -> str:
-    """account_type từ role realm của user (có `customer` → customer)."""
-    try:
-        roles = keycloak_admin.get_roles(keycloak_sub)
-    except KeycloakUnavailable:
-        logger.warning("Không đọc được roles của %s, mặc định prospect", keycloak_sub)
-        return "prospect"
+    """account_type từ role realm của user (có `customer` → customer).
+
+    BE 40c fix (Minor 2): roles đọc lỗi thì FAIL-CLOSED — để
+    KeycloakUnavailable lan ra cho caller trả 503, KHÔNG đoán mò
+    "prospect" rồi phát JWT với account_type sai (quyền dữ liệu theo
+    account_type sẽ sai theo)."""
+    roles = keycloak_admin.get_roles(keycloak_sub)
     return keycloak_admin.account_type_from_roles(roles)
 
 
@@ -138,6 +139,9 @@ def post_account(
     # - email đó đã có tài khoản Keycloak → 409 ACCOUNT_EXISTS (token
     #   lead không chứng minh sở hữu email khác);
     # - email đó chưa có tài khoản → 400 (không đăng ký hộ email chưa OTP).
+    # Minor 4: 2 mã khác nhau tạo oracle hẹp về sự tồn tại của tài khoản
+    # — chấp nhận được vì cần lead token hợp lệ (đã OTP) mới gọi được
+    # tới đây, và FE cần phân biệt 2 trường hợp để dẫn user đúng chỗ.
     if payload.email:
         want_email = payload.email.strip().lower()
         if want_email != lead_email:
@@ -164,9 +168,16 @@ def post_account(
         if payload.password:
             try:
                 keycloak_admin.set_password(kc_user["id"], payload.password)
+            except KeycloakValidationError as exc:
+                # Minor 7: mật khẩu vi phạm passwordPolicy → 400.
+                return _error(400, "KEYCLOAK_VALIDATION", str(exc))
             except KeycloakUnavailable:
                 return _kc_unavailable()
-        account_type = _account_type_for_sub(kc_user["id"])
+        try:
+            account_type = _account_type_for_sub(kc_user["id"])
+        except KeycloakUnavailable:
+            # Minor 2: roles đọc lỗi → fail-closed 503 (không đoán prospect).
+            return _kc_unavailable()
         token = issue_user_token(kc_user["id"], lead_email, account_type)
         return {
             "user": _user_body(kc_user, account_type, lead["id"]),
@@ -182,6 +193,9 @@ def post_account(
         )
     except ConversionError as exc:
         return _error(exc.status, exc.code, exc.message)
+    except KeycloakValidationError as exc:
+        # Minor 7: mật khẩu vi phạm passwordPolicy → 400.
+        return _error(400, "KEYCLOAK_VALIDATION", str(exc))
     except KeycloakUnavailable:
         return _kc_unavailable()
     except Exception:
@@ -192,7 +206,11 @@ def post_account(
         "account_created" if created else "account_linked",
         {"lead_id": lead["id"], "keycloak_sub": kc_user["id"]},
     )
-    account_type = _account_type_for_sub(kc_user["id"])
+    try:
+        account_type = _account_type_for_sub(kc_user["id"])
+    except KeycloakUnavailable:
+        # Minor 2: roles đọc lỗi → fail-closed 503 (không đoán prospect).
+        return _kc_unavailable()
     token = issue_user_token(kc_user["id"], lead_email, account_type)
     return {
         "user": _user_body(kc_user, account_type, lead["id"]),
@@ -220,13 +238,16 @@ def post_login(
     disable) đều → 401 INVALID_CREDENTIALS. Keycloak 5xx / lỗi mạng /
     chưa cấu hình → 503 KEYCLOAK_UNAVAILABLE.
     """
-    # Key có tiền tố "login:" — các POST công khai khác (lead/contact/
-    # newsletter/đăng ký sự kiện) cũng giới hạn theo email nhưng CHUNG
-    # key "email:<addr>" (mẫu cũ R1); login đếm riêng để lần tạo lead
-    # không ăn mất lượt đăng nhập của user vừa verify xong (pipeline
-    # BE 40b: tạo lead → đăng nhập ngay bằng mật khẩu ngẫu nhiên).
+    # BE 40c fix (M5): key đăng nhập = email + IP — các POST công khai
+    # khác (lead/contact/newsletter/đăng ký sự kiện) cũng giới hạn theo
+    # email nhưng CHUNG key "email:<addr>" (mẫu cũ R1); login đếm riêng
+    # để lần tạo lead không ăn mất lượt đăng nhập của user vừa verify
+    # xong (pipeline BE 40b: tạo lead → đăng nhập ngay bằng mật khẩu
+    # ngẫu nhiên). Email-only cũ cho phép attacker biết 1 email thử 5
+    # mật khẩu/phút mãi mãi và spray nhiều tài khoản song song không
+    # chạm trần IP — key email+IP chặn cả hai.
     if rate_limit.limited(
-        "login:" + rate_limit.email_key(payload.email),
+        rate_limit.login_key(payload.email, request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
     ):
         return _error(429, "RATE_LIMITED", "Đăng nhập quá nhanh, thử lại sau 1 phút.")

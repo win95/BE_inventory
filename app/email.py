@@ -17,6 +17,17 @@ logger = logging.getLogger("awing.email")
 
 
 def _send(to: str, subject: str, body: str) -> bool:
+    # QUY TẮC LOG MẬT KHẨU (BE 40c fix Minor 14 — audit 30/11/2026):
+    # mật khẩu thô (OTP / mật khẩu tạm thời / mật khẩu mới) CHỈ xuất
+    # hiện trong log ở nhánh fake bên dưới — body email giả lập cần nó
+    # để kiểm thử end-to-end khi chưa có email thật. KHÔNG log mật khẩu
+    # ở bất kỳ logger.info/warning/error nào khác trong app/ (đã grep:
+    # chỉ _send này nhận body chứa mật khẩu; pipeline/login/activation
+    # chỉ log email/sub, không log password).
+    # TODO (khi chốt SES — quyết định #4, BE 13): thay thân hàm này bằng
+    # client SES thật; nhánh provider thật BÊN DƯỚI không được log body
+    # (chỉ log to/subject + message-id) — nếu ai đó thêm logger.info
+    # body ở nhánh thật thì mật khẩu sẽ rò vào log production.
     if config.EMAIL_PROVIDER == "fake":
         logger.info(
             "[FAKE EMAIL] from=%s to=%s subject=%s\n%s",
@@ -26,6 +37,8 @@ def _send(to: str, subject: str, body: str) -> bool:
             body,
         )
         return True
+    # Nhánh provider thật: KHÔNG log body (body có thể chứa mật khẩu) —
+    # chỉ báo lỗi cấu hình, không lộ nội dung email.
     logger.error(
         "Email provider '%s' chưa được cài đặt — xem BE 13 (quyết định #4)",
         config.EMAIL_PROVIDER,
@@ -77,6 +90,33 @@ def send_account_activation(to: str, password: str, activation_url: str, locale:
             "Nếu bạn không đổi mật khẩu, vẫn đăng nhập được bằng mật khẩu "
             "tạm thời trên.\n"
             "Nếu bạn không yêu cầu, cứ bỏ qua email này."
+        )
+    return _send(to, subject, body)
+
+
+def send_new_password(to: str, password: str, locale: str = "vi") -> bool:
+    # Quên mật khẩu (M4): email chứa mật khẩu mới — user đăng nhập ngay
+    # được, đổi lại sau qua link kích hoạt. Mật khẩu thô chỉ xuất hiện
+    # trong body của log fake email này (cùng mẫu như OTP/kích hoạt —
+    # cần để kiểm thử end-to-end khi chưa có email thật); provider thật
+    # không log body (xem _send + Minor 14).
+    if locale == "en":
+        subject = "Your new AWING password"
+        body = (
+            "Your AWING password has been reset.\n"
+            f"New password: {password}\n"
+            "Sign in with this password, then change it from your account "
+            "page (or via the activation link in your welcome email).\n"
+            "If you didn't request this, contact AWING support."
+        )
+    else:
+        subject = "Mật khẩu mới cho tài khoản AWING của bạn"
+        body = (
+            "Mật khẩu tài khoản AWING của bạn đã được đặt lại.\n"
+            f"Mật khẩu mới: {password}\n"
+            "Đăng nhập bằng mật khẩu này, rồi đổi lại trong trang tài khoản "
+            "(hoặc qua link kích hoạt trong email chào mừng).\n"
+            "Nếu bạn không yêu cầu, hãy liên hệ hỗ trợ AWING."
         )
     return _send(to, subject, body)
 

@@ -74,6 +74,18 @@ def is_email_deleted(conn: sqlite3.Connection, email: str) -> bool:
     return row is not None
 
 
+def is_sub_deleted(conn: sqlite3.Connection, keycloak_sub: str) -> bool:
+    """Keycloak sub có trong tombstone `deleted_accounts` không — dùng
+    khi lead row đã bị ẩn danh hoá sau DELETE (email gốc không còn)."""
+    if not keycloak_sub:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?",
+        (keycloak_sub,),
+    ).fetchone()
+    return row is not None
+
+
 def _profile_attributes(lead) -> dict:
     """Hồ sơ lead → Keycloak user attributes (regions = đa trị)."""
     attrs: dict = {}
@@ -335,8 +347,7 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
             )
             if not email_sent:
                 # Tài khoản + token đã lưu — user chưa nhận được mật khẩu.
-                # Chưa có endpoint gửi lại (follow-up): ghi lỗi rõ để xử
-                # lý tay, không fail verify.
+                # Gửi lại bằng POST /v1/auth/resend-activation (M4).
                 logger.error(
                     "Pipeline lead #%s: tạo tài khoản Keycloak %s xong nhưng gửi email "
                     "kích hoạt thất bại (EMAIL_PROVIDER=%s)",
@@ -362,3 +373,31 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
     except Exception:
         logger.exception("Pipeline tạo tài khoản cho lead #%s thất bại", lead_id)
         return None
+
+
+def resend_activation(conn: sqlite3.Connection, email: str, keycloak_sub: str) -> bool:
+    """Gửi lại email kích hoạt (M4, POST /v1/auth/resend-activation).
+
+    Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → token
+    kích hoạt mới → email (mật khẩu + link). Dùng chung helper sinh
+    mật khẩu + gửi email với pipeline (không duplicate code). Caller đã
+    kiểm tra user Keycloak tồn tại VÀ emailVerified=false; lỗi Keycloak
+    (503/400) để router map thành response.
+    """
+    password = generate_random_password(12)
+    keycloak_admin.set_password(keycloak_sub, password)
+    raw_token = create_activation_token(conn, email, keycloak_sub)
+    url = _activation_url(raw_token)
+    return email_mod.send_account_activation(email, password, url, "vi")
+
+
+def reset_password(conn: sqlite3.Connection, email: str, keycloak_sub: str) -> bool:
+    """Quên mật khẩu (M4, POST /v1/auth/forgot-password).
+
+    Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → email chứa
+    mật khẩu mới (user đăng nhập ngay được; đổi lại sau qua link kích
+    hoạt). Caller đã kiểm tra user Keycloak tồn tại.
+    """
+    password = generate_random_password(12)
+    keycloak_admin.set_password(keycloak_sub, password)
+    return email_mod.send_new_password(email, password, "vi")

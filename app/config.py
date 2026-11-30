@@ -146,6 +146,16 @@ LOGIN_RATE_LIMIT_PER_MINUTE = int(os.environ.get("LOGIN_RATE_LIMIT_PER_MINUTE", 
 ME_PATCH_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("ME_PATCH_RATE_LIMIT_PER_MINUTE", "5")
 )
+# BE 40c fix (M5): chỉ tin X-Forwarded-For khi peer trực tiếp (IP mà
+# BE thấy trên socket) nằm trong các dải này — mặc định phủ localhost +
+# mạng Docker (10/8, 172.16/12, 192.168/16). Peer ngoài dải → bỏ qua XFF,
+# dùng IP peer trực tiếp (chống spoof IP để né rate limit). Production:
+# BE chỉ được phép truy cập qua proxy Next.js (BFF) nên peer luôn là
+# proxy tin cậy; đặt TRUSTED_PROXY_CIDRS theo đúng dải mạng proxy thật.
+TRUSTED_PROXY_CIDRS = os.environ.get(
+    "TRUSTED_PROXY_CIDRS",
+    "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+)
 # Pipeline tạo tài khoản tự động (BE 40b): link kích hoạt trong email hết
 # hạn sau số ngày này (token chỉ lưu dạng hash, dùng 1 lần).
 ACTIVATION_LINK_TTL_DAYS = int(os.environ.get("ACTIVATION_LINK_TTL_DAYS", "7"))

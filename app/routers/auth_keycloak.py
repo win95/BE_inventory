@@ -145,8 +145,19 @@ def auth_keycloak(request: Request):
     }
     url = f"{discovery['authorization_endpoint']}?{urllib.parse.urlencode(params)}"
     response = RedirectResponse(url)
+    # Minor 9: Secure chỉ khi request tới bằng https (production qua
+    # proxy TLS); http ở localhost dev thì False (cookie Secure trên
+    # http sẽ bị trình duyệt bỏ, login OIDC local hỏng). Lưu ý: sau
+    # proxy, request.url.scheme chỉ đúng khi uvicorn chạy với
+    # --proxy-headers (X-Forwarded-Proto) — không thì BE luôn thấy http.
     response.set_cookie(
-        _STATE_COOKIE, state, httponly=True, samesite="lax", max_age=600, path="/"
+        _STATE_COOKIE,
+        state,
+        httponly=True,
+        samesite="lax",
+        max_age=600,
+        path="/",
+        secure=request.url.scheme == "https",
     )
     return response
 
@@ -206,8 +217,11 @@ def auth_keycloak_callback(
     email = str(userinfo.get("email", ""))
     if not sub or not email:
         return _error(502, "OAUTH_USERINFO_FAILED", "Keycloak không trả đủ thông tin người dùng.")
-    if userinfo.get("email_verified") is False:
-        return _error(400, "OAUTH_EMAIL_UNVERIFIED", "Email Keycloak chưa được xác minh.")
+    # Minor 3: KHÔNG chặn email_verified is False ở callback nữa — thống
+    # nhất với direct-grant login (không kiểm tra): user pipeline tạo ra
+    # đăng nhập được bằng mật khẩu ngẫu nhiên ngay cả khi chưa click link
+    # kích hoạt (quyết định tran 30/11/2026). Email đã OTP-xác thực lúc
+    # tạo lead; chặn ở đây chỉ làm OIDC login của chính user đó fail.
     # BE 40c: tài khoản đã xoá thì không tự hồi sinh bằng OIDC.
     if is_email_deleted(conn, email):
         return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")

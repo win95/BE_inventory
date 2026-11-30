@@ -7,8 +7,10 @@ service account). Mật khẩu nằm ở Keycloak, BE không hash gì cả.
 - Admin token lấy bằng client-credentials, cache trong bộ nhớ tới gần
   hết hạn (trừ 30s biên) rồi lấy lại.
 - Keycloak chưa cấu hình (thiếu URL/realm/client/secret) hoặc gọi lỗi
-  (mạng, 4xx/5xx) → `KeycloakUnavailable`; router đổi thành 503
+  (mạng, 5xx, 4xx khác) → `KeycloakUnavailable`; router đổi thành 503
   `KEYCLOAK_UNAVAILABLE`, không 500 mù, không lộ chi tiết lỗi.
+  Riêng 400 (dữ liệu gửi lên sai, vd mật khẩu vi phạm passwordPolicy)
+  → `KeycloakValidationError`, router trả 400 (Minor 7).
 - `httpx.Client(trust_env=False)`: bỏ qua biến proxy của host. Biến
   no_proxy mặc định trên một số máy chứa IPv6 dạng [::1] làm httpx lỗi
   `InvalidURL: Invalid port: ':1]'` khi gọi Keycloak local — BE gọi
@@ -23,6 +25,7 @@ login/callback: có role realm `customer` → customer, không thì prospect
 """
 
 import logging
+import threading
 import time
 
 import httpx
@@ -40,9 +43,32 @@ class KeycloakConflict(Exception):
     """Tạo user trùng (409) — caller tự xử lý (thường là link, không tạo)."""
 
 
+class KeycloakValidationError(Exception):
+    """Keycloak từ chối dữ liệu (400 — vd mật khẩu vi phạm passwordPolicy
+    của realm): lỗi phía dữ liệu gửi lên, router trả 400 chứ không phải
+    503 (BE 40c fix Minor 7)."""
+
+
 # Cache admin token trong bộ nhớ: {"token": str, "expires_at": monotonic}.
 _token_cache: dict = {"token": None, "expires_at": 0.0}
 _TOKEN_EXPIRY_MARGIN_SECONDS = 30
+
+# Lock theo user cho update_user_attributes (Minor 12): dict sub → Lock,
+# bảo vệ bằng 1 lock chung khi tạo lock mới. In-process — deployment
+# hiện tại 1 worker; nếu chạy nhiều worker thì lock này không đủ (cần
+# lock phân tán), ghi rõ để không tưởng là đã an toàn đa worker.
+_user_locks: dict[str, threading.Lock] = {}
+_user_locks_guard = threading.Lock()
+
+
+def _user_lock(user_id: str) -> threading.Lock:
+    """Lock riêng theo Keycloak sub (Minor 12)."""
+    with _user_locks_guard:
+        lock = _user_locks.get(user_id)
+        if lock is None:
+            lock = threading.Lock()
+            _user_locks[user_id] = lock
+        return lock
 
 
 def admin_base_url() -> str:
@@ -144,11 +170,26 @@ def _users_url(user_id: str | None = None) -> str:
 
 
 def _handle_error(resp: httpx.Response, what: str) -> None:
-    """4xx/5xx từ Admin API → KeycloakUnavailable (không lộ chi tiết)."""
+    """4xx/5xx từ Admin API → KeycloakUnavailable (không lộ chi tiết),
+    trừ 400 → KeycloakValidationError (lỗi dữ liệu gửi lên, vd mật khẩu
+    vi phạm passwordPolicy — router trả 400, BE 40c fix Minor 7)."""
     if resp.status_code == 404:
         return  # caller tự coi là "không có"
     if resp.status_code == 409:
         raise KeycloakConflict(f"{what}: đã tồn tại.")
+    if resp.status_code == 400:
+        detail = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                detail = str(body.get("errorMessage") or body.get("error") or "")
+        except Exception:  # noqa: BLE001 - body không phải JSON thì thôi
+            detail = ""
+        logger.warning("Keycloak Admin API %s lỗi validation 400: %s", what, detail)
+        raise KeycloakValidationError(
+            f"Dữ liệu không hợp lệ khi {what}"
+            + (f": {detail}" if detail else " (kiểm tra lại mật khẩu theo chính sách).")
+        )
     logger.warning("Keycloak Admin API %s lỗi HTTP %s", what, resp.status_code)
     raise KeycloakUnavailable(f"Keycloak lỗi khi {what}.")
 
@@ -168,7 +209,14 @@ def get_user_by_email(email: str, client: httpx.Client | None = None) -> dict | 
             return None
         resp.raise_for_status()
         users = resp.json() or []
-        return users[0] if users else None
+        # Minor 1: Keycloak tìm theo email không đảm bảo khớp chính xác
+        # (tìm mờ/tìm theo username) — chỉ nhận user nào có email khớp
+        # đúng (không phân biệt hoa/thường), còn lại coi như không tìm
+        # thấy, tránh link nhầm tài khoản của người khác.
+        for user in users:
+            if str(user.get("email") or "").strip().lower() == email_norm:
+                return user
+        return None
     except KeycloakUnavailable:
         raise
     except httpx.HTTPStatusError as exc:
@@ -342,7 +390,24 @@ def update_user_attributes(
     client: httpx.Client | None = None,
 ) -> dict:
     """Cập nhật hồ sơ: đọc user hiện tại, merge attributes (key mới ghi
-    đè, key cũ giữ nguyên), PUT lại. Trả representation mới."""
+    đè, key cũ giữ nguyên), PUT lại. Trả representation mới.
+
+    BE 40c fix (Minor 12): read-modify-write được khoá theo user
+    (1 lock / sub, in-process — deployment hiện tại 1 worker) để 2
+    PATCH đồng thời không đọc cùng 1 bản rồi ghi đè mất attributes của
+    nhau.
+    """
+    lock = _user_lock(user_id)
+    with lock:
+        return _update_user_attributes_locked(user_id, attributes, name, client)
+
+
+def _update_user_attributes_locked(
+    user_id: str,
+    attributes: dict,
+    name: str | None = None,
+    client: httpx.Client | None = None,
+) -> dict:
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -401,7 +466,11 @@ def delete_user(user_id: str, client: httpx.Client | None = None) -> None:
 
 
 def get_roles(user_id: str, client: httpx.Client | None = None) -> list[str]:
-    """Role realm của user (để suy account_type). Lỗi → []."""
+    """Role realm của user (để suy account_type).
+
+    Không có role → []. User không tồn tại (404) → []. Lỗi khác (mạng,
+    5xx, chưa cấu hình) → raise KeycloakUnavailable — caller KHÔNG được
+    mặc định "prospect" (fail-closed, Minor 2)."""
     own_client = client is None
     client = client or _get_http_client()
     try:

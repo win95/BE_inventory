@@ -163,17 +163,20 @@ quản lý server-side như cũ — Keycloak chỉ gánh phía Tài khoản qua 
   `httpx.Client(trust_env=False)` (quirk no_proxy IPv6). Keycloak chưa
   cấu hình hoặc gọi lỗi → 503 `KEYCLOAK_UNAVAILABLE`, không 500 mù.
 - BỎ bảng `users` + `user_identities` (migration trong `app/db.py`):
-  trước khi drop, archive toàn bộ user ra `exports/users-backup-<ngày>.json`
-  (gitignored — gồm email, Keycloak-sub-nếu-có, account_type, profile,
+  trước khi drop, archive toàn bộ user ra `exports/users-backup-<ngày-giờ>.json`
+  (gitignored, quyền `0o600` — gồm email, Keycloak-sub-nếu-có, account_type, profile,
   hash argon2id giữ nguyên để sau này import sang Keycloak được vì
   Keycloak đọc được hash argon2) rồi mới DROP; backfill
   `leads.converted_keycloak_sub` từ OIDC sub trước khi drop. DB trống
   thì migration chạy thẳng. Cột `user_id` (INTEGER) bỏ khỏi mọi bảng key
   bằng email; `account_activation_tokens` dựng lại theo shape mới
   (`email` + `keycloak_sub` — token cũ bỏ vì chưa có link nào phát hành
-  thật). MỚI bảng `deleted_accounts` (tombstone): token BE còn hạn vẫn
-  hết hiệu lực ngay sau DELETE, và chặn tạo lại tài khoản bằng email đã
-  xoá (xoá là cuối cùng).
+  thật). MỚI bảng `deleted_accounts` (tombstone): token BE còn hạn hết
+  hiệu lực ngay sau DELETE — kể cả ở `/v1/*` (BE 40c fix M1: `tiers.py`
+  `resolve_identity` kiểm tra tombstone theo sub (account) / email
+  (lead) rồi mới cho qua), và chặn tạo lại tài khoản bằng email đã
+  xoá (xoá là cuối cùng; `post_lead`/`verify_lead` trả 403
+  `EMAIL_DELETED` — fix M6).
 - Tier resolution (`app/data_api/tiers.py`): chỉ tin claim trong BE JWT
   (`type=user`, sub = Keycloak sub, email, account_type) — không lookup
   DB/Keycloak. Token cũ không có claim `type` (Google R1) bị từ chối.
@@ -184,34 +187,88 @@ quản lý server-side như cũ — Keycloak chỉ gánh phía Tài khoản qua 
   action) → ghi `converted_keycloak_sub`/`converted_at` → seed grants →
   CRM `account_created` → email mật khẩu + link kích hoạt (giữ nguyên
   mẫu email). Đã có user → chỉ link, không gửi email mật khẩu. Pipeline
-  lỗi không làm verify fail.
+  lỗi không làm verify fail. BE 40c fix (M2): pipeline chạy khi lead
+  CHƯA convert, không phụ thuộc lần verify đầu hay verify lại —
+  Keycloak chết đúng lần verify đầu thì lead verified-nhưng-chưa-convert,
+  re-verify (OTP mới) chạy lại pipeline; CRM chỉ đẩy 1 lần.
 - Activation: `POST /v1/auth/activate` → Admin API `set_password` +
   `set_email_verified(true)` → đánh dấu token đã dùng. Mã lỗi giữ
-  nguyên (404/410 USED/410 EXPIRED).
+  nguyên (404/410 USED/410 EXPIRED). Mật khẩu vi phạm passwordPolicy
+  của realm (Keycloak 400) → BE trả 400 `KEYCLOAK_VALIDATION`, không
+  phải 503 (Minor 7).
+- Gửi lại kích hoạt + quên mật khẩu (M4, mới sau review lần 2):
+  `POST /v1/auth/resend-activation` `{email}` — chỉ khi user Keycloak
+  tồn tại VÀ `emailVerified=false` thì tạo mật khẩu ngẫu nhiên mới +
+  token kích hoạt mới + gửi email; không tồn tại hoặc đã kích hoạt rồi
+  → vẫn 200 generic `{ok: true}` (không lộ user có tồn tại không).
+  `POST /v1/auth/forgot-password` `{email}` — chỉ khi user tồn tại thì
+  tạo mật khẩu ngẫu nhiên mới + gửi email chứa mật khẩu mới (đăng nhập
+  ngay được; đổi lại sau qua link kích hoạt). Không tồn tại → 200
+  generic. Cả hai giới hạn 5/phút/email, dùng chung helper sinh mật
+  khẩu + gửi email với pipeline.
 - Login (`POST /v1/auth/login`): direct grant sang Keycloak
   (`awing-web` + client secret) → userinfo (email + roles) → BE JWT 24h
-  `{type:"user", sub:<keycloak-sub>, email, account_type}`. Direct grant
-  đã **deprecated ở OAuth 2.1** — chọn vì giữ nguyên form đăng nhập của
-  FE; phương án thay thế là redirect sang trang đăng nhập Keycloak
-  (luồng OIDC đã có ở `GET /api/auth/keycloak`).
+  `{type:"user", sub:<keycloak-sub>, email, account_type}`. Rate limit
+  5/phút/email+IP (M5 — key `login:<email>:<ip>`; trước đây chỉ theo
+  email). `X-Forwarded-For` chỉ được tin khi peer trực tiếp nằm trong
+  `TRUSTED_PROXY_CIDRS` (mặc định localhost + mạng Docker); BE chỉ được
+  phép truy cập qua proxy Next.js ở production. Realm bật brute-force
+  protection (`bruteForceProtected: true`, `failureFactor: 5`,
+  `waitIncrementSeconds: 60`, `maxFailureWaitSeconds: 900`,
+  `maxDeltaTimeSeconds: 43200`) + `passwordPolicy`
+  `"length(8) and notUsername"`. Direct grant đã **deprecated ở OAuth
+  2.1** — chọn vì giữ nguyên form đăng nhập của FE; phương án thay thế
+  là redirect sang trang đăng nhập Keycloak (luồng OIDC đã có ở
+  `GET /api/auth/keycloak`). OIDC callback KHÔNG chặn
+  `email_verified is False` nữa (Minor 3 — thống nhất với login: user
+  pipeline chưa click link kích hoạt vẫn đăng nhập được bằng mật khẩu
+  ngẫu nhiên).
 - Google: XOÁ luồng Google của BE (`app/routers/auth.py` đã xoá,
   route `/api/auth/google*` trả 404; `GOOGLE_CLIENT_ID/SECRET` ra khỏi
   config + `.env.example`). Login Google thật cần tạo OAuth client +
   điền env trên máy tran (chưa từng verify live; BE cũ cũng 503 khi
   chưa cấu hình nên không mất gì đang chạy). Keycloak brokering phía FE
   repo đang làm song song.
-- `DELETE /v1/me`: Admin API xoá user Keycloak + ẩn danh các dòng BE
-  key theo email (grants/views/history/docs/consents + newsletter/
-  contact/event/job khớp email) + CRM DELETE như cũ.
+- `DELETE /v1/me` (thứ tự đã chọn sau review lần 2, fix M3 — BE trước,
+  Keycloak sau): (1) ghi tombstone + ẩn danh hoá BE trong 1 transaction
+  TRƯỚC — ẩn danh TẤT CẢ lead row theo email (không chỉ row đã convert),
+  XOÁ hẳn `account_activation_tokens` theo email/sub, grants/views/
+  history/docs XOÁ hẳn, consents/newsletter/event/job/contact ẩn danh;
+  (2) rồi mới xoá user Keycloak qua Admin API. Xoá KC fail → 503 nhưng
+  BE đã ẩn danh + tombstone đã có; user đăng nhập lại được (user KC
+  còn) và retry DELETE được — token của user đã có tombstone vẫn vào
+  được chính handler DELETE để dọn dẹp idempotent (`INSERT OR IGNORE`
+  tombstone, CRM chỉ nhận 1 lần DELETE). Các endpoint `/v1/me/*` khác
+  vẫn 401 khi có tombstone.
 - Roles: BE đọc roles từ userinfo lúc login/callback → `account_type`
   (có role realm `customer` → customer, không thì prospect) → đưa vào
-  BE JWT.
+  BE JWT. `POST /v1/accounts` đọc roles qua Admin API (`get_roles`):
+  lỗi thì fail-closed 503, KHÔNG mặc định "prospect" (Minor 2).
 - `app/passwords.py` ĐÃ XOÁ + argon2-cffi ra khỏi requirements.txt —
   BE không hash mật khẩu nữa.
+- Các fix nhỏ khác sau review lần 2: `get_user_by_email` chỉ nhận user
+  có email khớp đúng (Minor 1); `GET /v1/me` khi Keycloak down trả
+  `emailVerified: null` (không rõ) thay vì True sai từ lead (Minor 5);
+  JWT user tiền-40c (loại R2-3, có `type=user`) vẫn được chấp nhận tới
+  khi hết hạn 24h — cửa sổ tự hết hạn, không sửa code (Minor 6);
+  `_lead_for_identity` không còn fallback "lead mới nhất cùng email"
+  — tài khoản chỉ-OIDC không có lead thì mirror/view ghi `lead_id`
+  null (Minor 8); cookie `state` OIDC đặt `Secure` khi request qua
+  https (Minor 9); archive migration ghi `0o600` + stamp tới giây
+  (Minor 11); `update_user_attributes` khoá theo user (in-process,
+  1 worker — Minor 12); mật khẩu thô chỉ xuất hiện trong log fake
+  email, provider thật không log body (Minor 14 — xem `app/email.py`
+  `_send`); fake Keycloak kiểm tra client_id/secret ở direct grant +
+  chỉ chấp nhận code OIDC test dùng, KHÔNG mô phỏng passwordPolicy
+  (Minor 13 — xem `tests/fake_keycloak.py`).
 
 **Đã kiểm chứng ở VM này (không có Docker — Keycloak thật chưa verify):**
-- `pytest tests/` — 62 passed (test viết lại với fake Keycloak bằng
-  httpx MockTransport: `tests/fake_keycloak.py`).
+- `pytest tests/` — 80 passed (62 cũ + 18 mới cho M1/M2/M3/M4/M5 và
+  Minor 1/2/5/7/8/13; fake Keycloak bằng httpx MockTransport:
+  `tests/fake_keycloak.py`). Ruff 0.17.6 cài được: `ruff check app/`
+  còn 163 lỗi style có từ trước (B008 Depends, UP017 datetime.UTC,
+  RUF100 noqa BLE001 thừa, F401, I001) — không do đợt fix này gây ra,
+  chỉ 1 dòng mới (stamp archive) đã đổi sang `datetime.UTC` cho sạch.
 - Live server trên DB scratch + fake Keycloak bằng stdlib HTTP server:
   full flow lead → OTP → verify → mock Keycloak có user mới → email kích
   hoạt → login bằng mật khẩu ngẫu nhiên TRƯỚC click → activate → login
@@ -219,6 +276,7 @@ quản lý server-side như cũ — Keycloak chỉ gánh phía Tài khoản qua 
   callback live (307 về FE kèm `?auth_token=`, JWT decode đúng sub +
   email) + migration trên bản copy của `awing.db` thật (0 user → archive
   rỗng, 4 leads giữ nguyên, bảng users/user_identities đã drop).
+  Sau fix review lần 2: live E2E chạy lại từ đầu (xem báo cáo fix).
 - `grep -rn "FROM users\|users\." app/` chỉ còn 1 dòng trong
   migration/archive (`app/db.py`, SELECT để archive trước khi DROP).
 
@@ -232,7 +290,11 @@ quản lý server-side như cũ — Keycloak chỉ gánh phía Tài khoản qua 
   ghi ở Keycloak trước, rồi mới mirror sang lead/CRM.
 - `GET /v1/me` khi Keycloak lag/down vẫn trả hồ sơ từ lead mirror
   (best-effort) — các trường chỉ có trên Keycloak (vd. tên đổi sau khi
-  tạo) có thể cũ hơn cho tới khi KC đọc lại được.
+  tạo) có thể cũ hơn cho tới khi KC đọc lại được; `emailVerified` lúc
+  đó là `null` (không rõ), không phải True.
+- User đã xoá đăng nhập lại được (user Keycloak còn) sau lần DELETE
+  dở dang (KC xoá fail → 503): JWT mới chỉ dùng được để retry DELETE,
+  mọi endpoint khác (`/v1/*`, `/v1/me/*`) đều 401 vì tombstone.
 
 ## Live-verify trên máy tran (Keycloak thật — chưa verify ở VM này)
 

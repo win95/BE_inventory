@@ -105,6 +105,15 @@ def post_lead(
     request: Request,
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
+    # BE 40c fix (M6): email đã xoá tài khoản thì từ chối ngay — không
+    # tạo lead mới, không gửi OTP, không đẩy CRM, không ghi consents.
+    # Xoá là cuối cùng (NĐ 13); kiểm tra trước cả rate limit/Turnstile.
+    if accounts_service.is_email_deleted(conn, payload.email):
+        return _error(
+            403,
+            "EMAIL_DELETED",
+            "Email này đã xoá tài khoản, không tạo lead mới được.",
+        )
     # Giới hạn theo email (xem app/rate_limit.py): sau BFF mọi request đều
     # qua proxy Next.js nên giới hạn theo IP thành giới hạn chung toàn site.
     if rate_limit.limited(
@@ -196,6 +205,22 @@ def verify_lead(
     lead = _lead_row(conn, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
+    # BE 40c fix (M6): email đã xoá thì từ chối TRƯỚC khi kiểm tra OTP —
+    # không cấp lead token, không chạy pipeline, không đẩy CRM. Kiểm tra
+    # cả theo sub đã convert: sau DELETE, lead row bị ẩn danh hoá (email
+    # thành deleted-…@anonymized.local) nên check theo email không còn
+    # khớp, nhưng tombstone vẫn giữ keycloak_sub.
+    if accounts_service.is_email_deleted(
+        conn, lead["email"]
+    ) or (
+        lead["converted_keycloak_sub"]
+        and accounts_service.is_sub_deleted(conn, lead["converted_keycloak_sub"])
+    ):
+        return _error(
+            403,
+            "EMAIL_DELETED",
+            "Email này đã xoá tài khoản, không xác thực được.",
+        )
     # Không có đường tắt cho lead đã xác thực: cấp token mới vẫn phải qua
     # OTP hợp lệ (mã gửi tới email của lead). Trước đây nhánh verified
     # trả token ngay không cần mã — lead ID tăng dần đoán được nên bất kỳ
@@ -252,6 +277,12 @@ def verify_lead(
             )
         except Exception:
             logger.exception("Không đẩy được lead %s vào hàng đợi CRM", lead_id)
+    # BE 40c fix (M2): pipeline chạy khi lead CHƯA convert, KHÔNG phụ
+    # thuộc was_verified — Keycloak chết đúng lần verify đầu thì lead đã
+    # verified-nhưng-chưa-convert; re-verify (OTP mới) chạy lại pipeline
+    # và tạo tài khoản. run_account_pipeline tự early-return khi đã
+    # convert nên verify lại của lead đã convert không chạy nữa.
+    if lead["converted_keycloak_sub"] is None:
         # BE 40b: pipeline tạo tài khoản tự động — chạy sau khi lead xác
         # thực xong (đã chứng minh sở hữu email). Lỗi pipeline KHÔNG làm
         # verify fail: hàm tự log + trả None, và đây bọc thêm try/except.

@@ -47,13 +47,22 @@ def _error(status: int, code: str, message: str, details: dict | None = None):
     return JSONResponse(status_code=status, content={"error": body})
 
 
-def _require_account(request: Request, conn: sqlite3.Connection):
+def _require_account(
+    request: Request,
+    conn: sqlite3.Connection,
+    allow_tombstone: bool = False,
+):
     """Trả (identity, None) khi là tài khoản hợp lệ; (None, response lỗi)
     khi không. Lead token → 403 (không vào được /account — phải đăng ký
     xong mới có user token, kiến trúc §7). Tài khoản đã xoá (tombstone
-    deleted_accounts) → 401."""
+    deleted_accounts) → 401.
+
+    `allow_tombstone=True` chỉ dùng cho chính handler DELETE /v1/me
+    (BE 40c fix M3): token của user đã có tombstone vẫn được vào để
+    dọn dẹp idempotent khi lần xoá trước dở dang (BE đã ẩn danh nhưng
+    xoá Keycloak chưa xong). Các endpoint /v1/me/* khác vẫn 401."""
     try:
-        identity = resolve_identity(request, conn)
+        identity = resolve_identity(request, conn, check_tombstone=not allow_tombstone)
     except InvalidTokenError as exc:
         return None, _error(401, "INVALID_TOKEN", str(exc))
     if identity.tier != "account" or not identity.keycloak_sub or not identity.email:
@@ -64,27 +73,27 @@ def _require_account(request: Request, conn: sqlite3.Connection):
                 "Cần tài khoản người dùng — token lead không vào được /account.",
             )
         return None, _error(401, "INVALID_TOKEN", "Cần đăng nhập bằng tài khoản.")
-    deleted = conn.execute(
-        "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?",
-        (identity.keycloak_sub,),
-    ).fetchone()
-    if deleted is not None:
-        return None, _error(401, "INVALID_TOKEN", "Tài khoản đã xoá.")
+    if not allow_tombstone:
+        deleted = conn.execute(
+            "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?",
+            (identity.keycloak_sub,),
+        ).fetchone()
+        if deleted is not None:
+            return None, _error(401, "INVALID_TOKEN", "Tài khoản đã xoá.")
     return identity, None
 
 
 def _lead_for_identity(conn: sqlite3.Connection, identity: Identity):
-    """Lead đã link với tài khoản này (theo sub), fallback là lead mới
-    nhất cùng email (dùng làm mirror hồ sơ khi Keycloak chưa có attrs)."""
-    lead = conn.execute(
+    """Lead đã link với tài khoản này (theo converted_keycloak_sub).
+
+    BE 40c fix (Minor 8): KHÔNG còn fallback "lead mới nhất cùng email"
+    — fallback đó có thể gắn nhầm lead row không liên quan (PATCH mirror
+    + CRM update sang lead của người khác; create_view ghi lead_id lạ).
+    Tài khoản chỉ-OIDC (không có lead) → None, caller phải chịu được.
+    """
+    return conn.execute(
         "SELECT * FROM leads WHERE converted_keycloak_sub = ?",
         (identity.keycloak_sub,),
-    ).fetchone()
-    if lead is not None:
-        return lead
-    return conn.execute(
-        "SELECT * FROM leads WHERE email = ? ORDER BY id DESC LIMIT 1",
-        (identity.email,),
     ).fetchone()
 
 
@@ -145,9 +154,12 @@ def _profile(
         ).isoformat()
     elif lead is not None:
         created_at = lead["created_at"]
-    email_verified = bool(kc.get("emailVerified")) if kc is not None else bool(
-        lead["verified"] if lead is not None else False
-    )
+    # Minor 5: Keycloak không đọc được (kc is None) thì emailVerified
+    # là None (không rõ) — KHÔNG lấy từ lead["verified"]: OTP-verified
+    # (lead đã xác thực email qua OTP) không đồng nghĩa đã click link
+    # kích hoạt tài khoản. Trả True sai sẽ làm FE tưởng tài khoản đã
+    # kích hoạt trong khi chưa.
+    email_verified = bool(kc.get("emailVerified")) if kc is not None else None
     status = "active"
     if kc is not None and not kc.get("enabled", True):
         status = "deleted"
@@ -737,33 +749,42 @@ def export_me(
 
 @router.delete("/v1/me")
 def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn)):
-    """Xoá tài khoản (NĐ 13): xoá user Keycloak + ẩn danh hoá dữ liệu BE.
+    """Xoá tài khoản (NĐ 13): ẩn danh hoá dữ liệu BE + xoá user Keycloak.
 
-    - Keycloak: DELETE user qua Admin API TRƯỚC (lỗi → 503, DB chưa
-      đụng tới). Đã xoá rồi (404) thì coi như xong.
+    THỨ TỰ ĐÃ CHỌN (BE 40c fix M3 — BE trước, Keycloak sau):
+    1. Ghi tombstone + ẩn danh hoá BE trong 1 transaction TRƯỚC. Nếu
+       xoá Keycloak sau đó fail → 503, nhưng dữ liệu BE đã ẩn danh và
+       tombstone đã có; user đăng nhập lại được (user Keycloak còn) và
+       retry DELETE được — không còn trạng thái dở dang "Keycloak mất,
+       PII còn nguyên, không tombstone, không retry được" như thứ tự cũ.
+    2. Xoá user Keycloak qua Admin API. Đã xoá rồi (404) thì coi như xong.
+    - Tombstone INSERT OR IGNORE + mọi UPDATE/DELETE theo email/sub đều
+      idempotent nên DELETE retry bao nhiêu lần cũng an toàn; CRM chỉ
+      nhận 1 lần DELETE (kiểm tra tombstone đã có trước transaction).
     - BE: ghi tombstone vào `deleted_accounts` (token cũ hết hiệu lực
-      ngay + chặn tạo lại tài khoản bằng email này); lead đã link ẩn
-      danh hoá (giữ converted_keycloak_sub); grants/views/history/docs:
-      XOÁ hẳn; consents GIỮ LẠI dạng ẩn danh (nghĩa vụ lưu nhật ký đồng
-      ý); newsletter/event/job/contact: ẩn danh email/tên/SĐT;
-      export_jobs của người này: xoá row + file (sau commit, best-effort).
+      ngay + chặn tạo lại tài khoản bằng email này); TẤT CẢ lead row
+      theo email đều ẩn danh hoá (không chỉ row đã convert — giữ
+      converted_keycloak_sub); activation token rows XOÁ hẳn theo
+      email/sub; grants/views/history/docs: XOÁ hẳn; consents GIỮ LẠI
+      dạng ẩn danh (nghĩa vụ lưu nhật ký đồng ý); newsletter/event/job/
+      contact: ẩn danh email/tên/SĐT; export_jobs của người này: xoá
+      row + file (sau commit, best-effort).
     - CRM nhận DELETE qua crm_outbox.
     """
-    identity, err = _require_account(request, conn)
+    identity, err = _require_account(request, conn, allow_tombstone=True)
     if err is not None:
         return err
     keycloak_sub = identity.keycloak_sub
     email_norm = (identity.email or "").strip().lower()
     lead = _lead_for_identity(conn, identity)
     lead_id = lead["id"] if lead else None
-    try:
-        keycloak_admin.delete_user(keycloak_sub)
-    except KeycloakUnavailable:
-        return _error(
-            503,
-            "KEYCLOAK_UNAVAILABLE",
-            "Dịch vụ xoá tài khoản chưa sẵn sàng, thử lại sau.",
-        )
+    already_deleted = (
+        conn.execute(
+            "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?",
+            (keycloak_sub,),
+        ).fetchone()
+        is not None
+    )
     anon = (
         "deleted-"
         + hashlib.sha256(f"{keycloak_sub}:{email_norm}:{config.JWT_SECRET}".encode()).hexdigest()[:16]
@@ -786,16 +807,24 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
     ]
     try:
         conn.execute(
-            "INSERT INTO deleted_accounts (keycloak_sub, email) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO deleted_accounts (keycloak_sub, email) VALUES (?, ?)",
             (keycloak_sub, email_norm),
         )
         # Lead: name/phone/company là NOT NULL (schema R1) nên ẩn danh
-        # bằng placeholder, không NULL được.
+        # bằng placeholder, không NULL được. Ẩn danh TẤT CẢ row theo
+        # email (kể cả lead chưa convert) + row đã convert theo sub
+        # (phòng khi email row lệch case so với token).
         conn.execute(
             "UPDATE leads SET email = ?, name = '[Đã xoá]', phone = '', company = '', "
             "brand = NULL, regions = NULL, notes = NULL, message = NULL, utm = NULL "
-            "WHERE converted_keycloak_sub = ?",
-            (anon, keycloak_sub),
+            "WHERE email = ? OR converted_keycloak_sub = ?",
+            (anon, email_norm, keycloak_sub),
+        )
+        # Token kích hoạt còn lại (chưa dùng/hết hạn) phải xoá — không để
+        # link kích hoạt cũ sống sau khi tài khoản đã xoá.
+        conn.execute(
+            "DELETE FROM account_activation_tokens WHERE email = ? OR keycloak_sub = ?",
+            (email_norm, keycloak_sub),
         )
         conn.execute("DELETE FROM unlock_grants WHERE email = ?", (email_norm,))
         conn.execute("DELETE FROM saved_views WHERE email = ?", (email_norm,))
@@ -825,22 +854,25 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
             (anon, email_norm),
         )
         conn.execute("DELETE FROM export_jobs WHERE owner_key = ?", (email_norm,))
-        conn.execute(
-            "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
-            (
-                "account_deleted",
-                lead_id or 0,
-                json.dumps(
-                    {
-                        "account_id": keycloak_sub,
-                        "keycloak_sub": keycloak_sub,
-                        "email_hash": anon,
-                        "type": "DELETE",
-                    },
-                    ensure_ascii=False,
+        # CRM chỉ nhận 1 lần DELETE: retry (tombstone đã có từ lần trước)
+        # thì bỏ qua, tránh gửi trùng.
+        if not already_deleted:
+            conn.execute(
+                "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
+                (
+                    "account_deleted",
+                    lead_id or 0,
+                    json.dumps(
+                        {
+                            "account_id": keycloak_sub,
+                            "keycloak_sub": keycloak_sub,
+                            "email_hash": anon,
+                            "type": "DELETE",
+                        },
+                        ensure_ascii=False,
+                    ),
                 ),
-            ),
-        )
+            )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -870,4 +902,16 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
                 p.unlink()
         except Exception:  # noqa: BLE001
             logger.warning("Không xoá được file export %s", rel, exc_info=True)
+    # Keycloak xoá SAU transaction BE (M3): fail → 503 nhưng BE đã ẩn
+    # danh + tombstone đã có, user đăng nhập lại (user Keycloak còn)
+    # rồi retry DELETE — lần 2 vào được nhờ allow_tombstone=True.
+    try:
+        keycloak_admin.delete_user(keycloak_sub)
+    except KeycloakUnavailable:
+        return _error(
+            503,
+            "KEYCLOAK_UNAVAILABLE",
+            "Dữ liệu trên BE đã ẩn danh, nhưng chưa xoá được user Keycloak — "
+            "đăng nhập lại rồi thử xoá lần nữa.",
+        )
     return {"deleted": True}

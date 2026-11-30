@@ -81,8 +81,38 @@ def _decode_token(request: Request) -> dict | None:
         raise InvalidTokenError(f"Token không hợp lệ: {exc}") from exc
 
 
-def resolve_identity(request: Request, conn: sqlite3.Connection) -> Identity:
-    """Token -> Identity. Không header = guest. Token sai = 401."""
+def _is_email_deleted(conn: sqlite3.Connection, email: str) -> bool:
+    """Email có trong tombstone `deleted_accounts` không (xoá là cuối cùng)."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM deleted_accounts WHERE email = ?",
+            (email.strip().lower(),),
+        ).fetchone()
+        is not None
+    )
+
+
+def _is_sub_deleted(conn: sqlite3.Connection, sub: str) -> bool:
+    """Keycloak sub có trong tombstone `deleted_accounts` không."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?", (sub,)
+        ).fetchone()
+        is not None
+    )
+
+
+def resolve_identity(
+    request: Request, conn: sqlite3.Connection, check_tombstone: bool = True
+) -> Identity:
+    """Token -> Identity. Không header = guest. Token sai = 401.
+
+    BE 40c fix (M1): token của tài khoản đã xoá (tombstone
+    `deleted_accounts`) bị từ chối ngay ở đây, nên mọi endpoint /v1/*
+    đều 401 với token cũ — không chỉ /v1/me. Lead tier kiểm tra theo
+    email (phòng thủ sâu: token lead cũ có thể còn hạn dù email đã xoá).
+    `check_tombstone=False` chỉ dùng cho chính handler DELETE /v1/me
+    (retry dọn dẹp idempotent — xem me.delete_me)."""
     payload = _decode_token(request)
     if payload is None:
         return Identity(tier="guest")
@@ -92,6 +122,9 @@ def resolve_identity(request: Request, conn: sqlite3.Connection) -> Identity:
         lead = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
         if lead is None:
             raise InvalidTokenError("Lead trong token không tồn tại.")
+        if check_tombstone and _is_email_deleted(conn, lead["email"] or ""):
+            deny("lead_email_deleted", lead_id=lead_id)
+            raise InvalidTokenError("Email của lead này đã xoá tài khoản.")
         regions: list[str] = []
         try:
             raw_regions = json.loads(lead["regions"] or "[]")
@@ -122,6 +155,9 @@ def resolve_identity(request: Request, conn: sqlite3.Connection) -> Identity:
         email = (payload.get("email") or "").strip().lower()
         if not sub or not email:
             raise InvalidTokenError("Token tài khoản thiếu sub/email.")
+        if check_tombstone and _is_sub_deleted(conn, sub):
+            deny("account_deleted", keycloak_sub=sub)
+            raise InvalidTokenError("Tài khoản đã xoá.")
         return Identity(tier="account", keycloak_sub=sub, email=email)
     raise InvalidTokenError("Token không rõ loại (thiếu type/sub).")
 

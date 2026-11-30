@@ -256,6 +256,13 @@ class ActivatePayload(BaseModel):
     new_password: str = Field(min_length=8, max_length=200)
 
 
+class EmailOnlyPayload(BaseModel):
+    # Gửi lại kích hoạt / quên mật khẩu (M4): chỉ cần email. Không tồn
+    # tại hoặc đã kích hoạt rồi → vẫn 200 generic (không lộ user có tồn
+    # tại không); rate limit 5/phút/email.
+    email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
+
+
 class MePatchPayload(BaseModel):
     # Sửa hồ sơ tài khoản (BE 42): chỉ cập nhật trường nào gửi lên.
     # Mirror sang lead đã link + queue CRM update (kiến trúc P4).
