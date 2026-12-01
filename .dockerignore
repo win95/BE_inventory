@@ -1,0 +1,13 @@
+# Build context của BE — loại file local/test/secret khỏi image.
+.venv/
+__pycache__/
+*.pyc
+.env
+*.db
+*.db-journal
+*.log
+tests/
+uploads/
+exports/
+.git/
+.gitignore

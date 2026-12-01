@@ -1,0 +1,27 @@
+# Kustomize — gộp toàn bộ manifest k8s của BE để apply 1 lệnh:
+#   kubectl apply -k k8s/
+#
+# Lưu ý:
+# - Đọc docs/docker-k8s.md §k8s TRƯỚC khi apply: build/push image
+#   GHCR, tạo Secret thật (secret.yaml, redis-secret.yaml,
+#   keycloak-secret.yaml chỉ là template placeholder), kiểm tra
+#   StorageClass mặc định + Ingress host/TLS + cert-manager đã cài.
+# - Job seed (job-seed.yaml) nên apply RIÊNG 1 lần (xem file đó),
+#   không nên để nó chạy tự động mỗi lần apply -k.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: awing
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secret.yaml
+  - redis-secret.yaml
+  - keycloak-secret.yaml
+  - pvc.yaml
+  - redis.yaml
+  - keycloak-db.yaml
+  - keycloak.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - job-seed.yaml

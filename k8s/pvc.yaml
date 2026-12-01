@@ -1,0 +1,21 @@
+# PVC cho SQLite + exports + uploads của BE.
+# - ReadWriteOnce: chỉ 1 pod mount được — khớp ràng buộc replicas: 1
+#   (xem k8s/deployment.yaml). Muốn nhiều pod thì phải chuyển Postgres.
+# - storageClassName để trống = dùng StorageClass mặc định của cluster.
+#   Đặt tên cụ thể nếu cluster không có default (vd: longhorn, gp3).
+# - 1Gi đủ cho DB mẫu hiện tại (~1MB) + exports/uploads; tăng khi dữ
+#   liệu lớn lên (mở rộng PVC cần StorageClass cho phép expansion).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: be-data
+  namespace: awing
+  labels:
+    app: awing-be
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""
+  resources:
+    requests:
+      storage: 1Gi

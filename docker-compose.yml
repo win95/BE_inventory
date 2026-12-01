@@ -1,0 +1,179 @@
+# Docker Compose — BE (FastAPI + SQLite) + Redis BE + Keycloak.
+#
+# Chạy:  cp .env.example .env   (điền các secret)  rồi
+#        # BẮT BUỘC: thêm dòng này vào /etc/hosts trên máy chạy:
+#        #   127.0.0.1 keycloak
+#        docker compose up --build
+# Dừng:  docker compose down
+# Seed:  docker compose exec be python scripts/import_csv.py
+#        docker compose exec be python scripts/run_etl.py --days 7
+#        (xem docs/docker-k8s.md)
+#
+# ĐÂY LÀ COMPOSE CHỦ SỞ HỮU redis-be + Keycloak từ giờ. FE compose
+# (repo FE_inventory) KHÔNG còn redis-be/keycloak/keycloak-db nữa —
+# đã xóa khỏi đó (BE compose là chủ sở hữu duy nhất). FE compose chỉ
+# còn redis (FE cache), postgres, strapi, frontend.
+#
+# MẠNG CHUNG `awing` (bỏ host.docker.internal):
+# Compose này ĐỊNH NGHĨA network `awing` (xem cuối file). FE compose
+# join nó dạng external — chạy BE compose trước (nó tạo network), hoặc
+# chạy 1 lần `docker network create awing`. Nhờ đó service `be` gọi
+# Strapi/FE bằng tên service (http://strapi:1337, http://frontend:3000)
+# và FE/Strapi gọi BE bằng http://be:8000 — không còn extra_hosts
+# host-gateway ở bên nào nữa.
+#
+# OIDC — điểm khó nhất (xem docs/docker-k8s.md §Keycloak):
+# BE gọi Keycloak phía server qua KEYCLOAK_URL=http://keycloak:8080
+# (tên service); trình duyệt cũng phải tới được cùng URL đó qua
+# authorize redirect (endpoint lấy từ discovery document). Vì vậy
+# KC_HOSTNAME=http://keycloak:8080 + bắt buộc thêm `127.0.0.1 keycloak`
+# vào /etc/hosts trên máy chạy (trình duyệt resolve keycloak → 127.0.0.1
+# → cổng 8080 publish ra host). Bước /etc/hosts là bước tay, không
+# thể tự động trong compose.
+services:
+  be:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - be-data:/data
+    # .env cung cấp secret + giá trị mặc định; block environment bên
+    # dưới GHI ĐÈ các giá trị phụ thuộc tên service trong mạng compose
+    # (biến đã có trong môi trường container được ưu tiên, xem
+    # app/config.py: load_dotenv override=False).
+    env_file:
+      - .env
+    environment:
+      DATABASE_PATH: /data/awing.db
+      EXPORTS_DIR: /data/exports
+      UPLOADS_DIR: /data/uploads
+      PORT: "8000"
+      KEYCLOAK_URL: http://keycloak:8080
+      REDIS_URL: redis://:${REDIS_BE_PASSWORD:?Đặt REDIS_BE_PASSWORD trong .env}@redis-be:6379/0
+      # Strapi/FE ở FE compose — cùng mạng `awing` nên gọi bằng tên
+      # service (không còn host.docker.internal). Lưu ý: 2 URL này chỉ
+      # đúng khi FE compose đang chạy trên cùng mạng; FE chạy trên host
+      # (npm run dev) thì BE vẫn chạy được, chỉ mất revalidate webhook
+      # + tìm kiếm Strapi (fallback chỉ mục dự phòng).
+      STRAPI_URL: http://strapi:1337
+      FRONTEND_URL: http://frontend:3000
+    # FRONTEND_ORIGIN KHÔNG ghi đè ở đây: giá trị trong .env
+    # (http://localhost:3000) là origin trình duyệt thấy FE — đúng cho
+    # CORS + redirect URI OIDC (FRONTEND_ORIGINS[0]).
+    # Mạng: default (gặp redis-be/keycloak trong compose này) + awing
+    # (gặp strapi/frontend bên FE compose).
+    networks:
+      - default
+      - awing
+    depends_on:
+      redis-be:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://localhost:' + os.environ.get('PORT', '8000') + '/')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  # Redis RIÊNG cho backend FastAPI — KHÔNG dùng chung Redis cache của
+  # FE (Next Data Cache, allkeys-lru). Redis này giữ dữ liệu session/
+  # thu hồi (profile Keycloak, denylist token, rate limit, cache Data
+  # API) nên phải noeviction — không được xoá key nào. AOF để dữ liệu
+  # sống qua restart container. Mật khẩu bắt buộc (fail-closed
+  # ${...:?}); cổng 6380 trên host (tránh đụng 6379 của FE).
+  redis-be:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_BE_PASSWORD:?Đặt REDIS_BE_PASSWORD trong .env}"]
+    volumes:
+      - redis-be-data:/data
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_BE_PASSWORD:?Đặt REDIS_BE_PASSWORD trong .env}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # DB riêng cho Keycloak, không dùng chung DB Strapi.
+  keycloak-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${KEYCLOAK_DB_NAME:-keycloak}
+      POSTGRES_USER: ${KEYCLOAK_DB_USER:-keycloak}
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Đặt KEYCLOAK_DB_PASSWORD trong .env}
+    volumes:
+      - keycloak-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${KEYCLOAK_DB_USER:-keycloak} -d ${KEYCLOAK_DB_NAME:-keycloak}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Keycloak tự host — dịch vụ đăng nhập OIDC. Realm `awing` + client
+  # `awing-web` + `awing-be` được import sẵn từ ./keycloak/realm-awing.json
+  # khi container chạy lần đầu (realm đã tồn tại thì bỏ qua; sửa realm
+  # sau đó làm trong Admin Console, rồi copy lại sang FE repo — xem
+  # docs/docker-k8s.md). Keycloak cần ~1GB RAM và 30–60s để lên lần đầu.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    restart: unless-stopped
+    # start-dev: HTTP, không kiểm tra hostname — CHỈ cho dev/local.
+    # Production: đổi command thành `start` + KC_HOSTNAME=https://<domain>
+    # + TLS ở reverse proxy (xem docs/docker-k8s.md).
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: keycloak-db
+      KC_DB_URL_DATABASE: ${KEYCLOAK_DB_NAME:-keycloak}
+      KC_DB_USERNAME: ${KEYCLOAK_DB_USER:-keycloak}
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?Đặt KEYCLOAK_DB_PASSWORD trong .env}
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Đặt KEYCLOAK_ADMIN_PASSWORD trong .env}
+      # Tên host Keycloak tự quảng cáo trong discovery document — PHẢI
+      # là URL mà cả BE (tên service) lẫn trình duyệt (/etc/hosts →
+      # 127.0.0.1) đều tới được. Xem đầu file.
+      KC_HOSTNAME: http://keycloak:8080
+      KC_HOSTNAME_STRICT: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # Google IdP (realm-awing.json): placeholder ${GOOGLE_CLIENT_ID} /
+      # ${GOOGLE_CLIENT_SECRET} chỉ resolve được khi biến có trong env của
+      # CONTAINER — đặt trong .env thôi chưa đủ, phải qua block này.
+      # Để trống thì placeholder resolve thành chuỗi rỗng (IdP google đang
+      # TẮT nên vô hại); thiếu 2 dòng này mà bật IdP thì Keycloak giữ
+      # nguyên chuỗi ${...} làm clientId/secret.
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      keycloak-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'HTTP/1.1 200' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+volumes:
+  be-data:
+  redis-be-data:
+  keycloak-db-data:
+
+# Mạng dùng chung với FE compose (repo FE_inventory). Compose này
+# ĐỊNH NGHĨA network (name: awing ghim tên thật để bên FE join dạng
+# external đúng tên); FE compose khai `awing: {external: true}`.
+# Chạy BE compose trước thì network tự có; nếu chạy FE compose trước
+# thì tạo tay 1 lần: docker network create awing
+networks:
+  awing:
+    name: awing

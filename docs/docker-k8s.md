@@ -1,0 +1,381 @@
+# Docker Compose + Kubernetes — BE (FastAPI + SQLite)
+
+Tài liệu này mô tả cách chạy BE trong Docker Compose (BE + redis-be +
+Keycloak) và chuẩn bị deploy BE lên k8s. Trước đây BE chạy trên host,
+ngoài Compose (xem SETUP.md §5 repo FE) — cách đó là split-brain
+(FE/Strapi trong Compose gọi BE qua `host.docker.internal`, BE gọi
+Redis/Keycloak qua `localhost`); compose trong repo này thay thế hẳn.
+
+## 0. Cấu trúc hiện tại — đã phù hợp chưa?
+
+| Thành phần | Ở đâu | Nhận xét |
+|---|---|---|
+| BE (FastAPI + SQLite) | Compose này (`be`) / k8s Deployment `be` | ✅ Đã có Dockerfile + compose + manifest k8s (repo này). 1 replica, PVC RWO (xem §3). |
+| Redis BE (`redis-be`) | Compose này / k8s `redis.yaml` (StatefulSet) | ✅ Đã có manifest k8s (StatefulSet 1 replica, AOF, noeviction, PVC 1Gi, password từ Secret). |
+| Keycloak | Compose này / k8s `keycloak.yaml` + `keycloak-db.yaml` | ✅ Đã có manifest k8s (Deployment `start --import-realm`, `KC_HOSTNAME=https://auth.awing.vn`, keycloak-db Postgres StatefulSet + PVC 2Gi, Ingress `auth.awing.vn` + TLS). |
+| FE (Next.js) | FE compose (repo FE_inventory) | ✅ Cùng mạng `awing` với compose này (xem §1). FE gọi BE qua `BACKEND_URL=http://be:8000` (tên service, không còn `host.docker.internal`). |
+| Strapi | FE compose (repo FE_inventory) | ✅ Cùng mạng `awing`. BE gọi Strapi qua `STRAPI_URL=http://strapi:1337` (tìm kiếm + webhook revalidate ngược). |
+
+Kết luận: cấu trúc đã phù hợp cho **dev/local + staging 1 node** —
+BE + Redis + Keycloak đều đã có compose và manifest k8s, FE/Strapi
+nối vào qua mạng chung `awing` (compose) hoặc tên service trong
+cluster (k8s). Muốn chạy production đa node thì phải chuyển BE sang
+Postgres trước (việc khác — SQLite + worker trong tiến trình không
+scale ngang).
+
+Biến FE `.env` nào hết dùng sau đợt này: FE compose không còn
+`redis-be`/`keycloak`/`keycloak-db` nên 8 biến sau trong FE `.env`
+không còn service nào đọc — chuyển chúng sang BE `.env` (đã có sẵn
+trong `.env.example` của BE repo) rồi có thể bỏ khỏi FE `.env`:
+`REDIS_BE_PASSWORD`, `KEYCLOAK_DB_NAME`, `KEYCLOAK_DB_USER`,
+`KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_USER`,
+`KEYCLOAK_ADMIN_PASSWORD`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+(Không tự xóa file `.env` của FE ở đây — chủ repo tự dọn khi chắc.)
+
+## 1. Quickstart — docker compose
+
+```bash
+cd BE_inventory
+cp .env.example .env   # điền các secret (xem dưới)
+# BẮT BUỘC: thêm dòng này vào /etc/hosts trên máy chạy (xem §2):
+#   127.0.0.1 keycloak
+docker compose up --build
+```
+
+### Mạng chung `awing` với FE compose
+
+Compose này ĐỊNH NGHĨA network `awing` (bridge, `name: awing`); FE
+compose join nó dạng `external: true`. Thứ tự chạy:
+
+```bash
+# Cách 1 (khuyên dùng): chạy BE compose trước — network tự được tạo.
+docker compose up --build -d          # trong BE_inventory
+cd ../FE_inventory && docker compose up --build -d
+
+# Cách 2: tạo network tay 1 lần rồi chạy compose nào trước cũng được.
+docker network create awing
+```
+
+Nhờ mạng chung: service `be` gọi Strapi/FE bằng tên service
+(`http://strapi:1337`, `http://frontend:3000`); FE/Strapi gọi BE bằng
+`http://be:8000` — **không còn `host.docker.internal` ở bên nào**.
+`docker compose down` không xoá network `awing` (network external
+với FE compose, và BE compose định nghĩa dạng named nên `down` giữ
+lại); muốn xoá hẳn: `docker network rm awing` khi cả 2 compose đều dừng.
+
+Seed dữ liệu mẫu (chạy 1 lần, trên volume mới):
+
+```bash
+docker compose exec be python scripts/import_csv.py
+docker compose exec be python scripts/run_etl.py --days 7
+```
+
+Kiểm tra:
+
+```bash
+curl http://localhost:8000/                 # {"status":"ok","service":"awing-backend"}
+curl http://localhost:8000/v1/meta          # meta Data API (guest)
+curl http://localhost:8080/realms/awing/.well-known/openid-configuration | head -c 300
+docker compose ps                             # be + redis-be + keycloak-db + keycloak đều healthy
+```
+
+Dừng: `docker compose down` (giữ volume). Xoá hết dữ liệu:
+`docker compose down -v` (xoá cả be-data, redis-be-data, keycloak-db-data).
+
+### Secret bắt buộc trong `.env`
+
+| Biến | Lấy ở đâu |
+|---|---|
+| `JWT_SECRET` | Sinh ngẫu nhiên (`openssl rand -base64 32`). Thiếu là BE từ chối chạy (fail-closed). |
+| `REDIS_BE_PASSWORD` | Tự đặt (ký tự URL-safe: không `@ : / # ?` vì còn nhúng vào `REDIS_URL`). Thiếu là compose lỗi ngay. |
+| `KEYCLOAK_DB_PASSWORD` | Tự đặt (DB của Keycloak). Thiếu là compose lỗi ngay. |
+| `KEYCLOAK_ADMIN_PASSWORD` | Tự đặt (tài khoản admin Keycloak). Thiếu là compose lỗi ngay. |
+| `KEYCLOAK_CLIENT_SECRET` | Admin Console Keycloak → Clients → `awing-web` → Credentials (sau khi import realm). |
+| `KEYCLOAK_SERVICE_CLIENT_SECRET` | Admin Console Keycloak → Clients → `awing-be` → Credentials. |
+| `STRAPI_WEBHOOK_SECRET` | Phải trùng `STRAPI_WEBHOOK_SECRET` trong FE `.env`. |
+| `REVALIDATE_SECRET` | Phải trùng `REVALIDATE_SECRET` trong FE `.env`. |
+
+Các giá trị còn lại trong `.env.example` đã có default chạy được local
+(`EMAIL_PROVIDER=fake`, OTP, ETL 06:00/07:00, rate limit...). Xem
+`.env.example` mục "Chạy bằng docker compose" để biết giá trị tên
+service cần đổi so với chạy host.
+
+### Bảng cổng (host)
+
+| Cổng | Service | Ghi chú |
+|---|---|---|
+| 8000 | BE (FastAPI) | `GET /` healthcheck. |
+| 6380 | redis-be | Map 6380:6379 (tránh đụng 6379 Redis FE). |
+| 8080 | Keycloak | Admin Console: http://localhost:8080/admin (user `KEYCLOAK_ADMIN_USER`, mặc định `admin`). |
+
+### ⚠️ Đã gỡ redis-be/Keycloak khỏi FE compose
+
+FE compose (repo FE_inventory) trước đây cũng có `redis-be` (6380) +
+`keycloak` (8080) + `keycloak-db` riêng — chạy cả hai compose cùng
+lúc sẽ đụng cổng và sinh ra 2 Keycloak cùng realm `awing` (2 DB khác
+nhau, token/session lệch nhau, debug rất khó). **Đã xóa cả 3 service
+đó khỏi FE compose** (chỉ còn redis FE cache, postgres, strapi,
+frontend); **compose BE là chủ sở hữu duy nhất của redis-be +
+Keycloak** từ giờ. Hai compose nối nhau qua mạng chung `awing`
+(xem trên), không còn đụng độ cổng nào nữa.
+
+### Realm — nguồn thật vẫn là FE repo
+
+`keycloak/realm-awing.json` ở đây là bản COPY byte-identical từ
+`FE_inventory/keycloak/realm-awing.json` (kiểm chứng bằng sha256).
+FE repo vẫn là nguồn thật của realm; khi sửa realm (client, role,
+redirect URI...) thì copy lại sang đây — đồng bộ tay cho tới khi có
+bước CI. Lưu ý: Keycloak chỉ import realm khi DB keycloak-db còn
+trống; realm đã tồn tại thì `--import-realm` bị bỏ qua — sửa realm
+sau đó làm trong Admin Console hoặc xoá volume `keycloak-db-data`
+để import lại.
+
+## 2. Keycloak OIDC — vì sao cần `127.0.0.1 keycloak` trong /etc/hosts
+
+Đây là điểm khó nhất của compose này:
+
+1. BE gọi Keycloak phía server (discovery/token/userinfo/Admin API)
+   qua `KEYCLOAK_URL=http://keycloak:8080` (tên service trong mạng
+   compose — từ container BE, `keycloak` resolve ra IP container
+   Keycloak).
+2. Trình duyệt cũng phải tới được **cùng URL đó** qua authorize
+   redirect: endpoint authorize/token/userinfo lấy từ discovery
+   document, mà discovery document quảng cáo URL theo `KC_HOSTNAME`.
+3. Vì vậy `KC_HOSTNAME=http://keycloak:8080` + trình duyệt phải
+   resolve được `keycloak` → thêm `127.0.0.1 keycloak` vào
+   `/etc/hosts` trên máy chạy (trình duyệt → 127.0.0.1:8080, cổng
+   Keycloak publish ra host). **Bước /etc/hosts là bước tay, không
+   thể tự động trong compose** — quên bước này thì login OIDC fail
+   (trình duyệt không resolve được `keycloak`, hoặc discovery trả
+   URL `localhost` mà BE trong container không tới được).
+
+Production: đổi `command` Keycloak thành `start` +
+`KC_HOSTNAME=https://<domain-thật>` + TLS ở reverse proxy; lúc đó
+trình duyệt dùng domain thật, không cần /etc/hosts nữa. `KC_HOSTNAME`
+trong compose này vẫn là `http://keycloak:8080` (dev parity).
+Trên k8s đã làm sẵn theo hướng đó (`k8s/keycloak.yaml`:
+`start --import-realm`, `KC_HOSTNAME=https://auth.awing.vn`,
+Ingress `auth.awing.vn` + TLS) — xem §5 (OIDC trên k8s).
+
+## 3. Ràng buộc SQLite — 1 replica, không scale ngang
+
+BE dùng SQLite (1 file `DATABASE_PATH`) + 4 worker nền chạy trong
+tiến trình (`growth`, `CRM`, `ETL scheduler`, `export worker` —
+xem `app/main.py: lifespan`). Hệ quả:
+
+- Compose: chỉ 1 container `be`. Không `docker compose up --scale be=2`.
+- k8s: Deployment `replicas: 1`, `strategy: Recreate` (KHÔNG
+  RollingUpdate — 2 pod cùng lúc sẽ double-run worker + SQLite lock),
+  PVC `ReadWriteOnce`, KHÔNG HPA.
+- Muốn scale ngang thì phải chuyển BE sang Postgres trước (việc khác,
+  không làm ở đây) — lúc đó mới bỏ được Recreate/RWO.
+
+## 4. Deploy BE lên k8s — flow
+
+### 4.0. Điều kiện tiên quyết trên cluster (làm 1 lần)
+
+- [ ] Cluster k3s đang chạy + Ingress controller NGINX đã cài
+      (Ingress `be`/`keycloak` dùng `ingressClassName: nginx`).
+- [ ] **cert-manager đã cài** + ClusterIssuer `letsencrypt-prod`
+      đã tạo (2 Ingress đều ghi annotation này và TLS active).
+      Chưa cài thì bỏ block `tls` + annotation cert-manager ở cả 2
+      Ingress đi và chạy HTTP tạm thời — OIDC vẫn chạy nhưng trình
+      duyệt sẽ cảnh báo/không tin chứng chỉ tự ký (xem §5).
+- [ ] DNS: `api.awing.vn` + `auth.awing.vn` trỏ về IP public của
+      Ingress controller (A record, hoặc CNAME về LB hostname).
+- [ ] StorageClass mặc định có sẵn (`k8s/pvc.yaml` và 2
+      volumeClaimTemplates để `storageClassName: ""` = default).
+
+### 4.1. Build + push image lên GHCR
+
+Dự án đã ở GitHub `win95` nên dùng **GitHub Container Registry**
+(không dựng thêm registry). Chưa có CI nên build/push tay:
+
+```bash
+# 1. Tạo PAT (GitHub → Settings → Developer settings → Personal access
+#    tokens → Tokens (classic)) với quyền `write:packages` (+ `read:packages`),
+#    rồi login 1 lần trên máy build:
+echo <PAT> | docker login ghcr.io -u win95 --password-stdin
+
+# 2. Build + push, tag theo commit (không dùng :latest cho production):
+cd BE_inventory
+SHA=$(git rev-parse --short HEAD)
+docker build -t ghcr.io/win95/awing-be:$SHA .
+docker push ghcr.io/win95/awing-be:$SHA
+
+# 3. Tag `r2` (dev/staging) trỏ cùng image — deployment.yaml mặc định
+#    dùng tag này, khỏi sửa file mỗi lần build:
+docker tag ghcr.io/win95/awing-be:$SHA ghcr.io/win95/awing-be:r2
+docker push ghcr.io/win95/awing-be:r2
+
+# 4. Production: PIN SHA trong k8s/deployment.yaml (sửa image thành
+#    ghcr.io/win95/awing-be:<SHA>) rồi mới apply — tag `r2` là tag
+#    động, deploy sau có thể kéo nhầm image khác.
+```
+
+Repo/package `ghcr.io/win95/awing-be` phải để **public** (hoặc tạo
+`imagePullSecrets` cho namespace `awing` nếu để private — chưa làm
+ở đây; mặc định kubelet kéo image public không cần secret).
+
+### 4.2. Tạo Secret THẬT (3 Secret)
+
+Cả 3 file Secret trong `k8s/` chỉ là template placeholder
+`CHANGE_ME_*` — **KHÔNG apply nguyên trạng**:
+
+```bash
+kubectl create secret generic be-secret -n awing \
+  --from-literal=JWT_SECRET="$(openssl rand -base64 32)" \
+  --from-literal=KEYCLOAK_CLIENT_SECRET="..." \
+  --from-literal=KEYCLOAK_SERVICE_CLIENT_SECRET="..." \
+  --from-literal=REDIS_URL="redis://:<mat-khau>@redis-be.awing.svc.cluster.local:6379/0"
+kubectl create secret generic redis-secret -n awing \
+  --from-literal=REDIS_BE_PASSWORD="<cung-mat-khau-nhu-trong-REDIS_URL>"
+kubectl create secret generic keycloak-secret -n awing \
+  --from-literal=KEYCLOAK_DB_PASSWORD="$(openssl rand -base64 24)" \
+  --from-literal=KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
+# (rồi xoá 3 file secret khỏi k8s/kustomization.yaml, hoặc giữ file
+#  nhưng không apply — tránh ghi đè Secret thật bằng placeholder)
+```
+
+Lưu ý: `REDIS_BE_PASSWORD` trong `redis-secret` phải TRÙNG mật khẩu
+nhúng trong `REDIS_URL` của `be-secret` (ký tự URL-safe, không
+`@ : / # ?`). `KEYCLOAK_CLIENT_SECRET` /
+`KEYCLOAK_SERVICE_CLIENT_SECRET` lấy trong Admin Console Keycloak
+(Clients → `awing-web` / `awing-be` → Credentials) sau khi Keycloak
+lên và import realm xong — tạo 2 secret này SAU bước 4.3 cũng được,
+nhưng BE sẽ trả 503 cho các thao tác tài khoản cho tới khi có đủ.
+
+### 4.3. Apply
+
+```bash
+# Apply (KHÔNG kèm Job seed — xem bước 4.4)
+kubectl apply -k k8s/ --prune -l app=awing-be
+#    (bỏ job-seed.yaml khỏi kustomization.yaml trước khi apply -k,
+#    hoặc apply từng file trừ job-seed.yaml)
+```
+
+### 4.4. Seed dữ liệu mẫu — chạy Job RIÊNG 1 lần
+
+PVC là RWO nên Job và Deployment không mount cùng lúc được: chạy Job
+TRƯỚC khi Deployment lên, hoặc scale Deployment về 0 lúc seed:
+
+```bash
+kubectl scale deployment/be -n awing --replicas=0
+kubectl apply -f k8s/job-seed.yaml
+kubectl wait --for=condition=complete job/be-seed -n awing --timeout=300s
+kubectl delete job be-seed -n awing
+kubectl scale deployment/be -n awing --replicas=1
+```
+
+### 4.5. Kiểm tra
+
+```bash
+kubectl -n awing get pods,svc,pvc,ingress
+kubectl -n awing exec deploy/be -- python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/').read())"
+kubectl -n awing port-forward svc/be 8000:8000 &
+curl http://localhost:8000/v1/meta
+# Keycloak + OIDC: xem §5 — kiểm tra discovery, login direct grant
+# và login OIDC end-to-end qua FE.
+```
+
+### Manifest k8s có gì (`k8s/`)
+
+| File | Nội dung |
+|---|---|
+| `namespace.yaml` | Namespace `awing`. |
+| `deployment.yaml` | BE: replicas 1, Recreate, image `ghcr.io/win95/awing-be:r2` (production pin SHA), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
+| `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
+| `pvc.yaml` | RWO 1Gi, storageClassName "" (= default). |
+| `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.vn` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
+| `secret.yaml` | TEMPLATE placeholder `CHANGE_ME_*` — tạo Secret thật trước khi apply (§4.2). |
+| `redis-secret.yaml` | TEMPLATE placeholder — `REDIS_BE_PASSWORD` cho Redis BE. |
+| `keycloak-secret.yaml` | TEMPLATE placeholder — `KEYCLOAK_DB_PASSWORD` + `KEYCLOAK_ADMIN_PASSWORD`. |
+| `redis.yaml` | Redis BE: StatefulSet 1 replica (AOF, 512MB, noeviction, requirepass từ Secret) + Service ClusterIP `redis-be:6379` + PVC RWO 1Gi. |
+| `keycloak-db.yaml` | Postgres Keycloak: StatefulSet 1 replica + Service `keycloak-db:5432` + PVC RWO 2Gi. |
+| `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.vn`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.vn` + TLS `keycloak-tls`. |
+| `ingress.yaml` | BE: host `api.awing.vn`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
+| `job-seed.yaml` | Job seed 1 lần: `import_csv.py` + `run_etl.py --days 7` (INSERT OR REPLACE theo PK nên chạy lại an toàn). |
+| `kustomization.yaml` | Gộp 13 manifest để `kubectl apply -k k8s/`. |
+
+### 5 mục mở đợt trước — đã giải quyết
+
+| # | Việc | Giải pháp |
+|---|---|---|
+| 1 | Shared network với FE compose | Network `awing`: BE compose định nghĩa, FE compose join dạng external; `be` ↔ `strapi`/`frontend` gọi nhau bằng tên service, không còn `host.docker.internal` (xem §1). |
+| 2 | Registry + tag ảnh k8s | GHCR `ghcr.io/win95/awing-be`, tag mặc định `r2` (theo nhánh), production pin SHA (§4.1). Chưa có CI — build/push tay bằng PAT. |
+| 3 | Host Ingress + TLS | BE: `api.awing.vn` + TLS `be-tls`; Keycloak: `auth.awing.vn` + TLS `keycloak-tls`; cùng ClusterIssuer `letsencrypt-prod` (§4.0). |
+| 4 | Keycloak/Redis trên k8s | Đã có manifest: `redis.yaml`, `keycloak-db.yaml`, `keycloak.yaml` + 2 Secret template (§4.3). |
+| 5 | OIDC trên k8s | Hairpin qua Ingress (mặc định) + fallback `hostAliases` (§5 dưới). |
+
+**Còn cần tran chốt trước khi lên k8s thật:**
+- cert-manager đã cài trên cluster chưa (chưa thì TLS không cấp được).
+- PAT GHCR đã tạo chưa + repo/package `ghcr.io/win95/awing-be` để public hay private.
+- DNS `api.awing.vn` + `auth.awing.vn` đã trỏ về Ingress controller chưa.
+- FE/Strapi chưa lên k8s trong đợt này nên `FRONTEND_URL`/`STRAPI_URL`
+  trong ConfigMap vẫn là tên service giả định
+  (`frontend`/`strapi.awing.svc.cluster.local`) — sửa khi FE/Strapi
+  lên k8s với tên service thật.
+
+## 5. OIDC trên k8s — hairpin + fallback
+
+Bài toán: discovery document của Keycloak quảng cáo URL theo
+`KC_HOSTNAME` (public `https://auth.awing.vn`) nên authorize redirect
+cho trình duyệt phải đúng domain public đó. BE trong pod cũng dùng
+chính URL public này cho discovery/token/userinfo
+(`KEYCLOAK_URL=https://auth.awing.vn` trong ConfigMap) — tức là
+traffic từ pod đi ra Ingress LB rồi quay lại (hairpin). Ngược lại,
+Admin API (tạo/tìm/đọc user, reset password) không cần qua public:
+`KEYCLOAK_ADMIN_URL=http://keycloak.awing.svc.cluster.local:8080`
+đi thẳng trong cluster.
+
+### Mặc định: hairpin qua Ingress LB
+
+- Pod BE → `https://auth.awing.vn` → DNS public → IP public của
+  Ingress LB → NGINX terminate TLS (cert `keycloak-tls`) → route
+  sang Service `keycloak:8080` (HTTP nội bộ).
+- Chạy được trên Hetzner k3s khi LB public tới được từ pod (thường
+  được với Hetzner LB / MetalLB + public IP). Kiểm tra từ trong pod:
+  ```bash
+  kubectl -n awing exec deploy/be -- python -c \
+    "import urllib.request, json; print(json.loads(urllib.request.urlopen('https://auth.awing.vn/realms/awing/.well-known/openid-configuration').read())['issuer'])"
+  # phải in: https://auth.awing.vn/realms/awing
+  ```
+- Sau đó kiểm tra OIDC end-to-end: login direct grant
+  (`POST /v1/auth/login`) + login OIDC qua FE (FE phải trỏ BE k8s
+  qua `BACKEND_URL`, redirect URI `awing-web` phải có domain FE thật
+  trong realm — thêm trong Admin Console nếu chưa có).
+
+### Fallback: `hostAliases` (khi hairpin không chạy được)
+
+Nếu pod không tới được IP public của LB (VD LB chỉ listen trên
+interface public, pod ra ngoài bị chặn), bật fallback trong
+`k8s/deployment.yaml`: bỏ comment block `hostAliases` + điền IP
+ClusterIP của **Ingress controller**:
+
+```bash
+kubectl get svc -n ingress-nginx ingress-nginx-controller \
+  -o jsonpath='{.spec.clusterIP}'
+```
+
+Rồi điền IP đó vào `hostAliases` (map `auth.awing.vn` → IP đó) và
+apply lại Deployment. Khi đó pod BE → `https://auth.awing.vn` →
+ClusterIP của NGINX → NGINX terminate TLS → `keycloak:8080`.
+
+**Vì sao KHÔNG map sang ClusterIP của service `keycloak`:** BE nói
+TLS tới cổng 443 (URL `https://auth.awing.vn` từ discovery), mà
+service `keycloak` chỉ có cổng 8080 HTTP (TLS nằm ở Ingress) — map
+thẳng vào đó sẽ gửi TLS handshake vào cổng HTTP thuần và fail. Chỉ
+Ingress controller mới terminate TLS (cert-manager) rồi route sang
+`keycloak:8080`. IP ClusterIP có thể đổi khi cài lại controller nên
+đây chỉ là fallback, không phải mặc định.
+
+## 6. Checklist lần chạy đầu tiên (máy tran)
+
+- [ ] `cp .env.example .env`, điền đủ 8 secret (§1).
+- [ ] Thêm `127.0.0.1 keycloak` vào `/etc/hosts`.
+- [ ] `docker compose up --build` → cả 4 service healthy.
+- [ ] Seed DB + kiểm tra `GET /`, `/v1/meta`, discovery Keycloak (§1).
+- [ ] Login thử 1 tài khoản (direct grant + OIDC) qua FE chạy trong
+      FE compose (`BACKEND_URL=http://be:8000` trên mạng chung `awing`).
+- [ ] FE compose cũ đã gỡ `redis-be`/`keycloak` — không còn gì để tắt
+      tay, chỉ cần pull FE repo mới rồi `docker compose up --build`.

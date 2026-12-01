@@ -1,0 +1,40 @@
+# Ingress BE — expose API BE trực tiếp qua domain thật.
+#
+# - Host: api.awing.vn (domain thật của dự án). Trỏ DNS A/CNAME của
+#   api.awing.vn về IP public của Ingress controller trước khi apply.
+# - TLS: cert-manager ClusterIssuer `letsencrypt-prod` (phải CÀI
+#   cert-manager trong cluster TRƯỚC; chưa cài thì bỏ block tls +
+#   annotation đi và chạy HTTP tạm thời — xem docs/docker-k8s.md §4).
+#   Secret `be-tls` do cert-manager tự tạo/quản lý, không tạo tay.
+# - Lưu ý OIDC: callback Keycloak KHÔNG đi qua Ingress này — trình duyệt
+#   gọi FE (BFF) tại {FRONTEND_ORIGIN}/api/backend/api/auth/keycloak/
+#   callback, FE proxy sang BE. Ingress này chỉ expose API BE trực tiếp
+#   (vd cho admin/debug hoặc client gọi thẳng); production nên cân nhắc
+#   KHÔNG expose BE ra ngoài mà chỉ cho FE gọi qua Service nội bộ.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: be
+  namespace: awing
+  labels:
+    app: awing-be
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - api.awing.vn
+      secretName: be-tls
+  rules:
+    - host: api.awing.vn
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: be
+                port:
+                  number: 8000

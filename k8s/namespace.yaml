@@ -1,0 +1,7 @@
+# Namespace cho toàn bộ workload AWING trên k8s.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: awing
+  labels:
+    app.kubernetes.io/part-of: awing

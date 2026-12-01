@@ -1,0 +1,79 @@
+# Job seed dữ liệu mẫu — OPTIONAL, chạy 1 lần.
+#
+# Chạy import_csv.py (78 dòng mẫu) + run_etl.py --days 7 (tổng hợp
+# fact_daily_metrics) vào cùng PVC mà Deployment dùng.
+#
+# - import_csv.py dùng INSERT OR REPLACE theo khóa chính nên chạy lại
+#   an toàn (không nhân đôi dòng).
+# - PVC là ReadWriteOnce: Job và Deployment KHÔNG mount cùng lúc được.
+#   Chạy Job TRƯỚC khi Deployment lên, hoặc scale Deployment về 0 lúc
+#   seed:  kubectl scale deployment/be -n awing --replicas=0
+# - Job này KHÔNG nên chạy tự động mỗi lần `kubectl apply -k k8s/`:
+#   apply riêng 1 lần bằng `kubectl apply -f k8s/job-seed.yaml`, xong
+#   thì xoá Job (`kubectl delete job be-seed -n awing`) để lần sau
+#   seed lại được (Job đã hoàn thành không chạy lại khi apply lại).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: be-seed
+  namespace: awing
+  labels:
+    app: awing-be
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: awing-be
+        job: be-seed
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed
+          # TODO(tran): thay bằng registry + tag thật (giống deployment.yaml).
+          image: registry.example.com/awing-be:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - python scripts/import_csv.py && python scripts/run_etl.py --days 7
+          envFrom:
+            - configMapRef:
+                name: be-config
+            - secretRef:
+                name: be-secret
+          env:
+            - name: DATABASE_PATH
+              value: /data/awing.db
+            - name: EXPORTS_DIR
+              value: /data/exports
+            - name: UPLOADS_DIR
+              value: /data/uploads
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: be-data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: be-data
+          persistentVolumeClaim:
+            claimName: be-data
+        - name: tmp
+          emptyDir: {}

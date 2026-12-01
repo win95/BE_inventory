@@ -1,0 +1,18 @@
+# Service nội bộ cho BE — chỉ các workload trong cluster gọi được
+# (FE gọi qua BFF của nó, không expose BE trực tiếp ra ngoài trừ khi
+# có Ingress riêng — xem k8s/ingress.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: be
+  namespace: awing
+  labels:
+    app: awing-be
+spec:
+  type: ClusterIP
+  selector:
+    app: awing-be
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
