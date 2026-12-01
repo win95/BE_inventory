@@ -4,8 +4,15 @@ Keycloak làm hết phần identity; khi BE cần đọc/tạo/sửa/xoá tài k
 gọi sang Admin API bằng client dịch vụ `awing-be` (client-credentials,
 service account). Mật khẩu nằm ở Keycloak, BE không hash gì cả.
 
-- Admin token lấy bằng client-credentials, cache trong bộ nhớ tới gần
-  hết hạn (trừ 30s biên) rồi lấy lại.
+- Admin token lấy bằng client-credentials, cache trên Redis (key
+  `kc-admin-token`, tới gần hết hạn trừ 30s biên) + fallback trong bộ
+  nhớ khi Redis tắt/chết (xem app/kc_cache.py) — chia sẻ giữa các worker,
+  không còn cache riêng từng process.
+- Profile user (`get_user`, `get_roles`) cache-aside trên Redis (key
+  `kcuser:<sub>`, TTL KC_USER_CACHE_TTL_SECONDS = 120s mặc định) — đọc
+  lại từ Keycloak khi miss; mọi hàm ghi (tạo/đặt mật khẩu/xác thực email/
+  cập nhật hồ sơ/xoá) invalidate profile SAU khi Keycloak thành công.
+  Redis chết/tắt → gọi thẳng Keycloak (fail-open), không 503.
 - Keycloak chưa cấu hình (thiếu URL/realm/client/secret) hoặc gọi lỗi
   (mạng, 5xx, 4xx khác) → `KeycloakUnavailable`; router đổi thành 503
   `KEYCLOAK_UNAVAILABLE`, không 500 mù, không lộ chi tiết lỗi.
@@ -26,11 +33,10 @@ login/callback: có role realm `customer` → customer, không thì prospect
 
 import logging
 import threading
-import time
 
 import httpx
 
-from . import config
+from . import config, kc_cache
 
 logger = logging.getLogger("awing.backend.keycloak_admin")
 
@@ -49,8 +55,8 @@ class KeycloakValidationError(Exception):
     503 (BE 40c fix Minor 7)."""
 
 
-# Cache admin token trong bộ nhớ: {"token": str, "expires_at": monotonic}.
-_token_cache: dict = {"token": None, "expires_at": 0.0}
+# Cache admin token: Redis (kc_cache) + fallback bộ nhớ — không còn dict
+# riêng ở đây (đa worker dùng chung token, không xin riêng từng process).
 _TOKEN_EXPIRY_MARGIN_SECONDS = 30
 
 # Lock theo user cho update_user_attributes (Minor 12): dict sub → Lock,
@@ -103,8 +109,7 @@ def _get_http_client() -> httpx.Client:
 
 def reset_token_cache() -> None:
     """Xoá cache admin token (test dùng để giả lập token hết hạn/lỗi)."""
-    _token_cache["token"] = None
-    _token_cache["expires_at"] = 0.0
+    kc_cache.invalidate_admin_token()
 
 
 def get_admin_token(client: httpx.Client | None = None) -> str:
@@ -119,9 +124,9 @@ def get_admin_token(client: httpx.Client | None = None) -> str:
             "KEYCLOAK_REALM, KEYCLOAK_SERVICE_CLIENT_ID hoặc "
             "KEYCLOAK_SERVICE_CLIENT_SECRET."
         )
-    now = time.monotonic()
-    if _token_cache.get("token") and now < _token_cache.get("expires_at", 0.0):
-        return _token_cache["token"]
+    cached = kc_cache.get_admin_token()
+    if cached:
+        return cached
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -153,9 +158,8 @@ def get_admin_token(client: httpx.Client | None = None) -> str:
     if not token:
         raise KeycloakUnavailable("Keycloak không trả admin token.")
     expires_in = int(data.get("expires_in") or 300)
-    _token_cache["token"] = token
-    _token_cache["expires_at"] = now + max(
-        0, expires_in - _TOKEN_EXPIRY_MARGIN_SECONDS
+    kc_cache.set_admin_token(
+        token, max(0, expires_in - _TOKEN_EXPIRY_MARGIN_SECONDS)
     )
     return token
 
@@ -195,7 +199,10 @@ def _handle_error(resp: httpx.Response, what: str) -> None:
 
 
 def get_user_by_email(email: str, client: httpx.Client | None = None) -> dict | None:
-    """Tìm user Keycloak theo email (username = email). Không có → None."""
+    """Tìm user Keycloak theo email (username = email). Không có → None.
+
+    Tìm thấy thì nạp profile vào cache theo sub (write-through) để lần
+    đọc sau theo sub không phải gọi Keycloak nữa."""
     email_norm = (email or "").strip().lower()
     own_client = client is None
     client = client or _get_http_client()
@@ -215,6 +222,7 @@ def get_user_by_email(email: str, client: httpx.Client | None = None) -> dict | 
         # thấy, tránh link nhầm tài khoản của người khác.
         for user in users:
             if str(user.get("email") or "").strip().lower() == email_norm:
+                kc_cache.set_profile(user["id"], user)
                 return user
         return None
     except KeycloakUnavailable:
@@ -230,8 +238,19 @@ def get_user_by_email(email: str, client: httpx.Client | None = None) -> dict | 
             client.close()
 
 
-def get_user(user_id: str, client: httpx.Client | None = None) -> dict | None:
-    """Đọc 1 user theo Keycloak sub (UUID). Không có → None."""
+def get_user(
+    user_id: str, client: httpx.Client | None = None, *, use_cache: bool = True
+) -> dict | None:
+    """Đọc 1 user theo Keycloak sub (UUID). Không có → None.
+
+    Cache-aside trên Redis (TTL KC_USER_CACHE_TTL_SECONDS, mặc định
+    120s): hit thì không gọi Keycloak — GET /v1/me nhờ đó không gọi KC
+    mỗi lần. `use_cache=False` dùng cho lần đọc lại ngay sau ghi (đọc
+    mới, không ăn bản cũ)."""
+    if use_cache:
+        cached = kc_cache.get_profile(user_id)
+        if cached is not None:
+            return cached
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -239,7 +258,10 @@ def get_user(user_id: str, client: httpx.Client | None = None) -> dict | None:
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
-        return resp.json()
+        result = resp.json()
+        if use_cache and isinstance(result, dict):
+            kc_cache.set_profile(user_id, result)
+        return result
     except KeycloakUnavailable:
         raise
     except httpx.HTTPStatusError as exc:
@@ -310,9 +332,10 @@ def create_user(
             if created is None:
                 raise KeycloakUnavailable("Keycloak tạo user nhưng không tìm thấy lại.")
             return created
-        created = get_user(user_id, client)
+        created = get_user(user_id, client, use_cache=False)
         if created is None:
             raise KeycloakUnavailable("Keycloak tạo user nhưng không đọc lại được.")
+        kc_cache.set_profile(user_id, created)
         return created
     except (KeycloakUnavailable, KeycloakConflict):
         raise
@@ -330,7 +353,10 @@ def create_user(
 def set_password(
     user_id: str, new_password: str, client: httpx.Client | None = None
 ) -> None:
-    """Đặt mật khẩu mới (reset-password, temporary=false)."""
+    """Đặt mật khẩu mới (reset-password, temporary=false).
+
+    Thành công thì invalidate profile đã cache (mật khẩu không nằm trong
+    profile, nhưng xoá cache để lần đọc sau không ăn bản cũ)."""
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -342,6 +368,7 @@ def set_password(
         if resp.status_code == 404:
             raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
         resp.raise_for_status()
+        kc_cache.invalidate_profile(user_id)
     except KeycloakUnavailable:
         raise
     except httpx.HTTPStatusError as exc:
@@ -358,7 +385,11 @@ def set_password(
 def set_email_verified(
     user_id: str, verified: bool = True, client: httpx.Client | None = None
 ) -> None:
-    """Lật cờ emailVerified (PUT partial — Keycloak merge các trường đã gửi)."""
+    """Lật cờ emailVerified (PUT partial — Keycloak merge các trường đã gửi).
+
+    Thành công thì invalidate profile đã cache — resend-activation đọc
+    `emailVerified` từ profile, ăn bản cũ sẽ gửi lại email cho user đã
+    kích hoạt rồi."""
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -370,6 +401,7 @@ def set_email_verified(
         if resp.status_code == 404:
             raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
         resp.raise_for_status()
+        kc_cache.invalidate_profile(user_id)
     except KeycloakUnavailable:
         raise
     except httpx.HTTPStatusError as exc:
@@ -429,7 +461,13 @@ def _update_user_attributes_locked(
         if resp.status_code == 404:
             raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
         resp.raise_for_status()
-        updated = get_user(user_id, client)
+        # Đọc lại MỚI (không ăn cache cũ) rồi nạp lại cache — PATCH /v1/me
+        # trả về hồ sơ sau khi sửa, không phải bản trước khi sửa.
+        updated = get_user(user_id, client, use_cache=False)
+        if updated is not None:
+            kc_cache.set_profile(user_id, updated)
+        else:
+            kc_cache.invalidate_profile(user_id)
         return updated or current
     except KeycloakUnavailable:
         raise
@@ -445,14 +483,18 @@ def _update_user_attributes_locked(
 
 
 def delete_user(user_id: str, client: httpx.Client | None = None) -> None:
-    """Xoá user Keycloak. Đã xoá rồi (404) thì coi như xong."""
+    """Xoá user Keycloak. Đã xoá rồi (404) thì coi như xong.
+
+    Xoá xong thì invalidate profile đã cache (không để bản cũ sống tiếp)."""
     own_client = client is None
     client = client or _get_http_client()
     try:
         resp = client.delete(_users_url(user_id), headers=_auth_headers(client))
         if resp.status_code == 404:
+            kc_cache.invalidate_profile(user_id)
             return
         resp.raise_for_status()
+        kc_cache.invalidate_profile(user_id)
     except KeycloakUnavailable:
         raise
     except httpx.HTTPStatusError as exc:
@@ -468,9 +510,15 @@ def delete_user(user_id: str, client: httpx.Client | None = None) -> None:
 def get_roles(user_id: str, client: httpx.Client | None = None) -> list[str]:
     """Role realm của user (để suy account_type).
 
+    Cache-aside trên Redis (cùng TTL với profile, invalidate chung khi
+    profile bị xoá).
+
     Không có role → []. User không tồn tại (404) → []. Lỗi khác (mạng,
     5xx, chưa cấu hình) → raise KeycloakUnavailable — caller KHÔNG được
     mặc định "prospect" (fail-closed, Minor 2)."""
+    cached = kc_cache.get_roles(user_id)
+    if cached is not None:
+        return cached
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -481,7 +529,9 @@ def get_roles(user_id: str, client: httpx.Client | None = None) -> list[str]:
         if resp.status_code == 404:
             return []
         resp.raise_for_status()
-        return [r.get("name") for r in (resp.json() or []) if r.get("name")]
+        roles = [r.get("name") for r in (resp.json() or []) if r.get("name")]
+        kc_cache.set_roles(user_id, roles)
+        return roles
     except KeycloakUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001

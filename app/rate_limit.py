@@ -10,11 +10,15 @@ TRUSTED_PROXY_CIDRS (BE 40c fix M5) — chống spoof IP để né rate limit.
 """
 
 import ipaddress
+import logging
+import secrets
 import time
 
 from fastapi import Request
 
-from . import config
+from . import config, redis_client
+
+logger = logging.getLogger("awing.backend.rate_limit")
 
 _buckets: dict[str, list[float]] = {}
 _MAX_BUCKETS = 10_000
@@ -82,8 +86,48 @@ def login_key(email: str, request: Request) -> str:
     return f"login:{email.strip().lower()}:{client_ip(request)}"
 
 
+def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
+    """Rate limit bằng Redis sorted-set (chia sẻ giữa các worker).
+
+    Trả True/False khi Redis xử lý được; None khi Redis tắt/lỗi (caller
+    fallback sang dict trong bộ nhớ). Dùng wall-clock (time.time()) làm
+    score — time.monotonic() khác nhau giữa các process nên không dùng
+    được cho sorted-set chia sẻ. Member duy nhất mỗi lượt (now + random)
+    để 2 lượt cùng thời điểm không ghi đè nhau.
+    Hai pipeline riêng (đếm rồi ghi) nên có race nhỏ: 2 request đồng thời
+    đều thấy chưa đủ lượt thì cả hai đều qua (thừa tối đa 1 lượt) — chấp
+    nhận được, giống bản dict trước đây."""
+    client = redis_client.get_client()
+    if client is None:
+        return None
+    rkey = redis_client.key(f"rl:{key}")
+    now = time.time()
+    member = f"{now}:{secrets.token_hex(4)}"
+    try:
+        pipe = client.pipeline(transaction=True)
+        pipe.zremrangebyscore(rkey, 0, now - window_seconds)
+        pipe.zcard(rkey)
+        _, count = pipe.execute()
+        if count >= limit:
+            return True
+        pipe = client.pipeline(transaction=True)
+        pipe.zadd(rkey, {member: now})
+        pipe.expire(rkey, window_seconds)
+        pipe.execute()
+        return False
+    except Exception as exc:  # noqa: BLE001 - Redis chết thì fallback dict
+        logger.warning("Rate limit Redis thất bại, dùng dict trong bộ nhớ: %s", exc)
+        return None
+
+
 def limited(key: str, limit: int, window_seconds: int = 60) -> bool:
-    """True khi key đã vượt giới hạn trong cửa sổ; False và ghi nhận 1 lượt."""
+    """True khi key đã vượt giới hạn trong cửa sổ; False và ghi nhận 1 lượt.
+
+    Redis (sorted-set) trước khi có thể; Redis tắt/lỗi thì dict trong bộ
+    nhớ như trước đây (chỉ có tác dụng trên worker này)."""
+    verdict = _redis_limited(key, limit, window_seconds)
+    if verdict is not None:
+        return verdict
     now = time.monotonic()
     # Dọn bucket hết hạn (lazy) để dict không tăng vô hạn theo thời gian.
     if len(_buckets) > _MAX_BUCKETS:

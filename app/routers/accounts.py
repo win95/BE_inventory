@@ -37,12 +37,13 @@ Luật gộp (kiến trúc Lead↔User §5):
 
 import logging
 import sqlite3
+import time
 
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from .. import access_log, config, db, keycloak_admin, rate_limit
+from .. import access_log, config, db, kc_cache, keycloak_admin, rate_limit
 from ..accounts_service import ConversionError, convert_lead, is_email_deleted
 from ..data_api.tiers import InvalidTokenError, resolve_identity
 from ..keycloak_admin import KeycloakUnavailable, KeycloakValidationError
@@ -302,6 +303,12 @@ def post_login(
     email = str(userinfo.get("email") or email_norm).strip().lower()
     if not sub or not email:
         return _kc_unavailable()
+    # Nạp profile vào cache (best-effort): GET /v1/me ngay sau login ăn
+    # cache, không gọi Keycloak nữa. Lỗi Admin API thì chỉ log.
+    try:
+        keycloak_admin.get_user(sub)
+    except Exception:  # noqa: BLE001 - cache warm-up best-effort
+        logger.warning("Login: không nạp được profile %s vào cache", sub)
     account_type = keycloak_admin.account_type_from_userinfo(userinfo)
     token_jwt = issue_user_token(sub, email, account_type)
     return {
@@ -315,3 +322,39 @@ def post_login(
         },
         "token": token_jwt,
     }
+
+
+@router.post("/v1/auth/logout")
+def post_logout(
+    request: Request,
+    conn: sqlite3.Connection = Depends(db.get_conn),
+):
+    """Đăng xuất: thu hồi BE JWT hiện tại (Redis `redis-be`, 01/12/2026).
+
+    Ghi `jti` của token vào denylist với TTL = thời gian còn lại của JWT
+    — token cũ 401 ngay ở cả `/v1/me/*` lẫn `/v1/*` (check trong
+    `tiers.resolve_identity`). Không token / token sai / token hết hạn →
+    401 (không có gì để thu hồi). Token hợp lệ nhưng không có `jti`
+    (token cũ phát trước khi có jti) → vẫn 200, không có gì để thu hồi.
+    Logout lũy đẳng: gọi lại với token đã thu hồi vẫn 200 (bỏ qua check
+    denylist khi xác thực ở đây — token hết hạn thật thì decode fail
+    → 401 như thường).
+    Redis tắt/chết → ghi vào fallback bộ nhớ (chỉ có tác dụng trên
+    worker này; đa worker bắt buộc Redis — xem docs/r2-3-auth.md §Redis).
+    """
+    try:
+        identity = resolve_identity(
+            request, conn, check_tombstone=False, check_revoked=False
+        )
+    except InvalidTokenError as exc:
+        return _error(401, "INVALID_TOKEN", str(exc))
+    if identity.tier == "guest" or not identity.jti:
+        if identity.tier == "guest":
+            return _error(401, "INVALID_TOKEN", "Cần đăng nhập bằng tài khoản.")
+        return {"loggedOut": True}
+    ttl = 0
+    if identity.exp:
+        ttl = max(0, int(identity.exp - time.time()))
+    if ttl > 0:
+        kc_cache.revoke_jti(identity.jti, ttl)
+    return {"loggedOut": True}

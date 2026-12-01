@@ -20,6 +20,7 @@ import json
 import logging
 import sqlite3
 import time
+import uuid
 
 import jwt
 from fastapi import APIRouter, Depends, Request
@@ -76,6 +77,10 @@ def _issue_lead_token(lead_id: int) -> str:
         {
             "type": "lead",
             "lead_id": lead_id,
+            # jti (Redis `redis-be`, 01/12/2026): id duy nhất để thu hồi
+            # qua denylist như JWT user (logout/DELETE). Token cũ không
+            # có jti thì check denylist bỏ qua.
+            "jti": uuid.uuid4().hex,
             "exp": now
             + datetime.timedelta(minutes=config.LEAD_TOKEN_EXPIRE_MINUTES),
         },

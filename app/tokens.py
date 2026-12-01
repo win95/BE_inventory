@@ -7,6 +7,7 @@ lookup DB/Keycloak.
 """
 
 import datetime
+import uuid
 
 import jwt
 
@@ -18,6 +19,11 @@ def issue_user_token(user_sub: str, email: str, account_type: str = "prospect") 
 
     PyJWT yêu cầu `sub` là chuỗi — Keycloak sub vốn đã là chuỗi nên giữ
     nguyên, không ép kiểu gì thêm.
+
+    Có claim `jti` (Redis `redis-be`, 01/12/2026): id duy nhất của token
+    để thu hồi qua denylist (POST /v1/auth/logout, DELETE /v1/me).
+    Token cũ không có `jti` thì check denylist bỏ qua (không revoke được
+    — chấp nhận, hết hạn ≤24h).
     """
     now = datetime.datetime.now(datetime.timezone.utc)
     return jwt.encode(
@@ -26,6 +32,7 @@ def issue_user_token(user_sub: str, email: str, account_type: str = "prospect") 
             "sub": str(user_sub),
             "email": email,
             "account_type": account_type,
+            "jti": uuid.uuid4().hex,
             "iat": now,
             "exp": now + datetime.timedelta(hours=config.JWT_EXPIRE_HOURS),
         },

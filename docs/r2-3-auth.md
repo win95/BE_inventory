@@ -30,6 +30,9 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
 | GET | `/api/auth/keycloak` | — (503 nếu chưa cấu hình) |
 | GET | `/api/auth/keycloak/callback` | — |
 | POST | `/v1/auth/login` | — (direct grant Keycloak, xem dưới) |
+| POST | `/v1/auth/logout` | JWT (user hoặc lead) — thu hồi token |
+| POST | `/v1/auth/resend-activation` | — (gửi lại email kích hoạt) |
+| POST | `/v1/auth/forgot-password` | — (quên mật khẩu) |
 | GET | `/v1/auth/activate?token=...` | — (kiểm tra link kích hoạt) |
 | POST | `/v1/auth/activate` | — (kích hoạt + đặt mật khẩu mới) |
 | POST | `/v1/accounts` | Lead token |
@@ -42,8 +45,10 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
 | DELETE | `/v1/me` | JWT user |
 
 - Không token → 401; token lead trên `/v1/me/*` → 403; token giả → 401.
-- JWT user mới: `{type:"user", sub:<keycloak-sub UUID>, email, account_type, exp 24h}`.
-  JWT cũ không có claim `type` (Google R1) KHÔNG còn được chấp nhận
+- JWT user mới: `{type:"user", sub:<keycloak-sub UUID>, email, account_type, jti, exp 24h}`
+  (`jti` — Redis `redis-be`, 01/12/2026 — id duy nhất để thu hồi token
+  qua denylist; JWT lead cũng có `jti`). JWT cũ không có claim `type`
+  (Google R1) KHÔNG còn được chấp nhận
   (BE 40c xoá luồng Google — token 24h cũ cũng đã hết hạn từ lâu).
 - `POST /v1/accounts`: lead chưa xác thực → 403 `LEAD_NOT_VERIFIED`;
   đã chuyển đổi (pipeline BE 40b chuyển lúc verify) → LŨY ĐẲNG: trả tài
@@ -64,6 +69,11 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
   `KEYCLOAK_UNAVAILABLE`. Rate limit 5/phút/email. Không kiểm tra
   `email_verified` — tài khoản pipeline tạo ra đăng nhập được bằng mật
   khẩu ngẫu nhiên ngay cả khi chưa click link kích hoạt.
+- `POST /v1/auth/logout`: cần Bearer BE JWT hợp lệ; ghi `jti` vào
+  denylist trên Redis (TTL = thời gian còn lại của JWT) → token cũ 401
+  ngay ở cả `/v1/me/*` lẫn `/v1/*`. Không token / token sai → 401.
+  Token hợp lệ nhưng không có `jti` (phát trước 01/12/2026) → vẫn 200.
+  Lũy đẳng: gọi lại với token đã thu hồi vẫn 200.
 
 ## Pipeline tạo tài khoản tự động từ lead (BE 40b — 30/11/2026; BE 40c chuyển sang Keycloak)
 
@@ -92,7 +102,7 @@ token mới thì pipeline không chạy lại.
    lỗi được log, verify vẫn 200 (xem
    `app/accounts_service.py::run_account_pipeline`). Lưu ý: nếu email
    gửi thất bại, tài khoản + token đã lưu nhưng user chưa nhận được mật
-   khẩu — chưa có endpoint gửi lại (follow-up).
+   khẩu — gửi lại bằng `POST /v1/auth/resend-activation` (M4, xem dưới).
 
 **Endpoint kích hoạt:**
 - `GET /v1/auth/activate?token=...` → 200 `{email}` khi token hợp lệ;
@@ -106,6 +116,17 @@ token mới thì pipeline không chạy lại.
   lỗi → 503 `KEYCLOAK_UNAVAILABLE` (token vẫn chưa dùng, thử lại được).
 - Rate limit cả hai: 5/phút/IP (token là bí mật duy nhất trong request
   nên giới hạn theo IP — chống đoán token).
+
+**Gửi lại / quên mật khẩu (M4, fix review lần 2 — 30/11/2026):**
+- `POST /v1/auth/resend-activation` `{email}`: chỉ khi user Keycloak tồn
+  tại VÀ `emailVerified=false` thì tạo mật khẩu ngẫu nhiên mới + token
+  kích hoạt mới + gửi email (mật khẩu + link). Không tồn tại hoặc đã kích
+  hoạt → vẫn 200 generic `{ok: true}`, không gửi gì (không lộ user có
+  tồn tại không).
+- `POST /v1/auth/forgot-password` `{email}`: chỉ khi user tồn tại thì
+  tạo mật khẩu ngẫu nhiên mới + gửi email (đăng nhập ngay được; đổi lại
+  sau qua link kích hoạt). Không tồn tại → vẫn 200 generic `{ok: true}`.
+- Cả hai: rate limit 5/phút/email.
 
 **Hợp đồng FE cho `/account/activate` (chưa làm — FE main đang strip
 để rebuild theo Figma, UI làm sau):** trang đọc `?token=` từ URL →
@@ -136,6 +157,12 @@ LOGIN_RATE_LIMIT_PER_MINUTE=5
 REGISTER_RATE_LIMIT_PER_MINUTE=5
 ME_PATCH_RATE_LIMIT_PER_MINUTE=5
 ACTIVATION_LINK_TTL_DAYS=7   # pipeline BE 40b: link kích hoạt hết hạn sau 7 ngày
+# Redis BE (redis-be) — cache Keycloak/rate limit/Data API, 01/12/2026.
+# Không đặt REDIS_URL → toàn bộ tính năng Redis TẮT lặng lẽ, BE chạy như
+# cũ (dict trong bộ nhớ, không 503, không crash).
+REDIS_URL=redis://localhost:6380/0   # host; trong compose: redis://redis-be:6379/0
+KC_USER_CACHE_TTL_SECONDS=120        # TTL cache profile/roles user Keycloak
+KC_DISCOVERY_CACHE_TTL_SECONDS=3600  # TTL cache discovery document Keycloak
 ```
 
 Keycloak chạy trong Compose của FE repo (`docker-compose.yml`,
@@ -295,6 +322,95 @@ quản lý server-side như cũ — Keycloak chỉ gánh phía Tài khoản qua 
 - User đã xoá đăng nhập lại được (user Keycloak còn) sau lần DELETE
   dở dang (KC xoá fail → 503): JWT mới chỉ dùng được để retry DELETE,
   mọi endpoint khác (`/v1/*`, `/v1/me/*`) đều 401 vì tombstone.
+
+## Redis (redis-be) — cache Keycloak + denylist + rate limit + Data API cache (01/12/2026)
+
+Service Redis RIÊNG cho BE (FE repo `docker-compose.yml`, service
+`redis-be`, cổng `6380`, volume `redis-be-data`, `noeviction`,
+mật khẩu bắt buộc `REDIS_BE_PASSWORD`). KHÔNG dùng chung Redis cache
+của FE (cổng `6379`, `allkeys-lru` — được xoá key bất cứ lúc nào).
+BE chạy trên host: `REDIS_URL=redis://localhost:6380/0` (có mật khẩu:
+`redis://:<pass>@localhost:6380/0`); trong compose:
+`redis://redis-be:6379/0`. Prefix key: `awing:be:`.
+
+**Không đặt `REDIS_URL` → toàn bộ tính năng Redis TẮT lặng lẽ** — BE
+chạy như trước 01/12/2026 (dict trong bộ nhớ, profile Keycloak gọi lại
+mỗi lần, không có denylist chia sẻ), không 503, không crash. Đa worker
+bắt buộc phải có Redis (dict fallback chỉ có tác dụng trên từng worker).
+
+### Cái gì được cache (key — TTL — invalidate)
+
+| Dữ liệu | Key | TTL | Invalidate |
+|---|---|---|---|
+| Profile user Keycloak (Admin rep) | `kcuser:<sub>` | `KC_USER_CACHE_TTL_SECONDS` = 120s | Sau `create_user` (nạp mới) / `set_password` / `set_email_verified` / `update_user_attributes` / `delete_user` |
+| Roles realm của user | `kcrotes:<sub>` | cùng TTL profile | Cùng lúc với profile |
+| Admin token (client-credentials) | `kc-admin-token` | token TTL − 60s biên | Hết hạn tự nhiên; `reset_token_cache()` xoá tay (test) |
+| Discovery document realm | `kc-discovery` | `KC_DISCOVERY_CACHE_TTL_SECONDS` = 3600s | Hết hạn tự nhiên |
+| Token đã thu hồi (denylist) | `revoked:<jti>` | thời gian còn lại của JWT | Hết hạn tự nhiên |
+| Rate limit (sorted-set) | `rl:<key>` | = cửa sổ (60s) | Hết hạn tự nhiên |
+| Data API cache | `data:<tier>:<endpoint>?<params>` | Guest 24h / Lead+Account 1h | ETL xong (`clear()`, SCAN theo prefix) |
+
+- `GET /v1/me` đọc profile qua `keycloak_admin.get_user` (cache-aside)
+  nên không gọi Keycloak mỗi lần; login (direct grant) và callback OIDC
+  nạp profile vào cache ngay sau userinfo (write-through, best-effort —
+  lỗi Admin API không làm hỏng đăng nhập).
+- `GET /v1/me` khi Keycloak chết vẫn trả dữ liệu từ lead mirror
+  (best-effort, như cũ); `emailVerified` lúc đó là `null` (không đoán).
+- **Không cache:** mật khẩu (login luôn gọi token endpoint Keycloak),
+  secret của client Keycloak, refresh token Keycloak (BE không dùng).
+
+### Denylist + logout + `jti`
+
+- Mọi BE JWT (user + lead) đều có `jti` (uuid4 hex) từ 01/12/2026.
+  Token cũ không có `jti` thì check denylist bỏ qua (không revoke
+  được — chấp nhận, hết hạn ≤ 24h).
+- `POST /v1/auth/logout` (Bearer JWT hợp lệ) → ghi
+  `revoked:<jti>` TTL = thời gian còn lại của JWT → 200. Token đã thu
+  hồi gọi `/v1/me/*` hoặc `/v1/*` → 401 (check trong
+  `tiers.resolve_identity`, sau khi decode JWT). `DELETE /v1/me` cũng
+  thu hồi `jti` của token đang gọi.
+- Tài khoản bị disable trên Keycloak: `/v1/*` trả 401 khi profile đã
+  có trong cache (`enabled=false`); chưa có trong cache thì cho qua
+  (fail-open — không gọi Keycloak chỉ để kiểm tra cờ này).
+
+### Rate limit trên Redis
+
+- Sorted-set theo key (`ZADD` timestamp, `ZREMRANGEBYSCORE` ngoài cửa
+  sổ, `ZCARD` đếm, `EXPIRE` theo cửa sổ) — giữ nguyên key scheme
+  (`email:`, `ip:`, `login:<email>:<ip>`) và ngữ nghĩa sliding-window.
+  **Dùng wall-clock (`time.time()`) làm score** — `time.monotonic()`
+  khác nhau giữa các process. Hai pipeline riêng (đếm rồi ghi) nên có
+  race nhỏ: 2 request đồng thời đều thấy chưa đủ lượt thì cả hai đều
+  qua (thừa tối đa 1 lượt) — chấp nhận được.
+- Redis tắt/lỗi → fallback dict trong bộ nhớ như trước đây (chỉ có tác
+  dụng trên worker đó) + log warning.
+
+### Data API cache trên Redis
+
+- Giữ nguyên interface `get/set/clear` của `app/data_api/cache.py`
+  (router không đổi). Ghi dual-write (Redis + dict); đọc Redis trước,
+  miss/lỗi thì đọc dict. `clear()` sau ETL xoá cả Redis (SCAN theo
+  prefix `data:`, không dùng KEYS) lẫn dict.
+- Key LUÔN gồm tier + endpoint + tham số — Khách không bao giờ nhận
+  response đã cache của Lead. TTL giữ nguyên (Guest 24h / Lead 1h).
+- Giới hạn đã biết: `clear()` lúc Redis chết chỉ xoá được dict; entry
+  cũ trên Redis có thể sống tới hết TTL (tối đa 24h tầng Khách) — dữ
+  liệu là số liệu tổng hợp công khai nên chấp nhận được.
+
+### Fail-open (Redis chết/tắt)
+
+- Mọi thao tác Redis qua helper `app/redis_client.py` bọc try/except →
+  lỗi trả `None`/`False` + log warning (throttle 60s/log, tránh spam).
+  BE không bao giờ 503 chỉ vì Redis chết: Keycloak gọi trực tiếp, rate
+  limit về dict, Data API cache về dict, denylist bỏ qua (token đã
+  logout có thể dùng tiếp tới hết hạn — chấp nhận, cùng mức rủi ro với
+  thời gian trước khi có denylist).
+
+### KHÔNG làm
+
+- Dời session Keycloak/Infinispan sang Redis (đó là cấu hình cluster
+  Keycloak, ngoài phạm vi BE). Session của Keycloak vẫn ở Infinispan
+  của nó; BE chỉ giảm số lần gọi sang Keycloak.
 
 ## Live-verify trên máy tran (Keycloak thật — chưa verify ở VM này)
 

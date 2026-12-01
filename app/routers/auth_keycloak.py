@@ -27,14 +27,13 @@ tests/test_r2_3_auth.py) và ghi rõ bước live-verify trong docs/r2-3-auth.md
 import logging
 import secrets
 import sqlite3
-import time
 import urllib.parse
 
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import config, db, keycloak_admin, rate_limit
+from .. import config, db, kc_cache, keycloak_admin, rate_limit
 from ..accounts_service import is_email_deleted
 from ..schemas import ErrorResponse  # noqa: F401  (giữ response_model như auth.py cũ)
 from ..tokens import issue_user_token
@@ -47,9 +46,9 @@ router = APIRouter()
 # tên này (app/routers/auth.py đã xoá); giờ chỉ còn Keycloak dùng.
 _STATE_COOKIE = "oauth_state"
 
-# Cache discovery document trong bộ nhớ (issuer không đổi khi chạy).
-_discovery_cache: dict = {"at": 0.0, "doc": None}
-_DISCOVERY_TTL_SECONDS = 3600
+# Discovery document cache trên Redis (kc_cache, TTL
+# KC_DISCOVERY_CACHE_TTL_SECONDS = 3600s mặc định) + fallback bộ nhớ —
+# không còn dict riêng ở đây (chia sẻ giữa các worker).
 
 
 def _keycloak_configured() -> bool:
@@ -102,10 +101,9 @@ def _get_http_client() -> httpx.Client:
 
 
 def get_discovery(client: httpx.Client) -> dict:
-    """Discovery document của realm (có cache 1h trong bộ nhớ)."""
-    now = time.monotonic()
-    cached = _discovery_cache.get("doc")
-    if cached is not None and now - _discovery_cache.get("at", 0.0) < _DISCOVERY_TTL_SECONDS:
+    """Discovery document của realm (cache Redis 1h + fallback bộ nhớ)."""
+    cached = kc_cache.get_discovery()
+    if cached is not None:
         return cached
     url = f"{_issuer()}/.well-known/openid-configuration"
     resp = client.get(url)
@@ -114,8 +112,7 @@ def get_discovery(client: httpx.Client) -> dict:
     for key in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint"):
         if not doc.get(key):
             raise ValueError(f"Discovery thiếu {key}.")
-    _discovery_cache["at"] = now
-    _discovery_cache["doc"] = doc
+    kc_cache.set_discovery(doc)
     return doc
 
 
@@ -225,6 +222,13 @@ def auth_keycloak_callback(
     # BE 40c: tài khoản đã xoá thì không tự hồi sinh bằng OIDC.
     if is_email_deleted(conn, email):
         return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
+    # Nạp profile vào cache (best-effort): user vừa đăng nhập xong thì
+    # GET /v1/me ngay sau đó ăn cache, không gọi Keycloak nữa. Đọc Admin
+    # API lỗi thì chỉ log — không được làm hỏng đăng nhập.
+    try:
+        keycloak_admin.get_user(sub)
+    except Exception:  # noqa: BLE001 - cache warm-up best-effort
+        logger.warning("Callback OIDC: không nạp được profile %s vào cache", sub)
     account_type = keycloak_admin.account_type_from_userinfo(userinfo)
     token_jwt = issue_user_token(sub, email.strip().lower(), account_type)
     frontend = config.FRONTEND_ORIGINS[0] if config.FRONTEND_ORIGINS else "http://localhost:3000"

@@ -160,6 +160,23 @@ TRUSTED_PROXY_CIDRS = os.environ.get(
 # hạn sau số ngày này (token chỉ lưu dạng hash, dùng 1 lần).
 ACTIVATION_LINK_TTL_DAYS = int(os.environ.get("ACTIVATION_LINK_TTL_DAYS", "7"))
 
+# Redis mới `redis-be` (BE + Keycloak cache, rate limit, Data API cache —
+# 01/12/2026; xem docs/r2-3-auth.md §Redis). Service riêng trong
+# docker-compose.yml (repo FE), KHÁC Redis `redis` của FE (Next Data
+# Cache, allkeys-lru): redis-be chạy `noeviction` vì giữ dữ liệu
+# session/thu hồi, không được xoá.
+# REDIS_URL mặc định trỏ redis-be trên host (compose map 6380:6379);
+# trong mạng Compose dùng redis://redis-be:6379/0. Có password thì nhúng
+# vào URL: redis://:<mat-khau>@localhost:6380/0.
+# Đặt REDIS_URL="" để TẮT Redis — BE chạy như cũ bằng cache/bộ nhớ trong
+# tiến trình (fail-open, không 503, không crash).
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380/0")
+# TTL cache profile user Keycloak (giây) + discovery document OIDC (giây).
+KC_USER_CACHE_TTL_SECONDS = int(os.environ.get("KC_USER_CACHE_TTL_SECONDS", "120"))
+KC_DISCOVERY_CACHE_TTL_SECONDS = int(
+    os.environ.get("KC_DISCOVERY_CACHE_TTL_SECONDS", "3600")
+)
+
 # R2-1 — Data API + ETL mô phỏng (BE 27-38, Docs §6/§8.3).
 # ETL chạy 1 lần/ngày, xong trước 07:00 (DATA-01): scheduler kiểm tra mỗi
 # phút, chạy khi tới ETL_RUN_HOUR; tới ETL_ALERT_HOUR mà chưa có lần chạy

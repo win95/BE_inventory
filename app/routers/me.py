@@ -22,12 +22,13 @@ import io
 import json
 import logging
 import sqlite3
+import time
 
 import jwt
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import access_log, config, db, keycloak_admin, rate_limit
+from .. import access_log, config, db, kc_cache, keycloak_admin, rate_limit
 from ..data_api.tiers import Identity, InvalidTokenError, resolve_identity
 from ..keycloak_admin import KeycloakUnavailable
 from ..schemas import MePatchPayload, SavedViewCreatePayload
@@ -914,4 +915,9 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
             "Dữ liệu trên BE đã ẩn danh, nhưng chưa xoá được user Keycloak — "
             "đăng nhập lại rồi thử xoá lần nữa.",
         )
+    # Thu hồi token đang gọi (Redis `redis-be`): token hết hiệu lực ngay
+    # cả khi tombstone chưa kịp chặn ở đâu đó (denylist check trong
+    # tiers.resolve_identity). Token cũ không có jti thì bỏ qua.
+    if identity.jti and identity.exp:
+        kc_cache.revoke_jti(identity.jti, max(0, int(identity.exp - time.time())))
     return {"deleted": True}

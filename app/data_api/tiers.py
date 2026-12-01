@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import jwt
 from fastapi import Request
 
-from .. import config
+from .. import config, kc_cache
 from . import labels, policy
 
 logger = logging.getLogger("awing.data_api.tiers")
@@ -34,6 +34,11 @@ class Identity:
     email: str | None = None
     industry: str | None = None  # lead.industry (Lead+Ngành khi có)
     regions: list[str] = field(default_factory=list)  # province code đã resolve
+    # Redis `redis-be` (01/12/2026): id duy nhất của JWT + thời gian hết
+    # hạn (epoch giây) — để check denylist (logout/DELETE) trong
+    # resolve_identity. Token cũ không có jti → None, check bỏ qua.
+    jti: str | None = None
+    exp: int | None = None
 
     @property
     def is_lead_industry(self) -> bool:
@@ -103,7 +108,10 @@ def _is_sub_deleted(conn: sqlite3.Connection, sub: str) -> bool:
 
 
 def resolve_identity(
-    request: Request, conn: sqlite3.Connection, check_tombstone: bool = True
+    request: Request,
+    conn: sqlite3.Connection,
+    check_tombstone: bool = True,
+    check_revoked: bool = True,
 ) -> Identity:
     """Token -> Identity. Không header = guest. Token sai = 401.
 
@@ -112,10 +120,22 @@ def resolve_identity(
     đều 401 với token cũ — không chỉ /v1/me. Lead tier kiểm tra theo
     email (phòng thủ sâu: token lead cũ có thể còn hạn dù email đã xoá).
     `check_tombstone=False` chỉ dùng cho chính handler DELETE /v1/me
-    (retry dọn dẹp idempotent — xem me.delete_me)."""
+    (retry dọn dẹp idempotent — xem me.delete_me).
+
+    Redis `redis-be` (01/12/2026): token đã thu hồi (logout, DELETE —
+    denylist `revoked:<jti>`) bị từ chối ngay ở đây, kể cả khi chưa hết
+    hạn. Token không có `jti` (phát trước khi có jti) thì check bỏ qua.
+    Tài khoản bị disable trên Keycloak thì 401 khi profile đã có trong
+    cache (enabled=false); chưa có trong cache thì cho qua (fail-open,
+    không gọi Keycloak chỉ để kiểm tra cờ này)."""
     payload = _decode_token(request)
     if payload is None:
         return Identity(tier="guest")
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if check_revoked and jti and kc_cache.is_revoked(jti):
+        deny("token_revoked", jti=jti)
+        raise InvalidTokenError("Token đã thu hồi (đăng xuất hoặc xoá tài khoản).")
     token_type = payload.get("type")
     if token_type == "lead":
         lead_id = payload.get("lead_id")
@@ -144,6 +164,8 @@ def resolve_identity(
             email=lead["email"],
             industry=(lead["industry"] or None),
             regions=sorted(set(regions)),
+            jti=jti,
+            exp=exp,
         )
     if token_type == "user":
         # BE 40c: JWT user có type="user" + sub là Keycloak sub (UUID) +
@@ -158,7 +180,10 @@ def resolve_identity(
         if check_tombstone and _is_sub_deleted(conn, sub):
             deny("account_deleted", keycloak_sub=sub)
             raise InvalidTokenError("Tài khoản đã xoá.")
-        return Identity(tier="account", keycloak_sub=sub, email=email)
+        if kc_cache.profile_enabled(sub) is False:
+            deny("account_disabled", keycloak_sub=sub)
+            raise InvalidTokenError("Tài khoản đã bị vô hiệu hoá trên Keycloak.")
+        return Identity(tier="account", keycloak_sub=sub, email=email, jti=jti, exp=exp)
     raise InvalidTokenError("Token không rõ loại (thiếu type/sub).")
 
 

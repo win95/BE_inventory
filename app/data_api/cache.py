@@ -1,20 +1,31 @@
-"""Cache trong tiến trình cho /v1/* (BE 31-35, Docs §8.3).
+"""Cache cho /v1/* (BE 31-35, Docs §8.3; Redis `redis-be` 01/12/2026).
 
-BE chưa có Redis nên dùng dict TTL trong tiến trình (điểm thay sau: thay
-lớp này bằng Redis, giữ nguyên hàm get/set/clear — router không đổi).
+- Backend chính: Redis (service `redis-be` riêng, noeviction). Ghi thì
+  dual-write (Redis + dict trong bộ nhớ); đọc Redis trước, miss/lỗi thì
+  đọc dict. Redis chết/tắt → dict trong bộ nhớ như trước đây (chỉ có tác
+  dụng trên worker này).
 - TTL theo tầng: Khách 24h, Lead/Tài khoản 1h (khung §7).
 - Key LUÔN gồm tier + endpoint + tham số đã chuẩn hóa — Khách không bao
   giờ nhận được response đã cache của Lead (rò rỉ tầng).
-- Xóa toàn bộ sau mỗi lần ETL thành công (BE 29).
+- Xóa toàn bộ sau mỗi lần ETL thành công (BE 29) — xoá cả Redis (SCAN,
+  không dùng KEYS) lẫn dict.
+- Giới hạn đã biết: `clear()` lúc Redis chết chỉ xoá được dict; entry cũ
+  trên Redis có thể sống tới hết TTL (tối đa 24h tầng Khách) rồi mới hết.
+  Dữ liệu là số liệu tổng hợp công khai nên chấp nhận được.
+
+Giữ nguyên interface get/set/clear/size/make_key — router không đổi.
 """
 
+import json
 import threading
 import time
 
-from .. import config
+from .. import config, redis_client
 
 _store: dict[str, tuple[float, object]] = {}
 _lock = threading.Lock()
+
+_DATA_PREFIX = "data:"
 
 
 def _ttl_seconds(tier: str) -> int:
@@ -28,7 +39,7 @@ def make_key(tier: str, endpoint: str, params: dict) -> str:
     return f"{tier}:{endpoint}?" + "&".join(parts)
 
 
-def get(key: str):
+def _dict_get(key: str):
     now = time.monotonic()
     with _lock:
         item = _store.get(key)
@@ -41,19 +52,52 @@ def get(key: str):
         return value
 
 
-def set(key: str, value: object, tier: str) -> None:
+def _dict_set(key: str, value: object, tier: str) -> None:
     with _lock:
         _store[key] = (time.monotonic() + _ttl_seconds(tier), value)
 
 
-def clear() -> int:
-    """Xóa toàn bộ cache (gọi sau ETL). Trả số mục đã xóa."""
+def _dict_clear() -> int:
     with _lock:
         n = len(_store)
         _store.clear()
         return n
 
 
+def get(key: str):
+    """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ."""
+    try:
+        raw = redis_client.rget(_DATA_PREFIX + key)
+    except Exception:  # noqa: BLE001 - fail-open, đọc dict
+        raw = None
+    if raw is not None:
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            pass
+    return _dict_get(key)
+
+
+def set(key: str, value: object, tier: str) -> None:
+    """Ghi cache: dual-write Redis + dict (dict là fallback khi Redis chết)."""
+    try:
+        raw = json.dumps(value, ensure_ascii=False, default=str)
+    except (ValueError, TypeError):
+        raw = None
+    if raw is not None:
+        redis_client.rset(_DATA_PREFIX + key, raw, ttl=_ttl_seconds(tier))
+    _dict_set(key, value, tier)
+
+
+def clear() -> int:
+    """Xóa toàn bộ cache (gọi sau ETL). Trả số mục đã xóa (Redis + dict)."""
+    n = redis_client.delete_by_prefix(_DATA_PREFIX)
+    n += _dict_clear()
+    return n
+
+
 def size() -> int:
+    """Số mục cache (dict + Redis, best-effort)."""
     with _lock:
-        return len(_store)
+        n = len(_store)
+    return n + redis_client.count_by_prefix(_DATA_PREFIX)
