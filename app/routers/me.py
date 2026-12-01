@@ -815,9 +815,11 @@ def delete_me(request: Request, conn: sqlite3.Connection = Depends(db.get_conn))
         # bằng placeholder, không NULL được. Ẩn danh TẤT CẢ row theo
         # email (kể cả lead chưa convert) + row đã convert theo sub
         # (phòng khi email row lệch case so với token).
+        # message = '' (không NULL): DB tạo từ schema cũ có leads.message
+        # NOT NULL (xem db.py migrate) — NULL làm DELETE 500 IntegrityError.
         conn.execute(
             "UPDATE leads SET email = ?, name = '[Đã xoá]', phone = '', company = '', "
-            "brand = NULL, regions = NULL, notes = NULL, message = NULL, utm = NULL "
+            "brand = NULL, regions = NULL, notes = NULL, message = '', utm = NULL "
             "WHERE email = ? OR converted_keycloak_sub = ?",
             (anon, email_norm, keycloak_sub),
         )
