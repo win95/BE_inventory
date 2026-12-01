@@ -112,16 +112,44 @@ def key(name: str) -> str:
     return _full_key(name)
 
 
-def rget(key: str):
-    """GET key (str) hoặc None khi miss/tắt/lỗi (fail-open)."""
+def available() -> bool:
+    """Public: có nên thử gọi Redis không (bật + circuit đóng)."""
+    return _available()
+
+
+def note_failure() -> None:
+    """Public: ghi nhận lỗi Redis từ caller dùng raw client (mở circuit)."""
+    _note_failure()
+
+
+def warn_throttled(kind: str, message: str, *args) -> None:
+    """Public: log warning có giới hạn 1 dòng/60s/loại."""
+    _warn_throttled(kind, message, *args)
+
+
+def rget_status(key: str) -> tuple[bool, str | None]:
+    """GET có trạng thái: (ok, value).
+
+    ok=True nghĩa là Redis trả lời được (value None = miss THẬT — caller
+    KHÔNG được đọc fallback bộ nhớ, vì fallback có thể còn bản cũ mà
+    worker khác đã invalidate). ok=False khi Redis tắt/circuit mở/lỗi →
+    caller dùng fallback bộ nhớ."""
     if not _available():
-        return None
+        return False, None
     try:
-        return get_client().get(_full_key(key))
+        client = get_client()
+        if client is None:
+            return False, None
+        return True, client.get(_full_key(key))
     except Exception as exc:  # noqa: BLE001 - Redis chết thì fail-open
         _note_failure()
         _warn_throttled("get", "Redis GET %s thất bại: %s", key, exc)
-        return None
+        return False, None
+
+
+def rget(key: str):
+    """GET key (str) hoặc None khi miss/tắt/lỗi (fail-open)."""
+    return rget_status(key)[1]
 
 
 def rset(key: str, value: str, ttl: int | None = None) -> bool:

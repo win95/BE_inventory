@@ -165,12 +165,13 @@ ACTIVATION_LINK_TTL_DAYS = int(os.environ.get("ACTIVATION_LINK_TTL_DAYS", "7"))
 # docker-compose.yml (repo FE), KHÁC Redis `redis` của FE (Next Data
 # Cache, allkeys-lru): redis-be chạy `noeviction` vì giữ dữ liệu
 # session/thu hồi, không được xoá.
-# REDIS_URL mặc định trỏ redis-be trên host (compose map 6380:6379);
-# trong mạng Compose dùng redis://redis-be:6379/0. Có password thì nhúng
+# REDIS_URL mặc định RỖNG = Redis TẮT (khớp docs/.env.example). redis-be
+# trên host: redis://localhost:6380/0 (compose map 6380:6379); trong mạng
+# Compose dùng redis://redis-be:6379/0. Có password thì nhúng
 # vào URL: redis://:<mat-khau>@localhost:6380/0.
 # Đặt REDIS_URL="" để TẮT Redis — BE chạy như cũ bằng cache/bộ nhớ trong
 # tiến trình (fail-open, không 503, không crash).
-REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380/0")
+REDIS_URL = os.environ.get("REDIS_URL", "")
 # TTL cache profile user Keycloak (giây) + discovery document OIDC (giây).
 KC_USER_CACHE_TTL_SECONDS = int(os.environ.get("KC_USER_CACHE_TTL_SECONDS", "120"))
 KC_DISCOVERY_CACHE_TTL_SECONDS = int(

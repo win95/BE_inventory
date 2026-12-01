@@ -67,15 +67,20 @@ def _dict_clear() -> int:
 def get(key: str):
     """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ."""
     try:
-        raw = redis_client.rget(_DATA_PREFIX + key)
+        ok, raw = redis_client.rget_status(_DATA_PREFIX + key)
     except Exception:  # noqa: BLE001 - fail-open, đọc dict
-        raw = None
-    if raw is not None:
-        try:
-            return json.loads(raw)
-        except (ValueError, TypeError):
-            pass
-    return _dict_get(key)
+        ok, raw = False, None
+    if not ok:
+        # Redis tắt/lỗi → dict trong bộ nhớ của worker này.
+        return _dict_get(key)
+    # Redis trả lời được: miss là miss — KHÔNG đọc dict (dict worker này có
+    # thể còn bản trước ETL vì clear() chạy ở worker khác).
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
 
 
 def set(key: str, value: object, tier: str) -> None:

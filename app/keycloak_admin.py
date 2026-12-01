@@ -443,7 +443,10 @@ def _update_user_attributes_locked(
     own_client = client is None
     client = client or _get_http_client()
     try:
-        current = get_user(user_id, client)
+        # Đọc MỚI từ Keycloak (không ăn cache ≤120s): read-modify-write
+        # trên bản cũ sẽ ghi đè attribute người khác vừa sửa (lock chỉ
+        # trong 1 process).
+        current = get_user(user_id, client, use_cache=False)
         if current is None:
             raise KeycloakUnavailable("Không tìm thấy user trên Keycloak.")
         merged = dict(current.get("attributes") or {})

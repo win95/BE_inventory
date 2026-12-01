@@ -70,13 +70,19 @@ def _discovery_ttl() -> int:
 
 
 def _get_json(key: str):
-    raw = redis_client.rget(key)
-    if raw is not None:
-        try:
-            return json.loads(raw)
-        except (ValueError, TypeError):
-            logger.warning("Cache Keycloak key %s hỏng (không phải JSON)", key)
-    return _mem_get(key)
+    """Redis trả lời được → dùng kết quả Redis (miss là miss, KHÔNG đọc
+    bộ nhớ — tránh bản cũ trên worker khác chưa bị invalidate). Redis
+    tắt/lỗi → đọc fallback bộ nhớ."""
+    ok, raw = redis_client.rget_status(key)
+    if not ok:
+        return _mem_get(key)
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        logger.warning("Cache Keycloak key %s hỏng (không phải JSON)", key)
+        return None
 
 
 def _set_json(key: str, value: object, ttl_seconds: int) -> None:
@@ -158,9 +164,9 @@ def set_discovery(doc: dict) -> None:
 # -- Admin token (client-credentials) -------------------------------------
 
 def get_admin_token() -> str | None:
-    raw = redis_client.rget("kc-admin-token")
-    if raw is not None:
-        return raw
+    ok, raw = redis_client.rget_status("kc-admin-token")
+    if ok:
+        return raw or None
     value = _mem_get("kc-admin-token")
     return value if isinstance(value, str) else None
 
@@ -186,8 +192,12 @@ def is_revoked(jti: str) -> bool:
     """jti có trong denylist không. Redis/fallback lỗi → False (fail-open)."""
     if not jti:
         return False
-    if redis_client.rget(revoked_key(jti)) is not None:
+    ok, raw = redis_client.rget_status(revoked_key(jti))
+    if raw is not None:
         return True
+    # Redis trả lời "không có" vẫn kiểm tra thêm bộ nhớ: revoke ghi lúc
+    # Redis chết chỉ nằm ở bộ nhớ — thu hồi thì thà chặn nhầm còn hơn bỏ
+    # sót (an toàn; bộ nhớ không bao giờ chứa bản "chưa thu hồi" cũ).
     return _mem_get(revoked_key(jti)) is not None
 
 

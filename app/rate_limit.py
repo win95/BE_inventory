@@ -97,13 +97,15 @@ def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
     Hai pipeline riêng (đếm rồi ghi) nên có race nhỏ: 2 request đồng thời
     đều thấy chưa đủ lượt thì cả hai đều qua (thừa tối đa 1 lượt) — chấp
     nhận được, giống bản dict trước đây."""
-    client = redis_client.get_client()
-    if client is None:
+    if not redis_client.available():
         return None
     rkey = redis_client.key(f"rl:{key}")
     now = time.time()
     member = f"{now}:{secrets.token_hex(4)}"
     try:
+        client = redis_client.get_client()
+        if client is None:
+            return None
         pipe = client.pipeline(transaction=True)
         pipe.zremrangebyscore(rkey, 0, now - window_seconds)
         pipe.zcard(rkey)
@@ -115,8 +117,13 @@ def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
         pipe.expire(rkey, window_seconds)
         pipe.execute()
         return False
-    except Exception as exc:  # noqa: BLE001 - Redis chết thì fallback dict
-        logger.warning("Rate limit Redis thất bại, dùng dict trong bộ nhớ: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - Redis chết/thiếu lib thì fallback dict
+        # Mở circuit + log có giới hạn (như redis_client) — Redis chết
+        # không làm mỗi request chờ timeout kết nối, không spam log.
+        redis_client.note_failure()
+        redis_client.warn_throttled(
+            "ratelimit", "Rate limit Redis thất bại, dùng dict trong bộ nhớ: %s", exc
+        )
         return None
 
 
