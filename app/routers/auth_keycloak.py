@@ -14,7 +14,7 @@ và từ chối 403 ACCOUNT_DELETED.
 Keycloak chạy trong Compose ở repo FE (docker-compose.yml: keycloak +
 keycloak-db, realm `awing`, client `awing-web`); BE chạy trên host nên
 KEYCLOAK_URL là địa chỉ Keycloak publish ra host (mặc định 8080).
-Redirect URI đăng ký trong realm: {FRONTEND_ORIGIN}/api/backend/auth/keycloak/callback.
+Redirect URI đăng ký trong realm: {FRONTEND_ORIGIN}/api/backend/api/auth/keycloak/callback.
 
 Chưa cấu hình (thiếu 1 trong 4 biến KEYCLOAK_*) thì endpoint trả 503
 AUTH_NOT_CONFIGURED, không crash.
@@ -66,11 +66,14 @@ def _issuer() -> str:
 
 def _callback_url() -> str:
     # OAuth đi qua Next.js (BFF): Keycloak redirect về
-    # {frontend}/api/backend/auth/keycloak/callback, Next.js proxy sang
-    # endpoint này. Redirect URI này phải đăng ký trong realm (client
-    # awing-web) thì Keycloak mới chấp nhận.
+    # {frontend}/api/backend/api/auth/keycloak/callback. BFF proxy chỉ
+    # bỏ tiền tố /api/backend rồi forward phần còn lại sang BE, nên URL
+    # phía browser phải mang đủ đường dẫn BE (/api/auth/...) sau tiền tố
+    # thì mới tới endpoint này (URL cũ thiếu /api đã 404 — bug phát hiện
+    # khi nối FE Login 2026-12-01). Redirect URI này phải đăng ký trong
+    # realm (client awing-web) thì Keycloak mới chấp nhận.
     frontend = config.FRONTEND_ORIGINS[0] if config.FRONTEND_ORIGINS else "http://localhost:3000"
-    return f"{frontend}/api/backend/auth/keycloak/callback"
+    return f"{frontend}/api/backend/api/auth/keycloak/callback"
 
 
 def _not_configured():
