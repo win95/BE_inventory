@@ -35,9 +35,6 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 | Method | Endpoint | Mô tả |
 |---|---|---|
-| `GET` | `/api/network-stats` | Số liệu mạng lưới (F03). |
-| `GET` | `/api/coverage` | Phủ sóng theo tỉnh, loại venue, thư mục địa điểm, số liệu ngành (F04, F17). Hỗ trợ `?locale=vi|en` (mặc định vi): `provinces[].province` giữ nguyên tên tiếng Anh làm khóa ổn định (Frontend khớp lưới heatmap bằng trường này), `displayName` là tên theo locale; `cities[].short` là nhãn ngắn cho trục X biểu đồ. |
-| `POST` | `/api/suggest` | Gợi ý chiến dịch theo prompt, body `{ prompt, page?, pageSize?, locale? }` (F02, F06). `locale` vi/en (mặc định vi) dịch tên thành phố trong kết quả; việc khớp prompt vẫn dùng tên gốc trong DB nên prompt tiếng Anh vẫn khớp. `cities` trả tất cả 8 dòng `city_stats` (kể cả Vũng Tàu/Huế chưa có số liệu), mỗi thành phố có `monthlyEngagements` (triệu) dùng cho số trên chip + tổng Potential Engagements; `formats` trả 4 định dạng theo đúng thứ tự CSV, có `description` và nhãn metric `Engagement`. |
 | `POST` | `/api/leads` | Lead form R1-2 (LEAD-01): body `{ name, email, phone (E.164), company, industry?, brand?, regions?, notes?, consentContact, consentMarketing?, turnstileToken?, utm?, source?, language?, market? }` → `201 { leadId, otpSent }`. Rate limit 5/phút/IP; email chưa xác thực trong 10 phút thì dùng lại lead cũ; SĐT sai định dạng E.164 → 422. |
 | `POST` | `/api/leads/{id}/verify` | Xác thực OTP 6 số (hiệu lực 10 phút, tối đa 5 lần sai) → `{ verified, leadToken }` (JWT lead 60 phút). Mã sai → 400 `OTP_WRONG` kèm `details.attemptsLeft`; hết hạn → 400 `OTP_EXPIRED`; sai quá 5 lần → 429 `OTP_LOCKED`. Chỉ lead đã xác thực mới vào hàng đợi CRM. |
 | `POST` | `/api/leads/{id}/resend` | Gửi lại OTP: cooldown 60s (`429 RESEND_COOLDOWN` kèm `retryAfter`), tối đa 5 mã/ngày (`429 RESEND_LIMIT`). |
@@ -48,9 +45,6 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 | `POST` | `/api/events/{slug}/register` | Đăng ký sự kiện (BE 15): body `{ name, email, phone?, eventTitle?, startDate?, endDate?, locale?, consent }` → 201 `{ registrationId, registered, duplicate }`; trùng email+sự kiện trong 24h → `duplicate: true`; thiếu consent → 400 `CONSENT_REQUIRED`; gửi email xác nhận kèm file .ics (khi có ngày giờ), đẩy CRM qua hàng đợi `crm_outbox`. |
 | `POST` | `/api/jobs/{slug}/apply` | Nộp CV (BE 16, multipart): `name, email, phone?, coverNote?, consent=true, file` (PDF/DOCX ≤ 5 MB, kiểm tra magic bytes) → 201 `{ applicationId, received }`; sai loại/quá 5 MB/thiếu consent → 400; file lưu ở `UPLOADS_DIR/cv/` (tên UUID), quét virus GIẢ LẬP (ghi log, chưa có ClamAV), đẩy HR qua `crm_outbox`. |
 | `POST` | `/api/contact` | Form Contact Us (F15). |
-| `GET` | `/api/events/stats` | SSE: full snapshot số liệu mỗi 30 giây (realtime, trễ tối đa 1 phút). |
-| `GET` | `/api/auth/google` | Bắt đầu đăng nhập Google (F13). |
-| `GET` | `/api/auth/google/callback` | Callback Google, phát JWT 24h, chuyển về Frontend. |
 | `GET` | `/api/auth/keycloak` | R2-3 (BE 39): bắt đầu đăng nhập Keycloak OIDC — chuyển tới authorize URL của Keycloak; chưa cấu hình → 503 `AUTH_NOT_CONFIGURED`. |
 | `GET` | `/api/auth/keycloak/callback` | R2-3 (BE 39): callback Keycloak — đổi code → userinfo → upsert/link user theo email → phát JWT user 24h `{type:"user", sub:user_id, email}` → redirect về Frontend kèm `?auth_token=`. |
 | `POST` | `/v1/auth/login` | R2-3 (BE 39): đăng nhập bằng mật khẩu — ĐANG ĐỂ SAU (chưa chốt lib hash argon2id vs scrypt) → 501 `AUTH_PASSWORD_NOT_CONFIGURED`. |
@@ -67,7 +61,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 | `GET` | `/v1/me/newsletter` | R2-3 (BE 42): trạng thái đăng ký newsletter. |
 | `GET` | `/v1/me/export?format=json\|csv` | R2-3 (BE 42): xuất toàn bộ dữ liệu cá nhân (NĐ 13) — hồ sơ, đồng ý, views, lịch sử, tài liệu, đăng ký, ứng tuyển, newsletter. |
 | `DELETE` | `/v1/me` | R2-3 (BE 42): xoá tài khoản (NĐ 13) — soft delete + ẩn danh hoá users/leads, xoá grants/views/history/docs, giữ consent logs dạng ẩn danh, CRM nhận DELETE, file CV + file export bị xoá; token hết hiệu lực ngay. |
-| `POST` | `/api/webhooks/strapi` | Nhận webhook publish từ Strapi, đẩy sự kiện `content-updated` qua SSE + gọi `POST /api/revalidate` của Frontend để xóa tag `strapi:<collection>` (BE 8; cần `FRONTEND_URL` + `REVALIDATE_SECRET` trùng với Frontend, thiếu secret thì bỏ qua bước revalidate). |
+| `POST` | `/api/webhooks/strapi` | Nhận webhook publish từ Strapi, gọi `POST /api/revalidate` của Frontend để xóa tag `strapi:<collection>` (BE 8; cần `FRONTEND_URL` + `REVALIDATE_SECRET` trùng với Frontend, thiếu secret thì bỏ qua bước revalidate). |
 
 Định dạng lỗi thống nhất: `{"error": {"code": "...", "message": "..."}}` (+ `details` tùy endpoint, vd. OTP sai kèm `attemptsLeft`).
 
@@ -160,20 +154,15 @@ cột `industry_stats.impressions`, `city_stats.monthly_*` và
 `ad_formats.description`). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
 các file CSV rồi chạy lại, hoặc thao tác trực tiếp bằng `sqlite3 awing.db`.
 
-## Realtime
+## Tăng trưởng số liệu mẫu
 
-Vòng lặp nền trong tiến trình FastAPI: mỗi 30 giây đọc SQLite, dựng full
-snapshot số liệu rồi đẩy qua SSE cho mọi client đang kết nối. Đẩy mỗi kỳ kể
-cả khi dữ liệu chưa đổi; kỳ lỗi thì kỳ sau tự bù toàn bộ.
+Vòng lặp nền (`app/realtime.py` + `app/growth.py`, tran 18/11/2026): mỗi 30
+giây cộng dồn số liệu mẫu vào SQLite — Lượt kết nối (đổi bằng
+`GROWTH_CONNECTIONS_PER_CYCLE`), reach, engagements, impressions/ngày và
+monthly theo cùng tỉ lệ % so với tổng hiện tại. Số được lưu lại nên restart
+vẫn tiếp tục từ mức đã đạt. Đây là nguồn ETL hằng ngày của Data API `/v1`
+đọc. Tắt bằng `GROWTH_ENABLED=false` khi có nguồn số liệu thật.
 
-Tăng trưởng số liệu mẫu (tran 18/11/2026, `app/growth.py`): trước khi đẩy
-snapshot mỗi kỳ, backend cộng dồn số liệu vào SQLite — Lượt kết nối
-(+100.000/kỳ mặc định, đổi bằng `GROWTH_CONNECTIONS_PER_CYCLE`), reach,
-engagements, impressions/ngày và monthly theo cùng tỉ lệ % so với tổng hiện
-tại, chia theo tỉ trọng từng thành phố. Số được lưu lại nên restart backend
-vẫn tiếp tục tăng từ mức đã đạt; cột NULL giữ NULL (Vũng Tàu/Huế không tự
-sinh số), DB rỗng thì không làm gì. Tắt bằng `GROWTH_ENABLED=false` khi có
-nguồn số liệu thật. Frontend nhận số mới qua SSE: dải số liệu (home) cập
-nhật trực tiếp từ snapshot; /advertisers và /locations gọi lại API khi có
-snapshot mới (lần gọi lại gửi `logPrompt: false` nên không ghi trùng vào
-`prompt_logs`).
+Các API số liệu R1 (`/api/network-stats`, `/api/coverage`, `/api/suggest`,
+SSE `/api/events/stats`) đã xoá — dùng Data API `/v1` (`/v1/snapshot`,
+`/v1/breakdown`, `/v1/meta`, `/v1/timeseries`, `/v1/hexes`).

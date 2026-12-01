@@ -14,7 +14,6 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from .. import config, db
-from ..realtime import broadcaster
 from ..revalidate import revalidate_frontend, tag_for_model
 from ..schemas import StrapiWebhookPayload
 
@@ -47,7 +46,6 @@ async def strapi_webhook(request: Request, conn: sqlite3.Connection = Depends(db
         (payload.event, payload.model, raw.decode("utf-8", "replace")),
     )
     conn.commit()
-    broadcaster.broadcast_content_updated(payload.event, payload.model)
     # BE 8: xóa tag cache của Frontend để nội dung mới hiện ngay (không đợi ISR).
     tag = tag_for_model(payload.model)
     if tag:

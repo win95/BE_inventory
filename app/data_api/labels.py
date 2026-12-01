@@ -25,7 +25,7 @@ DATA_DIR = Path(__file__).resolve().parent.parent.parent / "scripts" / "data"
 
 
 def _fold(text: str) -> str:
-    """Gập dấu tiếng Việt + thường hóa (cùng thuật toán app/suggest.fold)."""
+    """Gập dấu tiếng Việt + thường hóa (thuật toán fold không dấu dùng chung trước đây ở app/suggest.py, đã xoá)."""
     decomposed = unicodedata.normalize("NFD", (text or "").lower())
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 

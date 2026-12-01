@@ -9,7 +9,7 @@ lời thì dùng chỉ mục dự phòng: 6 sản phẩm + 26 solution, dữ li�
 trong code — giống src/lib/products.ts của Frontend). Response luôn ghi
 rõ "source": "strapi" | "fallback".
 
-Khớp không dấu (giống POST /api/suggest): gấp dấu tiếng Việt rồi so
+Khớp không dấu: gấp dấu tiếng Việt rồi so
 khớp mọi token của từ khóa trong tiêu đề + tóm tắt + tên.
 """
 

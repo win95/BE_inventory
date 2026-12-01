@@ -3,8 +3,8 @@
 Sau kiến trúc BFF, trình duyệt chỉ gọi Next.js; Next.js proxy sang backend
 nên mọi request đều mang IP của FE — giới hạn theo IP ở backend thành giới
 hạn chung cho toàn site. Vì vậy endpoint nào có danh tính (email trong
-payload) thì giới hạn theo email đã chuẩn hóa; chỉ suggest (không danh
-tính) mới giới hạn theo IP (lúc này là giới hạn chung qua proxy).
+payload) thì giới hạn theo email đã chuẩn hóa; endpoint không danh
+tính (vd Data API khách) giới hạn theo IP (lúc này là giới hạn chung qua proxy).
 X-Forwarded-For (mục đầu tiên) chỉ được tin khi peer trực tiếp nằm trong
 TRUSTED_PROXY_CIDRS (BE 40c fix M5) — chống spoof IP để né rate limit.
 """

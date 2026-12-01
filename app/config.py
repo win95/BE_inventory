@@ -51,8 +51,7 @@ STRAPI_WEBHOOK_SECRET = os.environ.get("STRAPI_WEBHOOK_SECRET", "")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 REVALIDATE_SECRET = os.environ.get("REVALIDATE_SECRET", "")
 
-# Vòng lặp realtime: chu kỳ đọc SQLite và đẩy full snapshot (giây).
-# Trễ thông thường ≈ chu kỳ + vài giây xử lý, trong giới hạn 1 phút đã chốt.
+# Chu kỳ vòng tăng trưởng số liệu mẫu (giây) — app/realtime.py.
 REALTIME_INTERVAL_SECONDS = 30
 
 # Tăng trưởng số liệu mẫu (tran 18/11/2026): mỗi chu kỳ realtime, backend cộng
@@ -93,7 +92,7 @@ LEAD_TOKEN_EXPIRE_MINUTES = int(os.environ.get("LEAD_TOKEN_EXPIRE_MINUTES", "60"
 # Sau kiến trúc BFF mọi request đều qua proxy Next.js nên giới hạn theo IP
 # thành giới hạn chung toàn site — giới hạn theo email trong payload.
 LEAD_RATE_LIMIT_PER_MINUTE = int(os.environ.get("LEAD_RATE_LIMIT_PER_MINUTE", "5"))
-# Rate limit các POST công khai còn lại (theo email; suggest theo IP).
+# Rate limit các POST công khai còn lại (theo email).
 CONTACT_RATE_LIMIT_PER_MINUTE = int(os.environ.get("CONTACT_RATE_LIMIT_PER_MINUTE", "5"))
 NEWSLETTER_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("NEWSLETTER_RATE_LIMIT_PER_MINUTE", "5")
@@ -102,7 +101,6 @@ EVENT_REGISTER_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("EVENT_REGISTER_RATE_LIMIT_PER_MINUTE", "5")
 )
 CV_APPLY_RATE_LIMIT_PER_MINUTE = int(os.environ.get("CV_APPLY_RATE_LIMIT_PER_MINUTE", "3"))
-SUGGEST_RATE_LIMIT_PER_MINUTE = int(os.environ.get("SUGGEST_RATE_LIMIT_PER_MINUTE", "30"))
 
 # BE 18-20 — tìm kiếm trên FastAPI (không Meilisearch, theo kiến trúc đã
 # chốt 23/11): URL Strapi để đọc nội dung công khai làm chỉ mục tìm kiếm.

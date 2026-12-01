@@ -19,8 +19,8 @@ from . import config, crm, db
 from .data_api import exports as data_exports
 from .data_api import router as data_api_router
 from .data_api.etl import etl_scheduler
-from .realtime import broadcaster
-from .routers import accounts, activation, auth_keycloak, leads, me, registrations, search, stats, suggest, webhooks
+from .realtime import growth_worker
+from .routers import accounts, activation, auth_keycloak, leads, me, registrations, search, webhooks
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("awing.backend")
@@ -34,13 +34,13 @@ async def lifespan(app: FastAPI):
             "STRAPI_WEBHOOK_SECRET trống — webhook Strapi chấp nhận mọi POST "
             "không có Authorization Bearer (chỉ dùng khi thử local)."
         )
-    broadcaster.start()
+    growth_worker.start()
     crm.crm_worker.start()
     etl_scheduler.start()
     data_exports.export_worker.start()
     logger.info("AWING backend ready — SQLite: %s", config.DATABASE_PATH)
     yield
-    await broadcaster.stop()
+    await growth_worker.stop()
     await crm.crm_worker.stop()
     await etl_scheduler.stop()
     await data_exports.export_worker.stop()
@@ -77,8 +77,6 @@ def health():
     return {"status": "ok", "service": "awing-backend"}
 
 
-app.include_router(stats.router)
-app.include_router(suggest.router)
 app.include_router(leads.router)
 app.include_router(registrations.router)
 app.include_router(search.router)
