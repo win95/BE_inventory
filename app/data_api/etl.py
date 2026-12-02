@@ -39,7 +39,8 @@ except ImportError:  # noqa: BLE001 - Python < 3.9
     ZoneInfo = None  # type: ignore[assignment]
 
 from .. import config, db
-from . import cache, hexes
+from . import cache, hexes, labels
+from .schema_indexes import ensure_data_api_indexes
 
 logger = logging.getLogger("awing.data_api.etl")
 
@@ -56,6 +57,10 @@ def today_vn() -> datetime.date:
 
 def _load_source(conn: sqlite3.Connection) -> dict:
     """Đọc bảng nguồn hiện có. Thiếu dữ liệu -> lỗi rõ ràng (không bịa số)."""
+    # Tên tỉnh cũ (63 tỉnh) -> 34 tỉnh mới trước khi sinh fact/hex: tỉnh cũ
+    # không có centroid nên không sinh ô H3 -> đối soát hex7 lệch.
+    labels.normalize_provinces(conn)
+    conn.commit()
     stats = conn.execute("SELECT * FROM network_stats WHERE id = 1").fetchone()
     if stats is None or stats["connections"] is None:
         raise RuntimeError(
@@ -147,6 +152,7 @@ def run_etl(
     Trả dict kết quả; ghi etl_runs + đối soát; xóa cache API khi xong.
     Lỗi -> status 'failed', raise lại để kẻ gọi (scheduler/CLI) thấy.
     """
+    ensure_data_api_indexes(conn)
     run_date = run_date or today_vn()
     history_days = history_days if history_days is not None else config.ETL_HISTORY_DAYS
     hex_days = min(config.ETL_HEX_HISTORY_DAYS, history_days)
@@ -397,6 +403,11 @@ class EtlScheduler:
     def start(self) -> None:
         if self._task is not None:
             return
+        conn = db.connect()
+        try:
+            ensure_data_api_indexes(conn)
+        finally:
+            conn.close()
         self._running = True
         self._task = asyncio.create_task(self._loop())
 

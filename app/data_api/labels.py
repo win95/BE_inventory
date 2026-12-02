@@ -16,12 +16,15 @@ trong bảng dim/mapping — không hardcode tên/số lượng trong code.
 """
 
 import csv
+import logging
 import re
 import sqlite3
 import unicodedata
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent.parent.parent / "scripts" / "data"
+
+logger = logging.getLogger("awing.data_api.labels")
 
 
 def _fold(text: str) -> str:
@@ -60,6 +63,7 @@ def ensure_seed(conn: sqlite3.Connection) -> None:
             "INSERT OR IGNORE INTO province_aliases (alias, province) VALUES (?, ?)",
             (row["alias"], row["province"]),
         )
+    normalize_provinces(conn)
     # Backfill provinces.region từ provinces.csv (chỉ dòng đang NULL).
     for row in _load_csv("provinces.csv"):
         if row.get("region"):
@@ -68,6 +72,63 @@ def ensure_seed(conn: sqlite3.Connection) -> None:
                 "AND (region IS NULL OR region = '')",
                 (row["region"], row["province"]),
             )
+
+
+def normalize_provinces(conn: sqlite3.Connection) -> int:
+    """Đưa bảng `provinces` về 34 tỉnh/thành sau sắp xếp 2025 (NQ 202/2025/QH15).
+
+    Danh sách chuẩn = scripts/data/provinces.csv. Dòng tên cũ (vd "Binh
+    Duong", "Bien Hoa") gộp vào tỉnh mới theo province_aliases (venues
+    cộng dồn, level lấy cao hơn) rồi xóa; tỉnh chuẩn còn thiếu thì thêm từ
+    CSV. Idempotent. Gọi từ ensure_seed (khởi động) và ETL (_load_source)
+    — fact cũ mang tên cũ được ETL ghi lại theo tên mới.
+    Trả số dòng tên cũ đã gộp.
+    """
+    canonical = {row["province"]: row for row in _load_csv("provinces.csv")}
+    if not canonical:
+        return 0
+    merged = 0
+    rows = conn.execute("SELECT province, level, venues FROM provinces").fetchall()
+    for prov, level, venues in rows:
+        if prov in canonical:
+            continue
+        target = None
+        hit = conn.execute(
+            "SELECT province FROM province_aliases WHERE alias = ?", (prov.strip().lower(),)
+        ).fetchone()
+        if hit:
+            target = hit[0]
+        else:
+            want = _norm(prov)
+            for alias, p in conn.execute("SELECT alias, province FROM province_aliases"):
+                if _norm(alias) == want:
+                    target = p
+                    break
+        if target not in canonical:
+            logger.warning("[DATA_API_PROVINCE] không map được tỉnh cũ %r — giữ nguyên.", prov)
+            continue
+        src = canonical[target]
+        conn.execute(
+            "INSERT OR IGNORE INTO provinces (province, level, venues, region) "
+            "VALUES (?, ?, 0, ?)",
+            (target, int(src.get("level") or 1), src.get("region") or None),
+        )
+        conn.execute(
+            "UPDATE provinces SET venues = COALESCE(venues, 0) + ?, "
+            "level = MAX(COALESCE(level, 1), ?) WHERE province = ?",
+            (int(venues or 0), int(level or 1), target),
+        )
+        conn.execute("DELETE FROM provinces WHERE province = ?", (prov,))
+        logger.info("[DATA_API_PROVINCE] gộp %r -> %r (venues %s).", prov, target, venues)
+        merged += 1
+    for prov, row in canonical.items():
+        conn.execute(
+            "INSERT OR IGNORE INTO provinces (province, level, venues, region) "
+            "VALUES (?, ?, ?, ?)",
+            (prov, int(row.get("level") or 1), int(row.get("venues") or 0),
+             row.get("region") or None),
+        )
+    return merged
 
 
 def label(conn: sqlite3.Connection, dim: str, code: str, locale: str = "vi") -> str:

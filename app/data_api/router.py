@@ -16,11 +16,14 @@ import sqlite3
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import access_log, config, db, rate_limit
-from . import cache, exports, policy, queries
+from . import cache, exports, queries
+from . import params as v1_params
 from .etl import etl_status
 from .tiers import (
     ForbiddenError,
@@ -34,6 +37,41 @@ from .tiers import (
 )
 
 router = APIRouter()
+
+
+def _param_error(exc: v1_params.ParamValidationError) -> JSONResponse:
+    return _error(400, exc.code, exc.message)
+
+
+def _validation_fields(exc: RequestValidationError) -> list[dict]:
+    """Trích field + reason — không echo raw input (tránh leak / key cache)."""
+    out: list[dict] = []
+    for err in exc.errors():
+        loc = [str(x) for x in err.get("loc", ()) if x not in ("body", "query")]
+        out.append({
+            "field": ".".join(loc) if loc else "request",
+            "reason": str(err.get("type", "value_error")),
+        })
+    return out
+
+
+async def handle_request_validation(
+    request: Request, exc: RequestValidationError,
+) -> JSONResponse:
+    if not request.url.path.startswith("/v1"):
+        return await request_validation_exception_handler(request, exc)
+    return _error(
+        422,
+        "VALIDATION_ERROR",
+        "Tham số không hợp lệ.",
+        {"fields": _validation_fields(exc)},
+    )
+
+
+async def handle_param_validation(
+    _request: Request, exc: v1_params.ParamValidationError,
+) -> JSONResponse:
+    return _param_error(exc)
 
 
 def _error(status: int, code: str, message: str, details: dict | None = None):
@@ -78,10 +116,20 @@ def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
         )
 
 
+def _cache_scope(identity: Identity) -> str:
+    """Phần "phạm vi" của cache key. Lead+Khu vực/Ngành có kết quả lọc theo
+    danh tính (vd hexes res 8 chỉ trong identity.regions) — key chỉ theo
+    tầng sẽ trả kết quả khu vực của lead A cho lead B."""
+    if identity.tier != "lead":
+        return identity.tier
+    regions = ",".join(sorted(identity.regions))
+    return f"lead[r={regions};i={identity.industry or ''}]"
+
+
 def _cached_or_query(
     identity: Identity, endpoint: str, params: dict, query_fn,
 ):
-    key = cache.make_key(identity.tier, endpoint, params)
+    key = cache.make_key(_cache_scope(identity), endpoint, params)
     cached = cache.get(key)
     if cached is not None:
         _log_access(identity, endpoint, params)
@@ -106,9 +154,15 @@ def get_meta(
     if limited is not None:
         return limited
     try:
+        locale_n = v1_params.normalize_locale(locale)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
         return _cached_or_query(
-            identity, "meta", {"locale": locale},
-            lambda: queries.meta(conn, locale),
+            identity,
+            "meta",
+            v1_params.cache_params(locale=locale_n),
+            lambda: queries.meta(conn, locale_n),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
@@ -128,9 +182,15 @@ def get_snapshot(
     if limited is not None:
         return limited
     try:
+        days_n = v1_params.normalize_snapshot_days(days)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
         return _cached_or_query(
-            identity, "snapshot", {"days": days},
-            lambda: queries.snapshot(conn, identity, days),
+            identity,
+            "snapshot",
+            v1_params.cache_params(days=days_n),
+            lambda: queries.snapshot(conn, identity, days_n),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
@@ -155,23 +215,40 @@ def get_timeseries(
     limited = _rate_limit(request, identity)
     if limited is not None:
         return limited
-    if metric not in policy.METRIC_MIN_TIER:
-        return _error(400, "INVALID_METRIC", f"metric không hỗ trợ: {metric}.")
-    if granularity not in ("day", "week", "month"):
-        return _error(400, "INVALID_GRANULARITY", "granularity chỉ nhận day|week|month.")
     try:
-        check_metric(identity, metric)
+        metric_n = v1_params.normalize_metric(metric)
+        granularity_n = v1_params.normalize_granularity(granularity)
+        region_n = v1_params.normalize_region(region)
+        from_n = v1_params.normalize_date(from_)
+        to_n = v1_params.normalize_date(to)
+        province_n = v1_params.normalize_province(conn, province)
+        venue_type_n = v1_params.normalize_venue_type(conn, venue_type)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
+        check_metric(identity, metric_n)
+        if venue_type_n:
+            # Lọc theo venue_type = lộ số theo loại địa điểm -> cùng quyền
+            # với breakdown by=venue_type (không lặp từng loại để vòng qua).
+            check_breakdown(identity, "venue_type")
     except ForbiddenError as exc:
         return _error(403, "FORBIDDEN", exc.message)
-    if region and region not in ("Bac", "Trung", "Nam"):
-        return _error(400, "INVALID_REGION", "region chỉ nhận Bac|Trung|Nam.")
-    params = {"metric": metric, "from": from_, "to": to, "region": region,
-              "province": province, "venue_type": venue_type, "granularity": granularity}
+    cache_p = v1_params.cache_params(
+        metric=metric_n,
+        to=to_n,
+        region=region_n,
+        province=province_n,
+        venue_type=venue_type_n,
+        granularity=granularity_n,
+    )
+    if from_n is not None:
+        cache_p["from"] = from_n
     try:
         return _cached_or_query(
-            identity, "timeseries", params,
+            identity, "timeseries", cache_p,
             lambda: queries.timeseries(
-                conn, identity, metric, from_, to, region, province, venue_type, granularity
+                conn, identity, metric_n, from_n, to_n, region_n,
+                province_n, venue_type_n, granularity_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -200,28 +277,43 @@ def get_breakdown(
     limited = _rate_limit(request, identity)
     if limited is not None:
         return limited
-    if metric not in policy.METRIC_MIN_TIER:
-        return _error(400, "INVALID_METRIC", f"metric không hỗ trợ: {metric}.")
-    if by not in policy.BREAKDOWN_MIN_TIER:
-        return _error(400, "INVALID_DIMENSION", f"by không hỗ trợ: {by}.")
-    if split_by is not None and split_by not in policy.BREAKDOWN_MIN_TIER:
-        return _error(400, "INVALID_DIMENSION", f"split_by không hỗ trợ: {split_by}.")
     try:
-        check_metric(identity, metric)
-        check_breakdown(identity, by)
-        if split_by:
-            check_breakdown(identity, split_by)
+        metric_n = v1_params.normalize_metric(metric)
+        by_n = v1_params.normalize_dimension("by", by)
+        split_by_n = v1_params.normalize_optional_dimension("split_by", split_by)
+        region_n = v1_params.normalize_region(region)
+        from_n = v1_params.normalize_date(from_)
+        to_n = v1_params.normalize_date(to)
+        province_n = v1_params.normalize_province(conn, province)
+        venue_type_n = v1_params.normalize_venue_type(conn, venue_type)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
+        check_metric(identity, metric_n)
+        check_breakdown(identity, by_n)
+        if split_by_n:
+            check_breakdown(identity, split_by_n)
+        if venue_type_n:
+            check_breakdown(identity, "venue_type")
     except ForbiddenError as exc:
         return _error(403, "FORBIDDEN", exc.message)
-    if region and region not in ("Bac", "Trung", "Nam"):
-        return _error(400, "INVALID_REGION", "region chỉ nhận Bac|Trung|Nam.")
-    params = {"metric": metric, "by": by, "split_by": split_by, "from": from_,
-              "to": to, "region": region, "province": province, "venue_type": venue_type}
+    cache_p = v1_params.cache_params(
+        metric=metric_n,
+        by=by_n,
+        split_by=split_by_n,
+        to=to_n,
+        region=region_n,
+        province=province_n,
+        venue_type=venue_type_n,
+    )
+    if from_n is not None:
+        cache_p["from"] = from_n
     try:
         return _cached_or_query(
-            identity, "breakdown", params,
+            identity, "breakdown", cache_p,
             lambda: queries.breakdown(
-                conn, identity, metric, by, split_by, from_, to, region, province, venue_type
+                conn, identity, metric_n, by_n, split_by_n, from_n, to_n,
+                region_n, province_n, venue_type_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -247,42 +339,48 @@ def get_hexes(
     limited = _rate_limit(request, identity)
     if limited is not None:
         return limited
-    if res is not None and res not in (7, 8):
-        return _error(400, "INVALID_RES", "res chỉ nhận 7 hoặc 8 (bỏ trống = theo tỉnh).")
-    if region and region not in ("Bac", "Trung", "Nam"):
-        return _error(400, "INVALID_REGION", "region chỉ nhận Bac|Trung|Nam.")
-    bbox_tuple = None
-    if bbox:
+    try:
+        res_n = v1_params.normalize_res(res)
+        region_n = v1_params.normalize_region(region)
+        date_n = v1_params.normalize_date(date)
+        province_n = v1_params.normalize_province(conn, province)
+        bbox_tuple = v1_params.parse_bbox(bbox)
+        bbox_key = v1_params.bbox_cache_string(bbox_tuple)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    if res_n is not None:
         try:
-            parts = [float(x) for x in bbox.split(",")]
-            if len(parts) != 4:
-                raise ValueError
-            bbox_tuple = (parts[0], parts[1], parts[2], parts[3])
-        except ValueError:
-            return _error(400, "INVALID_BBOX", "bbox dạng minLng,minLat,maxLng,maxLat.")
-    if res is not None:
-        try:
-            check_hex_res(identity, res)
+            check_hex_res(identity, res_n)
         except ForbiddenError as exc:
             return _error(403, "FORBIDDEN", exc.message)
-    if res == 8 and identity.tier == "account" and not region and not province:
+    if res_n == 8 and identity.tier == "account" and not region_n and not province_n:
         # Tài khoản "Như lúc đã mở": res 8 cần khoanh vùng (region/province).
         deny("hex_res8_no_scope", tier=identity.tier)
         return _error(
             403, "FORBIDDEN",
             "H3 res 8 cần tham số region hoặc province để khoanh vùng.",
         )
-    if res == 8 and identity.tier == "lead" and identity.is_lead_region:
+    if res_n == 8 and identity.tier == "lead" and identity.is_lead_region:
         # Lead+Khu vực: res 8 chỉ trong khu vực đã chọn — lọc ở tầng query.
         pass
-    params = {"res": res, "bbox": bbox, "province": province, "region": region, "date": date}
+    cache_p = v1_params.cache_params(
+        res=res_n,
+        bbox=bbox_key,
+        province=province_n,
+        region=region_n,
+        date=date_n,
+    )
     try:
         return _cached_or_query(
-            identity, "hexes", params,
-            lambda: queries.hexes(conn, identity, res, bbox_tuple, province, region, date),
+            identity, "hexes", cache_p,
+            lambda: queries.hexes(
+                conn, identity, res_n, bbox_tuple, province_n, region_n, date_n,
+            ),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
+    except ValueError as exc:
+        return _error(400, "INVALID_PARAM", str(exc))
 
 
 @router.get("/v1/etl/status")
@@ -324,37 +422,48 @@ def post_export(
     limited = _rate_limit(request, identity)
     if limited is not None:
         return limited
-    if payload.format not in ("csv", "xlsx", "pdf"):
-        return _error(400, "INVALID_FORMAT", "format chỉ nhận csv|xlsx|pdf.")
-    if payload.kind not in ("data", "report"):
-        return _error(400, "INVALID_KIND", "kind chỉ nhận data|report.")
-    if payload.metric not in policy.METRIC_MIN_TIER:
-        return _error(400, "INVALID_METRIC", f"metric không hỗ trợ: {payload.metric}.")
-    if payload.view not in ("breakdown", "timeseries"):
-        return _error(400, "INVALID_VIEW", "view chỉ nhận breakdown|timeseries.")
     try:
-        check_metric(identity, payload.metric)
-        if payload.view == "breakdown":
-            check_breakdown(identity, payload.by)
+        fmt_n = v1_params.normalize_export_format(payload.format)
+        kind_n = v1_params.normalize_export_kind(payload.kind)
+        metric_n = v1_params.normalize_metric(payload.metric)
+        view_n = v1_params.normalize_export_view(payload.view)
+        by_n = v1_params.normalize_dimension("by", payload.by)
+        split_by_n = v1_params.normalize_optional_dimension("split_by", payload.split_by)
+        region_n = v1_params.normalize_region(payload.region)
+        from_n = v1_params.normalize_date(payload.from_)
+        to_n = v1_params.normalize_date(payload.to)
+        province_n = v1_params.normalize_province(conn, payload.province)
+        venue_type_n = v1_params.normalize_venue_type(conn, payload.venue_type)
+        granularity_n = v1_params.normalize_granularity(payload.granularity)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
+        check_metric(identity, metric_n)
+        if view_n == "breakdown":
+            check_breakdown(identity, by_n)
+        if venue_type_n:
+            check_breakdown(identity, "venue_type")
     except ForbiddenError as exc:
         return _error(403, "FORBIDDEN", exc.message)
     params = {
-        "view": payload.view, "metric": payload.metric, "by": payload.by,
-        "split_by": payload.split_by, "from": payload.from_, "to": payload.to,
-        "region": payload.region, "province": payload.province,
-        "venue_type": payload.venue_type, "granularity": payload.granularity,
+        "view": view_n, "metric": metric_n, "by": by_n,
+        "split_by": split_by_n, "to": to_n,
+        "region": region_n, "province": province_n,
+        "venue_type": venue_type_n, "granularity": granularity_n,
     }
+    if from_n is not None:
+        params["from"] = from_n
     try:
         # Email nhận file: client gửi thì dùng, không gửi thì dùng email
         # của chính identity (lead/user đã xác thực) — nếu không job xong
         # sẽ không có email nào được gửi dù response hứa "gửi qua email".
         job_id = exports.create_job(
-            conn, identity, payload.kind, payload.format, params,
+            conn, identity, kind_n, fmt_n, params,
             payload.email or identity.email,
         )
     except exports.QuotaError as exc:
         return _error(429, "EXPORT_QUOTA", str(exc))
-    _log_access(identity, "POST /v1/exports", {**params, "kind": payload.kind})
+    _log_access(identity, "POST /v1/exports", {**params, "kind": kind_n})
     return {"job_id": job_id, "status": "pending",
             "message": "Job đã nhận — file sẽ gửi qua email khi xong."}
 
@@ -369,6 +478,10 @@ def get_export_job(
         identity = _identity(request, conn)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
+    try:
+        job_id = v1_params.normalize_job_id(job_id)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
     row = conn.execute("SELECT * FROM export_jobs WHERE id = ?", (job_id,)).fetchone()
     if row is None or row["owner_key"] != identity.owner_key:
         # 404 thay vì 403 để không lộ job của người khác có tồn tại không.
@@ -377,7 +490,15 @@ def get_export_job(
 
 
 @router.get("/v1/exports/{job_id}/download")
-def download_export(job_id: int, token: str = Query("")):
+def download_export(
+    job_id: int,
+    token: str = Query("", max_length=v1_params.MAX_DOWNLOAD_TOKEN_LEN),
+):
+    try:
+        job_id = v1_params.normalize_job_id(job_id)
+        token = v1_params.normalize_download_token(token)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
     verified = exports.verify_token(token)
     if verified != job_id:
         return _error(403, "FORBIDDEN", "Link tải không hợp lệ hoặc đã hết hạn.")
@@ -397,3 +518,9 @@ def download_export(job_id: int, token: str = Query("")):
         return FileResponse(path, filename=row["file_name"] or path.name)
     finally:
         conn.close()
+
+
+def register_exception_handlers(app) -> None:
+    """Gắn handler lỗi /v1 vào FastAPI app (APIRouter không có exception_handler)."""
+    app.add_exception_handler(RequestValidationError, handle_request_validation)
+    app.add_exception_handler(v1_params.ParamValidationError, handle_param_validation)

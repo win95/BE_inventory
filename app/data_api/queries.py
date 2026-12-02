@@ -41,13 +41,18 @@ def _latest_date(conn: sqlite3.Connection) -> str | None:
 
 
 def asof(conn: sqlite3.Connection) -> dict:
-    """asOf: ngày dữ liệu mới nhất + thời điểm ETL xong (không dùng "Realtime")."""
+    """asOf: ngày dữ liệu mới nhất + thời điểm ETL xong (không dùng "Realtime").
+
+    updated_at = lần ETL ghi dữ liệu xong gần nhất (ok hoặc reconcile_failed
+    — dữ liệu đã ghi trong cả hai trường hợp); status cho biết đối soát.
+    """
     latest = _latest_date(conn)
     row = conn.execute(
-        "SELECT finished_at FROM etl_runs WHERE status = 'ok' "
-        "ORDER BY id DESC LIMIT 1"
+        "SELECT finished_at, status FROM etl_runs "
+        "WHERE status IN ('ok', 'reconcile_failed') ORDER BY id DESC LIMIT 1"
     ).fetchone()
-    return {"date": latest, "updated_at": row[0] if row else None}
+    return {"date": latest, "updated_at": row[0] if row else None,
+            "status": row[1] if row else None}
 
 
 def _require_data(conn: sqlite3.Connection) -> str:
@@ -91,7 +96,32 @@ def clamp_window(
     if (to_d - from_d).days + 1 > max_days:
         from_d = to_d - datetime.timedelta(days=max_days - 1)
         clamped = True
+    # Không chỉ giới hạn ĐỘ DÀI cửa sổ mà cả ĐỘ MỚI: tầng chỉ đọc được
+    # max_days ngày gần nhất tính từ ngày dữ liệu mới nhất (Khách không
+    # được đọc một cửa sổ 30 ngày bất kỳ trong quá khứ).
+    min_d = latest_d - datetime.timedelta(days=max_days - 1)
+    if from_d < min_d:
+        from_d = min_d
+        clamped = True
+    if to_d < min_d:
+        to_d = min_d
+        clamped = True
     return from_d.isoformat(), to_d.isoformat(), clamped
+
+
+def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
+    """Một ngày (hexes ?date=) kẹp vào cửa sổ tầng [latest - max_days + 1, latest].
+
+    date_s sai định dạng -> ValueError (router trả 400).
+    """
+    latest_d = datetime.date.fromisoformat(latest)
+    if not date_s:
+        return latest
+    d = _parse_date(date_s)
+    if d is None:
+        raise ValueError("date phải dạng YYYY-MM-DD.")
+    min_d = latest_d - datetime.timedelta(days=policy.max_days(identity.tier) - 1)
+    return min(max(d, min_d), latest_d).isoformat()
 
 
 def _metric_value(row: sqlite3.Row, metric: str):
@@ -351,7 +381,7 @@ def hexes(
     province code + số liệu.
     """
     latest = _require_data(conn)
-    date = date_s or latest
+    date = clamp_date(identity, latest, date_s)
     if identity.tier == "guest" or res is None:
         # Bong bóng theo tỉnh (ngày mới nhất của cửa sổ hoặc ?date=).
         rows = conn.execute(
