@@ -1,6 +1,6 @@
 """Đồng bộ CRM (BE 14) — hàng đợi trong tiến trình FastAPI (theo kế hoạch
 R1: không dùng BullMQ/Redis ở R1, thay bằng bảng crm_jobs + tác vụ nền,
-cùng mẫu vòng lặp realtime đang chạy).
+cùng mẫu vòng lặp nền đang chạy).
 
 Hiện GIẢ LẬP (tran cho phép fake API/data, 23/11/2026 — chưa chốt CRM nào,
 quyết định #1): "gửi" nghĩa là ghi log đầy đủ payload + thông báo sales,

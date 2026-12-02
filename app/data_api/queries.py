@@ -10,11 +10,13 @@
 """
 
 import datetime
-import sqlite3
 
-from .. import config
+from .. import db
+from ..repositories import dims_repo, facts_repo
 from . import hexes as hexes_lib, labels, policy
 from .tiers import Identity
+
+Conn = db.PgConnection
 
 _METRIC_SQL = {
     "connections": "SUM(f.connections)",
@@ -32,35 +34,21 @@ _BY_SQL = {
 
 
 class NoDataError(Exception):
-    """Chưa có dữ liệu tổng hợp — ETL chưa chạy."""
+    """Chưa có dữ liệu tổng hợp trong DB."""
 
 
-def _latest_date(conn: sqlite3.Connection) -> str | None:
-    row = conn.execute("SELECT MAX(date) FROM fact_daily_metrics").fetchone()
-    return row[0] if row and row[0] else None
+def _latest_date(conn: Conn) -> str | None:
+    return facts_repo.latest_fact_date(conn.session)
 
 
-def asof(conn: sqlite3.Connection) -> dict:
-    """asOf: ngày dữ liệu mới nhất + thời điểm ETL xong (không dùng "Realtime").
-
-    updated_at = lần ETL ghi dữ liệu xong gần nhất (ok hoặc reconcile_failed
-    — dữ liệu đã ghi trong cả hai trường hợp); status cho biết đối soát.
-    """
-    latest = _latest_date(conn)
-    row = conn.execute(
-        "SELECT finished_at, status FROM etl_runs "
-        "WHERE status IN ('ok', 'reconcile_failed') ORDER BY id DESC LIMIT 1"
-    ).fetchone()
-    return {"date": latest, "updated_at": row[0] if row else None,
-            "status": row[1] if row else None}
+def asof(conn: Conn) -> dict:
+    return facts_repo.asof_payload(conn.session)
 
 
-def _require_data(conn: sqlite3.Connection) -> str:
+def _require_data(conn: Conn) -> str:
     latest = _latest_date(conn)
     if latest is None:
-        raise NoDataError(
-            "Chưa có dữ liệu tổng hợp — chạy ETL: python scripts/run_etl.py"
-        )
+        raise NoDataError("Chưa có dữ liệu tổng hợp trong DB.")
     return latest
 
 
@@ -124,7 +112,7 @@ def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
     return min(max(d, min_d), latest_d).isoformat()
 
 
-def _metric_value(row: sqlite3.Row, metric: str):
+def _metric_value(row, metric: str):
     value = row["v"]
     if value is None:
         return 0
@@ -133,7 +121,7 @@ def _metric_value(row: sqlite3.Row, metric: str):
     return int(value)
 
 
-def snapshot(conn: sqlite3.Connection, identity: Identity, days: int) -> dict:
+def snapshot(conn: Conn, identity: Identity, days: int) -> dict:
     """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32)."""
     latest = _require_data(conn)
     max_days = policy.max_days(identity.tier)
@@ -149,21 +137,11 @@ def snapshot(conn: sqlite3.Connection, identity: Identity, days: int) -> dict:
     prev_start = prev_end - datetime.timedelta(days=days - 1)
 
     def _totals(a: str, b: str) -> dict:
-        row = conn.execute(
-            "SELECT COALESCE(SUM(connections),0) c, COALESCE(SUM(views),0) v, "
-            "COALESCE(SUM(venues),0) ven, COALESCE(SUM(partners),0) p "
-            "FROM agg_national_daily WHERE date BETWEEN ? AND ?",
-            (a, b),
-        ).fetchone()
-        return {"connections": row["c"], "views": row["v"],
-                "venues": row["ven"], "partners": row["p"]}
+        return facts_repo.national_totals(conn.session, a, b)
 
     cur = _totals(start.isoformat(), end.isoformat())
     prev = _totals(prev_start.isoformat(), prev_end.isoformat())
-    cov = conn.execute(
-        "SELECT provinces_covered FROM agg_national_daily WHERE date = ?",
-        (end.isoformat(),),
-    ).fetchone()
+    cov_val = facts_repo.provinces_covered_on(conn.session, end.isoformat())
     growth = None
     if prev["connections"]:
         growth = round((cur["connections"] - prev["connections"]) * 100.0 / prev["connections"], 2)
@@ -177,7 +155,7 @@ def snapshot(conn: sqlite3.Connection, identity: Identity, days: int) -> dict:
         "views": cur["views"],
         "venues": cur["venues"],
         "partners": cur["partners"],
-        "provinces_covered": cov[0] if cov else 0,
+        "provinces_covered": cov_val,
         "growth_pct": growth,
         "per_day": per_day,
         "per_minute": round(per_day / 1440, 2),  # dẫn xuất từ số ngày (mockup "Mỗi phút")
@@ -195,7 +173,7 @@ def snapshot(conn: sqlite3.Connection, identity: Identity, days: int) -> dict:
 
 
 def timeseries(
-    conn: sqlite3.Connection, identity: Identity, metric: str,
+    conn: Conn, identity: Identity, metric: str,
     from_s: str | None, to_s: str | None, region: str | None,
     province: str | None, venue_type: str | None, granularity: str,
 ) -> dict:
@@ -270,7 +248,7 @@ def timeseries(
 
 
 def breakdown(
-    conn: sqlite3.Connection, identity: Identity, metric: str, by: str,
+    conn: Conn, identity: Identity, metric: str, by: str,
     split_by: str | None, from_s: str | None, to_s: str | None,
     region: str | None, province: str | None, venue_type: str | None,
 ) -> dict:
@@ -371,7 +349,7 @@ def breakdown(
 
 
 def hexes(
-    conn: sqlite3.Connection, identity: Identity, res: int | None,
+    conn: Conn, identity: Identity, res: int | None,
     bbox: tuple[float, float, float, float] | None, province: str | None,
     region: str | None, date_s: str | None,
 ) -> dict:
@@ -458,28 +436,24 @@ def hexes(
     }
 
 
-def meta(conn: sqlite3.Connection, locale: str = "vi") -> dict:
+def meta(conn: Conn, locale: str = "vi") -> dict:
     """Danh sách chiều + nhãn (đọc từ BẢNG, không hardcode trong code)."""
+    session = conn.session
     venue_types = [
-        {"code": r[0], "label": labels.label(conn, "venue_type", r[0], locale),
-         "count": r[1]}
-        for r in conn.execute("SELECT type, count FROM venue_types ORDER BY count DESC").fetchall()
+        {"code": r[0], "label": labels.label(conn, "venue_type", r[0], locale), "count": r[1]}
+        for r in dims_repo.list_venue_types(session)
     ]
     provinces = [
-        {"code": r[0], "label": labels.label(conn, "province", r[0], locale),
-         "region": r[1], "venues": r[2]}
-        for r in conn.execute(
-            "SELECT province, region, venues FROM provinces ORDER BY venues DESC"
-        ).fetchall()
+        {
+            "code": r[0],
+            "label": labels.label(conn, "province", r[0], locale),
+            "region": r[1],
+            "venues": r[2],
+        }
+        for r in dims_repo.list_provinces(session)
     ]
-    industries = [
-        {"code": r[0], "label": r[0]}
-        for r in conn.execute("SELECT industry FROM industry_stats ORDER BY industry").fetchall()
-    ]
-    formats = [
-        {"code": r[0], "label": r[0]}
-        for r in conn.execute("SELECT name FROM ad_formats ORDER BY name").fetchall()
-    ]
+    industries = [{"code": name, "label": name} for name in dims_repo.list_industries(session)]
+    formats = [{"code": name, "label": name} for name in dims_repo.list_ad_formats(session)]
     metrics = [
         {"key": k, "label": labels.label(conn, "metric", k, locale), "min_tier": v}
         for k, v in policy.METRIC_MIN_TIER.items()

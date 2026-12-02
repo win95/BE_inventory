@@ -14,3 +14,5 @@ redis==8.2.0  # Redis mới `redis-be` (BE + Keycloak cache, rate limit, Data AP
 # commit vào requirements (tran cấm push test). httpx giờ là dep runtime
 # (BE 39 OIDC) nên đã đưa lên trên.
 python-dotenv>=1.0
+SQLAlchemy>=2.0
+psycopg[binary]>=3.1

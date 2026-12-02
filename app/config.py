@@ -12,7 +12,12 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
 logger = logging.getLogger("awing.backend.config")
 
-DATABASE_PATH = os.environ.get("DATABASE_PATH", "./awing.db")
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+DB_SCHEMA = os.environ.get("DB_SCHEMA", "awing")
+# Bump sau deploy đổi shape JSON / pipeline — prefix cache key (invalidate không SCAN).
+DATA_CACHE_VERSION = os.environ.get("DATA_CACHE_VERSION", "1")
+# Chỉ export/upload volume local; không còn SQLite.
+DATABASE_PATH = os.environ.get("DATABASE_PATH", "")
 PORT = int(os.environ.get("PORT", "8000"))
 
 FRONTEND_ORIGINS = [
@@ -58,7 +63,7 @@ REALTIME_INTERVAL_SECONDS = 30
 # dồn số liệu vào SQLite rồi đẩy snapshot mới — số trên giao diện tăng dần.
 # Đây là số tăng tổng hợp cho dữ liệu mẫu; khi có nguồn số liệu thật thì tắt
 # (GROWTH_ENABLED=false) và thay bằng ingestion thật.
-GROWTH_ENABLED = os.environ.get("GROWTH_ENABLED", "true").lower() in (
+GROWTH_ENABLED = os.environ.get("GROWTH_ENABLED", "false").lower() in (
     "1",
     "true",
     "yes",

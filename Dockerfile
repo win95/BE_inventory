@@ -5,7 +5,7 @@
 #
 # Lưu ý:
 # - BE dùng SQLite (1 file) + 4 worker nền chạy trong tiến trình
-#   (growth, CRM, ETL scheduler, export) → chỉ chạy 1 replica, KHÔNG
+#   (CRM, ETL scheduler, export) → chỉ chạy 1 replica, KHÔNG
 #   scale ngang (xem k8s/deployment.yaml + docs/docker-k8s.md).
 # - Image slim KHÔNG có curl/wget — healthcheck dùng python urllib,
 #   không cài thêm gói chỉ vì healthcheck.

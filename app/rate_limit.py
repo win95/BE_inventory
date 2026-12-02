@@ -5,12 +5,15 @@ nên mọi request đều mang IP của FE — giới hạn theo IP ở backend 
 hạn chung cho toàn site. Vì vậy endpoint nào có danh tính (email trong
 payload) thì giới hạn theo email đã chuẩn hóa; endpoint không danh
 tính (vd Data API khách) giới hạn theo IP (lúc này là giới hạn chung qua proxy).
-X-Forwarded-For (mục đầu tiên) chỉ được tin khi peer trực tiếp nằm trong
+X-Forwarded-For chỉ được tin khi peer trực tiếp nằm trong
 TRUSTED_PROXY_CIDRS (BE 40c fix M5) — chống spoof IP để né rate limit.
+Mục được chọn theo TRUSTED_PROXY_HOPS (0 = mục đầu, như cũ; N = mục thứ N
+từ phải — production sau Caddy đặt 1).
 """
 
 import ipaddress
 import logging
+import os
 import secrets
 import time
 
@@ -57,15 +60,35 @@ def _peer_is_trusted_proxy(request: Request) -> bool:
     return any(peer_ip in net for net in _trusted_proxy_networks())
 
 
+def _trusted_proxy_hops() -> int:
+    """Số proxy tin cậy đứng trước BE (env TRUSTED_PROXY_HOPS).
+
+    0 (mặc định, giữ hành vi local cũ) = lấy mục ĐẦU của XFF.
+    N >= 1 (production sau Caddy) = lấy mục thứ N đếm từ PHẢI — mục do
+    proxy tin cậy gần nhất ghi; mọi mục bên trái do client tự khai bị bỏ,
+    nên client không giả IP để né rate limit được.
+    """
+    try:
+        n = int(os.environ.get("TRUSTED_PROXY_HOPS", "0"))
+    except ValueError:
+        return 0
+    return n if n >= 0 else 0
+
+
 def client_ip(request: Request) -> str:
-    """IP client thật: XFF (mục đầu tiên) chỉ khi peer là proxy tin cậy,
-    còn lại dùng IP peer trực tiếp (BE 40c fix M5)."""
+    """IP client thật: XFF chỉ khi peer là proxy tin cậy (BE 40c fix M5),
+    chọn mục theo TRUSTED_PROXY_HOPS; còn lại dùng IP peer trực tiếp."""
     if _peer_is_trusted_proxy(request):
         xff = request.headers.get("x-forwarded-for")
         if xff:
-            first = xff.split(",")[0].strip()
-            if first:
-                return first
+            chain = [part.strip() for part in xff.split(",") if part.strip()]
+            if chain:
+                hops = _trusted_proxy_hops()
+                picked = chain[0] if hops == 0 else chain[max(0, len(chain) - hops)]
+                try:
+                    return str(ipaddress.ip_address(picked))
+                except ValueError:
+                    pass  # rác trong XFF → dùng IP peer, không đưa vào key
     if request.client is None:
         return "unknown"
     return request.client.host or "unknown"

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .. import config, db, email as email_mod
 from . import queries
-from .etl import VN_TZ
+from .vn_tz import VN_TZ
 from .tiers import Identity, deny
 
 logger = logging.getLogger("awing.data_api.exports")

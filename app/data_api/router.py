@@ -12,7 +12,6 @@ Thứ tự xử lý bắt buộc ở mọi endpoint (khung §0.2):
 {"error": {"code": "...", "message": "..."}}.
 """
 
-import sqlite3
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -24,7 +23,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import access_log, config, db, rate_limit
 from . import cache, exports, queries
 from . import params as v1_params
-from .etl import etl_status
 from .tiers import (
     ForbiddenError,
     Identity,
@@ -81,7 +79,7 @@ def _error(status: int, code: str, message: str, details: dict | None = None):
     return JSONResponse(status_code=status, content={"error": body})
 
 
-def _identity(request: Request, conn: sqlite3.Connection) -> Identity:
+def _identity(request: Request, conn: db.PgConnection) -> Identity:
     try:
         return resolve_identity(request, conn)
     except InvalidTokenError as exc:
@@ -144,7 +142,7 @@ def _cached_or_query(
 def get_meta(
     request: Request,
     locale: str = Query("vi"),
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)
@@ -172,7 +170,7 @@ def get_meta(
 def get_snapshot(
     request: Request,
     days: int = Query(7, ge=1, le=366),
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)
@@ -206,7 +204,7 @@ def get_timeseries(
     province: str | None = Query(None),
     venue_type: str | None = Query(None),
     granularity: str = Query("day"),
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)
@@ -268,7 +266,7 @@ def get_breakdown(
     region: str | None = Query(None),
     province: str | None = Query(None),
     venue_type: str | None = Query(None),
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)
@@ -330,7 +328,7 @@ def get_hexes(
     province: str | None = Query(None),
     region: str | None = Query(None),
     date: str | None = Query(None),
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)
@@ -383,11 +381,6 @@ def get_hexes(
         return _error(400, "INVALID_PARAM", str(exc))
 
 
-@router.get("/v1/etl/status")
-def get_etl_status(conn: sqlite3.Connection = Depends(db.get_conn)):
-    return etl_status(conn)
-
-
 class ExportRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -410,7 +403,7 @@ class ExportRequest(BaseModel):
 def post_export(
     payload: ExportRequest,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)
@@ -472,7 +465,7 @@ def post_export(
 def get_export_job(
     job_id: int,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: db.PgConnection = Depends(db.get_conn),
 ):
     try:
         identity = _identity(request, conn)

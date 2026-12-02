@@ -1,11 +1,10 @@
-# Deployment BE (FastAPI + SQLite) — xem docs/docker-k8s.md.
+# Deployment BE (FastAPI + Postgres) — xem docs/docker-k8s.md.
 #
 # RÀNG BUỘC QUAN TRỌNG (đừng tự đổi):
-# - replicas: 1 + strategy: Recreate. BE dùng SQLite (1 file trên PVC)
-#   + 4 worker nền chạy trong tiến trình (growth, CRM, ETL scheduler,
-#   export). 2 pod cùng lúc sẽ double-run worker + SQLite lock. KHÔNG
-#   dùng RollingUpdate, KHÔNG HPA. Muốn scale ngang thì phải chuyển BE
-#   sang Postgres trước (việc khác, không làm ở đây).
+# - replicas: 1 + strategy: Recreate. Worker nền (CRM, export) chạy trong
+#   tiến trình — 2 pod cùng lúc double-run worker. KHÔNG RollingUpdate/HPA
+#   trừ khi tách worker ra service riêng.
+# - DATABASE_URL (Secret): DB shared schema awing — role SELECT fact/MV + ghi bảng nghiệp vụ.
 # - Image: GHCR (ghcr.io/win95/awing-be), tag mặc định `r2` theo
 #   nhánh (dev/staging). Production PIN SHA, không dùng tag động:
 #   ghcr.io/win95/awing-be:<sha-commit> (xem docs/docker-k8s.md §4).
@@ -67,9 +66,6 @@ spec:
             - secretRef:
                 name: be-secret
           env:
-            # Đường dẫn trong container, gắn với PVC /data (xem dưới).
-            - name: DATABASE_PATH
-              value: /data/awing.db
             - name: EXPORTS_DIR
               value: /data/exports
             - name: UPLOADS_DIR

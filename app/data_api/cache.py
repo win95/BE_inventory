@@ -7,8 +7,7 @@
 - TTL theo tầng: Khách 24h, Lead/Tài khoản 1h (khung §7).
 - Key LUÔN gồm tier + endpoint + tham số đã chuẩn hóa — Khách không bao
   giờ nhận được response đã cache của Lead (rò rỉ tầng).
-- Xóa toàn bộ sau mỗi lần ETL thành công (BE 29) — xoá cả Redis (SCAN,
-  không dùng KEYS) lẫn dict.
+- Invalidate: TTL (chính), `DATA_CACHE_VERSION`, hoặc `clear()` khi pipeline đổi batch.
 - Giới hạn đã biết: `clear()` lúc Redis chết chỉ xoá được dict; entry cũ
   trên Redis có thể sống tới hết TTL (tối đa 24h tầng Khách) rồi mới hết.
   Dữ liệu là số liệu tổng hợp công khai nên chấp nhận được.
@@ -36,7 +35,8 @@ def _ttl_seconds(tier: str) -> int:
 
 def make_key(tier: str, endpoint: str, params: dict) -> str:
     parts = [f"{k}={v}" for k, v in sorted(params.items()) if v is not None]
-    return f"{tier}:{endpoint}?" + "&".join(parts)
+    ver = getattr(config, "DATA_CACHE_VERSION", "1")
+    return f"v{ver}:{tier}:{endpoint}?" + "&".join(parts)
 
 
 def _dict_get(key: str):
@@ -95,7 +95,7 @@ def set(key: str, value: object, tier: str) -> None:
 
 
 def clear() -> int:
-    """Xóa toàn bộ cache (gọi sau ETL). Trả số mục đã xóa (Redis + dict)."""
+    """Xóa toàn bộ cache Data API (ops / pipeline). Trả số mục đã xóa."""
     n = redis_client.delete_by_prefix(_DATA_PREFIX)
     n += _dict_clear()
     return n

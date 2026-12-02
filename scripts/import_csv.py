@@ -1,4 +1,4 @@
-"""Nhập dữ liệu thử nghiệm vào SQLite từ file CSV trong scripts/data/.
+"""Nhập dim mẫu vào Postgres (schema awing) từ scripts/data/.
 
 Cách dùng:
     python scripts/import_csv.py [--db awing.db] [ten-bang ...]
@@ -11,7 +11,6 @@ lại) để dòng cũ đổi tên/khóa không thành rác. Chạy lại nhiề
 """
 
 import csv
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -20,22 +19,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import db  # noqa: E402
 
 TABLES = {
-    "network_stats": ("id,connections,provinces,chains,venues,engagement,off_peak", "id"),
     "provinces": ("province,level,venues,region", "province"),
     "venue_types": ("type,count", "type"),
-    "locations": ("name,area,city,reach", "name,city"),
     "ad_formats": ("name,metric_label,metric_value,duration_seconds,description", "name"),
-    "city_stats": ("city,reach,engagements,impressions_per_day,monthly_reach,monthly_engagements", "city"),
-    "directory": ("name,category,subtitle,locations,reach", "name"),
     "industry_stats": ("industry,engagement,reach,impressions", "industry"),
 }
 
 # Các bảng này được định nghĩa trọn vẹn trong CSV — nhập là thay toàn bộ
 # (xóa rồi nhập lại) để dòng cũ đổi tên/khóa không còn sót lại thành rác.
-REPLACE_TABLES = {"provinces", "directory", "industry_stats", "ad_formats"}
+REPLACE_TABLES = {"provinces", "industry_stats", "ad_formats"}
 
 
-def import_table(conn: sqlite3.Connection, data_dir: Path, table: str) -> int:
+def import_table(conn, data_dir: Path, table: str) -> int:
     columns, _ = TABLES[table]
     path = data_dir / f"{table}.csv"
     if not path.exists():
@@ -52,6 +47,7 @@ def import_table(conn: sqlite3.Connection, data_dir: Path, table: str) -> int:
     if table in REPLACE_TABLES:
         conn.execute(f"DELETE FROM {table}")
     sql = f"INSERT OR REPLACE INTO {table} ({columns}) VALUES ({placeholders})"
+    # sql_adapt + ON CONFLICT trong app.sql_adapt (qua conn.execute)
     conn.executemany(sql, [[row.get(c, "") or None for c in cols] for row in rows])
     conn.commit()
     print(f"  - {table}: đã nhập {len(rows)} dòng")
@@ -61,14 +57,6 @@ def import_table(conn: sqlite3.Connection, data_dir: Path, table: str) -> int:
 def main() -> None:
     db.init_db()
     args = [a for a in sys.argv[1:] if not a.startswith("--db")]
-    db_path = None
-    for a in sys.argv[1:]:
-        if a.startswith("--db="):
-            db_path = a.split("=", 1)[1]
-    if db_path:
-        import app.config as cfg
-
-        cfg.DATABASE_PATH = db_path
     tables = args or list(TABLES)
     unknown = [t for t in tables if t not in TABLES]
     if unknown:
@@ -79,7 +67,7 @@ def main() -> None:
         total = 0
         for table in tables:
             total += import_table(conn, Path(__file__).parent / "data", table)
-        print(f"Xong: {total} dòng đã nhập vào {db_path or 'awing.db'}")
+        print(f"Xong: {total} dòng đã nhập (DATABASE_URL)")
     finally:
         conn.close()
 

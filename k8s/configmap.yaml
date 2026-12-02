@@ -39,11 +39,7 @@ data:
   # service thật khi FE/Strapi lên k8s.
   FRONTEND_URL: "http://frontend.awing.svc.cluster.local:3000"
   STRAPI_URL: "http://strapi.awing.svc.cluster.local:1337"
-  # ETL mô phỏng: chạy 06:00, cảnh báo nếu tới 07:00 chưa xong.
-  ETL_RUN_HOUR: "6"
-  ETL_ALERT_HOUR: "7"
-  ETL_HISTORY_DAYS: "365"
-  ETL_HEX_HISTORY_DAYS: "90"
+  DATA_CACHE_VERSION: "1"
   EMAIL_PROVIDER: "fake"
   EMAIL_FROM: "no-reply@awing.cloud"
   OTP_TTL_MINUTES: "10"
@@ -60,5 +56,5 @@ data:
   EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: "5"
   CV_APPLY_RATE_LIMIT_PER_MINUTE: "3"
   # Tăng trưởng số liệu mẫu (demo): tắt (false) khi có nguồn số thật.
-  GROWTH_ENABLED: "true"
+  GROWTH_ENABLED: "false"
   GROWTH_CONNECTIONS_PER_CYCLE: "13"

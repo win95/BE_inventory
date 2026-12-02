@@ -1,4 +1,4 @@
-# Docker Compose + Kubernetes — BE (FastAPI + SQLite)
+# Docker Compose + Kubernetes — BE (FastAPI + Postgres)
 
 Tài liệu này mô tả cách chạy BE trong Docker Compose (BE + redis-be +
 Keycloak) và chuẩn bị deploy BE lên k8s. Trước đây BE chạy trên host,
@@ -10,7 +10,7 @@ Redis/Keycloak qua `localhost`); compose trong repo này thay thế hẳn.
 
 | Thành phần | Ở đâu | Nhận xét |
 |---|---|---|
-| BE (FastAPI + SQLite) | Compose này (`be`) / k8s Deployment `be` | ✅ Đã có Dockerfile + compose + manifest k8s (repo này). 1 replica, PVC RWO (xem §3). |
+| BE (FastAPI + Postgres) | Compose `be` + `be-db` / k8s Deployment `be` | ✅ `DATABASE_URL` (Secret prod). PVC chỉ exports/uploads. Xem [postgres-data-api.md](postgres-data-api.md). |
 | Redis BE (`redis-be`) | Compose này / k8s `redis.yaml` (StatefulSet) | ✅ Đã có manifest k8s (StatefulSet 1 replica, AOF, noeviction, PVC 1Gi, password từ Secret). |
 | Keycloak | Compose này / k8s `keycloak.yaml` + `keycloak-db.yaml` | ✅ Đã có manifest k8s (Deployment `start --import-realm`, `KC_HOSTNAME=https://auth.awing.cloud`, keycloak-db Postgres StatefulSet + PVC 2Gi, Ingress `auth.awing.cloud` + TLS). |
 | FE (Next.js) | FE compose (repo FE_inventory) | ✅ Cùng mạng `awing` với compose này (xem §1). FE gọi BE qua `BACKEND_URL=http://be:8000` (tên service, không còn `host.docker.internal`). |
@@ -67,7 +67,7 @@ Seed dữ liệu mẫu (chạy 1 lần, trên volume mới):
 
 ```bash
 docker compose exec be python scripts/import_csv.py
-docker compose exec be python scripts/run_etl.py --days 7
+# Fact/MV: pipeline ngoài BE — smoke: curl localhost:8000/v1/meta
 ```
 
 Kiểm tra:
@@ -160,7 +160,7 @@ Ingress `auth.awing.cloud` + TLS) — xem §5 (OIDC trên k8s).
 ## 3. Ràng buộc SQLite — 1 replica, không scale ngang
 
 BE dùng SQLite (1 file `DATABASE_PATH`) + 4 worker nền chạy trong
-tiến trình (`growth`, `CRM`, `ETL scheduler`, `export worker` —
+tiến trình (`CRM`, `ETL scheduler`, `export worker` —
 xem `app/main.py: lifespan`). Hệ quả:
 
 - Compose: chỉ 1 container `be`. Không `docker compose up --scale be=2`.
@@ -294,7 +294,7 @@ curl http://localhost:8000/v1/meta
 | `keycloak-db.yaml` | Postgres Keycloak: StatefulSet 1 replica + Service `keycloak-db:5432` + PVC RWO 2Gi. |
 | `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.cloud`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.cloud` + TLS `keycloak-tls`. |
 | `ingress.yaml` | BE: host `api.awing.cloud`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
-| `job-seed.yaml` | Job seed 1 lần: `import_csv.py` + `run_etl.py --days 7` (INSERT OR REPLACE theo PK nên chạy lại an toàn). |
+| `job-seed.yaml` | Job seed dim 1 lần: `import_csv.py` (fact do pipeline). |
 | `kustomization.yaml` | Gộp 13 manifest để `kubectl apply -k k8s/`. |
 
 ### 5 mục mở đợt trước — đã giải quyết

@@ -1,7 +1,6 @@
 # Job seed dữ liệu mẫu — OPTIONAL, chạy 1 lần.
 #
-# Chạy import_csv.py (78 dòng mẫu) + run_etl.py --days 7 (tổng hợp
-# fact_daily_metrics) vào cùng PVC mà Deployment dùng.
+# Chạy import_csv.py (dim mẫu) — fact/MV do pipeline DWH populate.
 #
 # - import_csv.py dùng INSERT OR REPLACE theo khóa chính nên chạy lại
 #   an toàn (không nhân đôi dòng).
@@ -40,15 +39,13 @@ spec:
           command:
             - sh
             - -c
-            - python scripts/import_csv.py && python scripts/run_etl.py --days 7
+            - python scripts/import_csv.py
           envFrom:
             - configMapRef:
                 name: be-config
             - secretRef:
                 name: be-secret
           env:
-            - name: DATABASE_PATH
-              value: /data/awing.db
             - name: EXPORTS_DIR
               value: /data/exports
             - name: UPLOADS_DIR

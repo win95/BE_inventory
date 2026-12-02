@@ -1,11 +1,14 @@
 """Vòng lặp nền tăng trưởng số liệu mẫu (tran 18/11/2026, app/growth.py).
 
 Mỗi chu kỳ REALTIME_INTERVAL_SECONDS (30 giây) cộng dồn số liệu mẫu vào
-SQLite (network_stats + thành phố) — đây là nguồn ETL /v1 đọc (xem
-app/data_api/etl.py). Tắt bằng GROWTH_ENABLED=false khi có nguồn thật.
+SQLite (`network_stats`) — nguồn ETL /v1 đọc (xem
+GROWTH_ENABLED=false khi có nguồn thật / pipeline DWH.
 
 Kênh SSE `/api/events/stats` (R1) đã xoá — Frontend đọc số liệu qua Data
 API /v1 (snapshot/timeseries/...).
+
+Hiện không gắn vào lifespan (`app/main.py` — xem comment) cho tới khi
+bật lại; module giữ nguyên để dùng sau.
 """
 
 import asyncio

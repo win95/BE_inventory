@@ -8,6 +8,7 @@ vẫn là nguồn sự thật cho nội dung, backend không lưu copy nội dun
 
 import hmac
 import json
+import os
 import sqlite3
 
 from fastapi import APIRouter, Depends, Request
@@ -26,6 +27,13 @@ async def strapi_webhook(request: Request, conn: sqlite3.Connection = Depends(db
     # Strapi chỉ gửi được header tĩnh (không ký HMAC theo body), nên xác thực
     # bằng `Authorization: Bearer <STRAPI_WEBHOOK_SECRET>` — cms/src/index.ts
     # gắn header này khi đăng ký webhook 'awing-backend'.
+    # Production (APP_ENV=production) thiếu secret thì FAIL-CLOSED: không
+    # mở webhook cho ai cũng gọi được (local vẫn chấp nhận như cũ).
+    if not config.STRAPI_WEBHOOK_SECRET and os.environ.get("APP_ENV", "").lower() == "production":
+        return JSONResponse(
+            status_code=503,
+            content={"error": {"code": "WEBHOOK_NOT_CONFIGURED", "message": "Webhook chưa cấu hình secret."}},
+        )
     if config.STRAPI_WEBHOOK_SECRET:
         expected = f"Bearer {config.STRAPI_WEBHOOK_SECRET}"
         provided = request.headers.get("authorization", "")

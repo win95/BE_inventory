@@ -1,4 +1,4 @@
-# AWING Backend — FastAPI + SQLite
+# AWING Backend — FastAPI + Postgres (schema `awing`)
 
 Backend nghiệp vụ của dự án AWING (Plan §6), chạy trên host, ngoài Docker
 Compose. Repo này là `win95/BE_inventory` — repo riêng của backend; Frontend
@@ -7,10 +7,11 @@ Compose. Repo này là `win95/BE_inventory` — repo riêng của backend; Front
 ## Ranh giới (Plan §6 — ranh giới cứng)
 
 - Backend này chỉ lo dữ liệu nghiệp vụ: số liệu mạng lưới, tỉnh/thành + mức
-  phủ sóng, địa điểm/venue, định dạng quảng cáo, prompt + kết quả gợi ý, lead,
+  phủ sóng, loại venue, định dạng quảng cáo, lead,
   tin nhắn liên hệ, người dùng cuối.
-- Case study và nội dung home **không** nằm trong SQLite — đã chuyển sang
+- Case study và nội dung home **không** nằm trong DB BE — đã chuyển sang
   Strapi (Postgres). Frontend lấy chúng qua Strapi REST.
+- Data API `/v1` **chỉ đọc** fact/dim do pipeline/DWH ghi; BE không chạy ETL.
 - Không mock, không seed dữ liệu mẫu vào code. Database rỗng thì API trả
   rỗng, giao diện hiện trạng thái rỗng. Dữ liệu mẫu chỉ nằm trong các file
   CSV ở `scripts/data/` (xem dưới) để nhập thử — không nằm trong code.
@@ -21,15 +22,14 @@ Compose. Repo này là `win95/BE_inventory` — repo riêng của backend; Front
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # sửa DATABASE_PATH, PORT, secret khi cần
+cp .env.example .env   # DATABASE_URL, JWT_SECRET, ...
+docker compose up be-db -d   # hoặc full compose
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-- OpenAPI tự sinh: http://localhost:8000/docs
-- Health check: http://localhost:8000/ → `{"status": "ok"}`
-- SQLite: một file duy nhất (`DATABASE_PATH`, mặc định `./awing.db`), tự tạo
-  bảng rỗng khi khởi động. Thao tác trực tiếp file này trên host để kiểm tra
-  dữ liệu thử nghiệm.
+- OpenAPI: http://localhost:8000/docs
+- Health: http://localhost:8000/ → `{"status": "ok"}`
+- DB: `DATABASE_URL` → Postgres schema `awing` (`db/awing_schema.sql`). Xem [docs/postgres-data-api.md](docs/postgres-data-api.md).
 
 ## Endpoints
 
@@ -128,16 +128,9 @@ Bước triển khai (chưa làm — cần quyết định khi lên production):
 
 ## Nhập dữ liệu thử nghiệm
 
-`scripts/data/` đã có sẵn **dữ liệu mẫu** (73 dòng, 8 file): số liệu lấy
-theo trang mẫu AWING trên Figma — 25,4 triệu lượt kết nối, 63 tỉnh, 195
-chuỗi, 10.953 địa điểm; 32 tỉnh với mức tương tác 1-5 cho bản đồ nhiệt
-Location Network (tên tỉnh dùng đúng nhãn trên bản đồ Figma), 6 loại venue,
-10 địa điểm, 3 định dạng quảng cáo, 6 thành phố (kèm trung bình tháng cho
-biểu đồ Reach vs Engagement), 7 chuỗi trong thư mục Location Network, 8
-ngành (kèm tổng impressions cho biểu đồ Engagement by Industry). Các số
-liệu nhất quán với nhau: tổng venues của `provinces` và `venue_types` đều
-bằng 10.953; tổng 3 thành phố Hà Nội + TP.HCM + Đà Nẵng đúng 22,8 triệu
-reach / 15,7 triệu engagement / 4,7 triệu impressions/ngày theo trang mẫu.
+`scripts/data/` có **dữ liệu mẫu** CSV cho `network_stats`, `provinces`,
+`venue_types`, `ad_formats`, `industry_stats` (và các file lookup cho
+Data API /v1). Tổng venues `provinces` / `venue_types` nhất quán (vd. 10.953).
 
 Nhập vào SQLite:
 
@@ -146,22 +139,15 @@ python scripts/import_csv.py
 ```
 
 Chạy lại nhiều lần đều an toàn (ghi đè theo khóa chính; các bảng
-`provinces`, `directory`, `industry_stats`, `ad_formats` được định nghĩa
-trọn vẹn trong CSV nên nhập là thay toàn bộ). Database đã có từ trước được
-nâng cấp tự động khi khởi động (`app/db.py` `_migrate`: level tỉnh
-`low/medium/high` map sang 1/3/5, bảng `directory` cũ dựng lại rỗng, thêm
-cột `industry_stats.impressions`, `city_stats.monthly_*` và
-`ad_formats.description`). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
+`provinces`, `industry_stats`, `ad_formats` nhập là thay toàn bộ). Database
+cũ được nâng cấp khi khởi động (`app/db.py` `_migrate`). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
 các file CSV rồi chạy lại, hoặc thao tác trực tiếp bằng `sqlite3 awing.db`.
 
 ## Tăng trưởng số liệu mẫu
 
-Vòng lặp nền (`app/realtime.py` + `app/growth.py`, tran 18/11/2026): mỗi 30
-giây cộng dồn số liệu mẫu vào SQLite — Lượt kết nối (đổi bằng
-`GROWTH_CONNECTIONS_PER_CYCLE`), reach, engagements, impressions/ngày và
-monthly theo cùng tỉ lệ % so với tổng hiện tại. Số được lưu lại nên restart
-vẫn tiếp tục từ mức đã đạt. Đây là nguồn ETL hằng ngày của Data API `/v1`
-đọc. Tắt bằng `GROWTH_ENABLED=false` khi có nguồn số liệu thật.
+Module tùy chọn `app/realtime.py` + `app/growth.py`: cộng `network_stats.connections`
+mỗi chu kỳ (`GROWTH_CONNECTIONS_PER_CYCLE`) — hiện **không** gắn lifespan;
+mặc định `GROWTH_ENABLED=false`. Bật lại khi cần demo ETL `/v1`.
 
 Các API số liệu R1 (`/api/network-stats`, `/api/coverage`, `/api/suggest`,
 SSE `/api/events/stats`) đã xoá — dùng Data API `/v1` (`/v1/snapshot`,

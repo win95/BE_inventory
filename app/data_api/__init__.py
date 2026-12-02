@@ -6,7 +6,7 @@
 - cache.py: cache trong tiến trình (Redis là điểm thay sau).
 - hexes.py: H3 res 7/8 + gộp ngưỡng.
 - queries.py: tầng truy vấn dữ liệu (snapshot/timeseries/breakdown/hexes/meta).
-- etl.py: ETL mô phỏng + scheduler + đối soát.
+- ETL: ngoài BE (pipeline/DWH); BE chỉ đọc fact/MV.
 - exports.py: job xuất file + link tải có chữ ký.
 - router.py: HTTP shell /v1/*.
 """

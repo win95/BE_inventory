@@ -1,4 +1,4 @@
-"""AWING backend — FastAPI + SQLite (Plan §6).
+"""AWING backend — FastAPI + Postgres (schema awing).
 
 Chạy trên host, ngoài Docker Compose, bằng Uvicorn:
     uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
@@ -18,8 +18,6 @@ from fastapi.responses import JSONResponse
 from . import config, crm, db
 from .data_api import exports as data_exports
 from .data_api import router as data_api_router
-from .data_api.etl import etl_scheduler
-from .realtime import growth_worker
 from .routers import accounts, activation, auth_keycloak, leads, me, registrations, search, webhooks
 
 logging.basicConfig(level=logging.INFO)
@@ -34,15 +32,14 @@ async def lifespan(app: FastAPI):
             "STRAPI_WEBHOOK_SECRET trống — webhook Strapi chấp nhận mọi POST "
             "không có Authorization Bearer (chỉ dùng khi thử local)."
         )
-    growth_worker.start()
+    # Growth/realtime (app/realtime.py): tắt tạm — bật lại:
+    #   from .realtime import growth_worker
+    #   growth_worker.start()  # và await growth_worker.stop() trong yield
     crm.crm_worker.start()
-    etl_scheduler.start()
     data_exports.export_worker.start()
-    logger.info("AWING backend ready — SQLite: %s", config.DATABASE_PATH)
+    logger.info("AWING backend ready — Postgres (DATA_API read-only)")
     yield
-    await growth_worker.stop()
     await crm.crm_worker.stop()
-    await etl_scheduler.stop()
     await data_exports.export_worker.stop()
 
 
