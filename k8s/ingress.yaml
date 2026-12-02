@@ -1,7 +1,7 @@
 # Ingress BE — expose API BE trực tiếp qua domain thật.
 #
-# - Host: api.awing.vn (domain thật của dự án). Trỏ DNS A/CNAME của
-#   api.awing.vn về IP public của Ingress controller trước khi apply.
+# - Host: api.awing.cloud (domain thật của dự án). Trỏ DNS A/CNAME của
+#   api.awing.cloud về IP public của Ingress controller trước khi apply.
 # - TLS: cert-manager ClusterIssuer `letsencrypt-prod` (phải CÀI
 #   cert-manager trong cluster TRƯỚC; chưa cài thì bỏ block tls +
 #   annotation đi và chạy HTTP tạm thời — xem docs/docker-k8s.md §4).
@@ -25,10 +25,10 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - api.awing.vn
+        - api.awing.cloud
       secretName: be-tls
   rules:
-    - host: api.awing.vn
+    - host: api.awing.cloud
       http:
         paths:
           - path: /

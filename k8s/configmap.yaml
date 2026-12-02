@@ -9,7 +9,7 @@
 # giả định — sửa khi FE/Strapi lên k8s với tên service khác).
 #
 # OIDC trên k8s (xem docs/docker-k8s.md §OIDC):
-# - KEYCLOAK_URL = domain PUBLIC https://auth.awing.vn: discovery
+# - KEYCLOAK_URL = domain PUBLIC https://auth.awing.cloud: discovery
 #   document quảng cáo theo KC_HOSTNAME (public) nên authorize redirect
 #   cho trình duyệt đúng; BE trong pod gọi discovery/token/userinfo
 #   qua URL public này = hairpin qua Ingress LB. Chạy được trên
@@ -26,7 +26,7 @@ metadata:
   labels:
     app: awing-be
 data:
-  KEYCLOAK_URL: "https://auth.awing.vn"
+  KEYCLOAK_URL: "https://auth.awing.cloud"
   # Admin API đi nội bộ (xem header). Để trống = dùng KEYCLOAK_URL.
   KEYCLOAK_ADMIN_URL: "http://keycloak.awing.svc.cluster.local:8080"
   KEYCLOAK_REALM: "awing"
@@ -34,7 +34,7 @@ data:
   KEYCLOAK_SERVICE_CLIENT_ID: "awing-be"
   # Origin trình duyệt thấy FE (CORS + redirect URI OIDC) — đổi theo
   # domain FE thật.
-  FRONTEND_ORIGIN: "https://awing.vn"
+  FRONTEND_ORIGIN: "https://awing.cloud"
   # FE (revalidate) + Strapi (tìm kiếm) trong cluster — đổi theo tên
   # service thật khi FE/Strapi lên k8s.
   FRONTEND_URL: "http://frontend.awing.svc.cluster.local:3000"
@@ -45,7 +45,7 @@ data:
   ETL_HISTORY_DAYS: "365"
   ETL_HEX_HISTORY_DAYS: "90"
   EMAIL_PROVIDER: "fake"
-  EMAIL_FROM: "no-reply@awing.vn"
+  EMAIL_FROM: "no-reply@awing.cloud"
   OTP_TTL_MINUTES: "10"
   OTP_MAX_ATTEMPTS: "5"
   OTP_RESEND_COOLDOWN_SECONDS: "60"

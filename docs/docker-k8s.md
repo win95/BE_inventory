@@ -12,7 +12,7 @@ Redis/Keycloak qua `localhost`); compose trong repo này thay thế hẳn.
 |---|---|---|
 | BE (FastAPI + SQLite) | Compose này (`be`) / k8s Deployment `be` | ✅ Đã có Dockerfile + compose + manifest k8s (repo này). 1 replica, PVC RWO (xem §3). |
 | Redis BE (`redis-be`) | Compose này / k8s `redis.yaml` (StatefulSet) | ✅ Đã có manifest k8s (StatefulSet 1 replica, AOF, noeviction, PVC 1Gi, password từ Secret). |
-| Keycloak | Compose này / k8s `keycloak.yaml` + `keycloak-db.yaml` | ✅ Đã có manifest k8s (Deployment `start --import-realm`, `KC_HOSTNAME=https://auth.awing.vn`, keycloak-db Postgres StatefulSet + PVC 2Gi, Ingress `auth.awing.vn` + TLS). |
+| Keycloak | Compose này / k8s `keycloak.yaml` + `keycloak-db.yaml` | ✅ Đã có manifest k8s (Deployment `start --import-realm`, `KC_HOSTNAME=https://auth.awing.cloud`, keycloak-db Postgres StatefulSet + PVC 2Gi, Ingress `auth.awing.cloud` + TLS). |
 | FE (Next.js) | FE compose (repo FE_inventory) | ✅ Cùng mạng `awing` với compose này (xem §1). FE gọi BE qua `BACKEND_URL=http://be:8000` (tên service, không còn `host.docker.internal`). |
 | Strapi | FE compose (repo FE_inventory) | ✅ Cùng mạng `awing`. BE gọi Strapi qua `STRAPI_URL=http://strapi:1337` (tìm kiếm + webhook revalidate ngược). |
 
@@ -154,8 +154,8 @@ Production: đổi `command` Keycloak thành `start` +
 trình duyệt dùng domain thật, không cần /etc/hosts nữa. `KC_HOSTNAME`
 trong compose này vẫn là `http://keycloak:8080` (dev parity).
 Trên k8s đã làm sẵn theo hướng đó (`k8s/keycloak.yaml`:
-`start --import-realm`, `KC_HOSTNAME=https://auth.awing.vn`,
-Ingress `auth.awing.vn` + TLS) — xem §5 (OIDC trên k8s).
+`start --import-realm`, `KC_HOSTNAME=https://auth.awing.cloud`,
+Ingress `auth.awing.cloud` + TLS) — xem §5 (OIDC trên k8s).
 
 ## 3. Ràng buộc SQLite — 1 replica, không scale ngang
 
@@ -181,7 +181,7 @@ xem `app/main.py: lifespan`). Hệ quả:
       Chưa cài thì bỏ block `tls` + annotation cert-manager ở cả 2
       Ingress đi và chạy HTTP tạm thời — OIDC vẫn chạy nhưng trình
       duyệt sẽ cảnh báo/không tin chứng chỉ tự ký (xem §5).
-- [ ] DNS: `api.awing.vn` + `auth.awing.vn` trỏ về IP public của
+- [ ] DNS: `api.awing.cloud` + `auth.awing.cloud` trỏ về IP public của
       Ingress controller (A record, hoặc CNAME về LB hostname).
 - [ ] StorageClass mặc định có sẵn (`k8s/pvc.yaml` và 2
       volumeClaimTemplates để `storageClassName: ""` = default).
@@ -286,14 +286,14 @@ curl http://localhost:8000/v1/meta
 | `deployment.yaml` | BE: replicas 1, Recreate, image `ghcr.io/win95/awing-be:r2` (production pin SHA), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName "" (= default). |
-| `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.vn` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
+| `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.cloud` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
 | `secret.yaml` | TEMPLATE placeholder `CHANGE_ME_*` — tạo Secret thật trước khi apply (§4.2). |
 | `redis-secret.yaml` | TEMPLATE placeholder — `REDIS_BE_PASSWORD` cho Redis BE. |
 | `keycloak-secret.yaml` | TEMPLATE placeholder — `KEYCLOAK_DB_PASSWORD` + `KEYCLOAK_ADMIN_PASSWORD`. |
 | `redis.yaml` | Redis BE: StatefulSet 1 replica (AOF, 512MB, noeviction, requirepass từ Secret) + Service ClusterIP `redis-be:6379` + PVC RWO 1Gi. |
 | `keycloak-db.yaml` | Postgres Keycloak: StatefulSet 1 replica + Service `keycloak-db:5432` + PVC RWO 2Gi. |
-| `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.vn`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.vn` + TLS `keycloak-tls`. |
-| `ingress.yaml` | BE: host `api.awing.vn`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
+| `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.cloud`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.cloud` + TLS `keycloak-tls`. |
+| `ingress.yaml` | BE: host `api.awing.cloud`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
 | `job-seed.yaml` | Job seed 1 lần: `import_csv.py` + `run_etl.py --days 7` (INSERT OR REPLACE theo PK nên chạy lại an toàn). |
 | `kustomization.yaml` | Gộp 13 manifest để `kubectl apply -k k8s/`. |
 
@@ -303,14 +303,14 @@ curl http://localhost:8000/v1/meta
 |---|---|---|
 | 1 | Shared network với FE compose | Network `awing`: BE compose định nghĩa, FE compose join dạng external; `be` ↔ `strapi`/`frontend` gọi nhau bằng tên service, không còn `host.docker.internal` (xem §1). |
 | 2 | Registry + tag ảnh k8s | GHCR `ghcr.io/win95/awing-be`, tag mặc định `r2` (theo nhánh), production pin SHA (§4.1). Chưa có CI — build/push tay bằng PAT. |
-| 3 | Host Ingress + TLS | BE: `api.awing.vn` + TLS `be-tls`; Keycloak: `auth.awing.vn` + TLS `keycloak-tls`; cùng ClusterIssuer `letsencrypt-prod` (§4.0). |
+| 3 | Host Ingress + TLS | BE: `api.awing.cloud` + TLS `be-tls`; Keycloak: `auth.awing.cloud` + TLS `keycloak-tls`; cùng ClusterIssuer `letsencrypt-prod` (§4.0). |
 | 4 | Keycloak/Redis trên k8s | Đã có manifest: `redis.yaml`, `keycloak-db.yaml`, `keycloak.yaml` + 2 Secret template (§4.3). |
 | 5 | OIDC trên k8s | Hairpin qua Ingress (mặc định) + fallback `hostAliases` (§5 dưới). |
 
 **Còn cần tran chốt trước khi lên k8s thật:**
 - cert-manager đã cài trên cluster chưa (chưa thì TLS không cấp được).
 - PAT GHCR đã tạo chưa + repo/package `ghcr.io/win95/awing-be` để public hay private.
-- DNS `api.awing.vn` + `auth.awing.vn` đã trỏ về Ingress controller chưa.
+- DNS `api.awing.cloud` + `auth.awing.cloud` đã trỏ về Ingress controller chưa.
 - FE/Strapi chưa lên k8s trong đợt này nên `FRONTEND_URL`/`STRAPI_URL`
   trong ConfigMap vẫn là tên service giả định
   (`frontend`/`strapi.awing.svc.cluster.local`) — sửa khi FE/Strapi
@@ -319,10 +319,10 @@ curl http://localhost:8000/v1/meta
 ## 5. OIDC trên k8s — hairpin + fallback
 
 Bài toán: discovery document của Keycloak quảng cáo URL theo
-`KC_HOSTNAME` (public `https://auth.awing.vn`) nên authorize redirect
+`KC_HOSTNAME` (public `https://auth.awing.cloud`) nên authorize redirect
 cho trình duyệt phải đúng domain public đó. BE trong pod cũng dùng
 chính URL public này cho discovery/token/userinfo
-(`KEYCLOAK_URL=https://auth.awing.vn` trong ConfigMap) — tức là
+(`KEYCLOAK_URL=https://auth.awing.cloud` trong ConfigMap) — tức là
 traffic từ pod đi ra Ingress LB rồi quay lại (hairpin). Ngược lại,
 Admin API (tạo/tìm/đọc user, reset password) không cần qua public:
 `KEYCLOAK_ADMIN_URL=http://keycloak.awing.svc.cluster.local:8080`
@@ -330,15 +330,15 @@ Admin API (tạo/tìm/đọc user, reset password) không cần qua public:
 
 ### Mặc định: hairpin qua Ingress LB
 
-- Pod BE → `https://auth.awing.vn` → DNS public → IP public của
+- Pod BE → `https://auth.awing.cloud` → DNS public → IP public của
   Ingress LB → NGINX terminate TLS (cert `keycloak-tls`) → route
   sang Service `keycloak:8080` (HTTP nội bộ).
 - Chạy được trên Hetzner k3s khi LB public tới được từ pod (thường
   được với Hetzner LB / MetalLB + public IP). Kiểm tra từ trong pod:
   ```bash
   kubectl -n awing exec deploy/be -- python -c \
-    "import urllib.request, json; print(json.loads(urllib.request.urlopen('https://auth.awing.vn/realms/awing/.well-known/openid-configuration').read())['issuer'])"
-  # phải in: https://auth.awing.vn/realms/awing
+    "import urllib.request, json; print(json.loads(urllib.request.urlopen('https://auth.awing.cloud/realms/awing/.well-known/openid-configuration').read())['issuer'])"
+  # phải in: https://auth.awing.cloud/realms/awing
   ```
 - Sau đó kiểm tra OIDC end-to-end: login direct grant
   (`POST /v1/auth/login`) + login OIDC qua FE (FE phải trỏ BE k8s
@@ -357,12 +357,12 @@ kubectl get svc -n ingress-nginx ingress-nginx-controller \
   -o jsonpath='{.spec.clusterIP}'
 ```
 
-Rồi điền IP đó vào `hostAliases` (map `auth.awing.vn` → IP đó) và
-apply lại Deployment. Khi đó pod BE → `https://auth.awing.vn` →
+Rồi điền IP đó vào `hostAliases` (map `auth.awing.cloud` → IP đó) và
+apply lại Deployment. Khi đó pod BE → `https://auth.awing.cloud` →
 ClusterIP của NGINX → NGINX terminate TLS → `keycloak:8080`.
 
 **Vì sao KHÔNG map sang ClusterIP của service `keycloak`:** BE nói
-TLS tới cổng 443 (URL `https://auth.awing.vn` từ discovery), mà
+TLS tới cổng 443 (URL `https://auth.awing.cloud` từ discovery), mà
 service `keycloak` chỉ có cổng 8080 HTTP (TLS nằm ở Ingress) — map
 thẳng vào đó sẽ gửi TLS handshake vào cổng HTTP thuần và fail. Chỉ
 Ingress controller mới terminate TLS (cert-manager) rồi route sang

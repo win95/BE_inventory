@@ -42,7 +42,7 @@ spec:
       # INGRESS CONTROLLER (lấy bằng: kubectl get svc -n ingress-nginx
       # ingress-nginx-controller -o jsonpath='{.spec.clusterIP}').
       # LƯU Ý — KHÔNG map sang ClusterIP của service keycloak: BE gọi
-      # Keycloak bằng https://auth.awing.vn (discovery quảng cáo theo
+      # Keycloak bằng https://auth.awing.cloud (discovery quảng cáo theo
       # KC_HOSTNAME), tức là BE nói TLS tới cổng 443; service keycloak
       # chỉ có cổng 8080 HTTP (TLS nằm ở Ingress) nên map thẳng vào đó
       # sẽ gửi TLS handshake vào cổng HTTP thuần và fail. Chỉ Ingress
@@ -52,7 +52,7 @@ spec:
       # hostAliases:
       #   - ip: "10.43.0.10"  # <-- ClusterIP của ingress-nginx-controller
       #     hostnames:
-      #       - "auth.awing.vn"
+      #       - "auth.awing.cloud"
       containers:
         - name: be
           # GHCR, tag r2 (dev/staging). Production pin SHA (xem header).

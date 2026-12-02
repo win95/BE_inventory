@@ -26,7 +26,8 @@
         "http://localhost:3000/api/backend/api/auth/keycloak/callback",
         "http://127.0.0.1:3000/api/backend/api/auth/keycloak/callback",
         "http://localhost:3100/api/backend/api/auth/keycloak/callback",
-        "http://127.0.0.1:3100/api/backend/api/auth/keycloak/callback"
+        "http://127.0.0.1:3100/api/backend/api/auth/keycloak/callback",
+        "https://awing.cloud/api/backend/api/auth/keycloak/callback"
       ],
       "rootUrl": "http://localhost:3000",
       "serviceAccountsEnabled": false,
@@ -35,7 +36,8 @@
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:3100",
-        "http://127.0.0.1:3100"
+        "http://127.0.0.1:3100",
+        "https://awing.cloud"
       ]
     },
     {

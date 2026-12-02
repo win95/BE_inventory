@@ -142,9 +142,9 @@ data:
 #
 # - command `start --import-realm` (KHÔNG start-dev trên k8s):
 #   start-dev là HTTP dev, không kiểm tra hostname — production dùng
-#   `start` + KC_HOSTNAME=https://auth.awing.vn + TLS ở Ingress.
+#   `start` + KC_HOSTNAME=https://auth.awing.cloud + TLS ở Ingress.
 # - KC_HOSTNAME_STRICT=true: Keycloak chỉ phục vụ đúng hostname public
-#   (auth.awing.vn); KC_PROXY_HEADERS=xforwarded để tin X-Forwarded-*
+#   (auth.awing.cloud); KC_PROXY_HEADERS=xforwarded để tin X-Forwarded-*
 #   từ Ingress (TLS terminate ở Ingress, Keycloak nhận HTTP nội bộ).
 # - KC_HEALTH_ENABLED=true: probe /health/ready ở cổng quản trị 9000.
 # - GOOGLE_CLIENT_ID/SECRET để trống (IdP google TẮT trong realm) —
@@ -205,7 +205,7 @@ spec:
                   name: keycloak-secret
                   key: KEYCLOAK_ADMIN_PASSWORD
             - name: KC_HOSTNAME
-              value: https://auth.awing.vn
+              value: https://auth.awing.cloud
             - name: KC_HOSTNAME_STRICT
               value: "true"
             - name: KC_HTTP_ENABLED
@@ -275,8 +275,8 @@ spec:
       port: 8080
       targetPort: 8080
 ---
-# Ingress Keycloak — auth.awing.vn (TLS cert-manager).
-# Trỏ DNS auth.awing.vn về IP public của Ingress controller trước khi
+# Ingress Keycloak — auth.awing.cloud (TLS cert-manager).
+# Trỏ DNS auth.awing.cloud về IP public của Ingress controller trước khi
 # apply. Secret `keycloak-tls` do cert-manager tự tạo/quản lý.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -292,10 +292,10 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - auth.awing.vn
+        - auth.awing.cloud
       secretName: keycloak-tls
   rules:
-    - host: auth.awing.vn
+    - host: auth.awing.cloud
       http:
         paths:
           - path: /
