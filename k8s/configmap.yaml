@@ -55,6 +55,3 @@ data:
   NEWSLETTER_RATE_LIMIT_PER_MINUTE: "5"
   EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: "5"
   CV_APPLY_RATE_LIMIT_PER_MINUTE: "3"
-  # Tăng trưởng số liệu mẫu (demo): tắt (false) khi có nguồn số thật.
-  GROWTH_ENABLED: "false"
-  GROWTH_CONNECTIONS_PER_CYCLE: "13"

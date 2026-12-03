@@ -32,9 +32,6 @@ async def lifespan(app: FastAPI):
             "STRAPI_WEBHOOK_SECRET trống — webhook Strapi chấp nhận mọi POST "
             "không có Authorization Bearer (chỉ dùng khi thử local)."
         )
-    # Growth/realtime (app/realtime.py): tắt tạm — bật lại:
-    #   from .realtime import growth_worker
-    #   growth_worker.start()  # và await growth_worker.stop() trong yield
     crm.crm_worker.start()
     data_exports.export_worker.start()
     logger.info("AWING backend ready — Postgres (DATA_API read-only)")

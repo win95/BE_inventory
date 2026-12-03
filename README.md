@@ -107,15 +107,18 @@ Case study lấy qua Strapi REST, không qua backend này.
   sai, cooldown 60s, tối đa 5 mã/ngày); CORS giới hạn theo
   `FRONTEND_ORIGIN` + `allow_private_network` cho preflight nội bộ;
   secret qua biến môi trường (không hardcode); lỗi thống nhất
-  `{"error": {"code", "message"}}`; JWT 24h cho Google SSO.
+  `{"error": {"code", "message"}}`; JWT 24h cho đăng nhập Keycloak OIDC.
 - **Môi trường (BE 21):** Frontend có `Dockerfile` (standalone) +
   `docker-compose.dev.yml`; backend FastAPI chạy trên host bằng Uvicorn
   (theo lựa chọn của tran — không có Dockerfile cho BE, không đưa BE vào
   Compose); Strapi chạy trong Compose (Postgres). Biến môi trường runtime
   xem `.env.example` của từng repo.
-- **Database (BE 22):** SQLite duy nhất cho backend (`DATABASE_PATH`),
-  tạo bảng + migrate idempotent ở `app/db.py` khi khởi động; Strapi dùng
-  Postgres trong Compose. Backup = copy file SQLite + dump Postgres
+- **Database (BE 22):** PostgreSQL duy nhất cho backend — schema `awing`
+  (`DATABASE_URL`, DDL trong `db/awing_schema.sql`, 28 bảng); backend
+  **không** DDL lúc khởi động (`app/db.py:init_db()` chỉ seed lookup
+  idempotent); Keycloak là identity store duy nhất (BE không lưu user);
+  cache/rate limit qua Redis `redis-be` (mặc định tắt khi `REDIS_URL`
+  rỗng). Backup = `pg_dump` Postgres (+ dump Postgres của Strapi/Keycloak)
   (chưa có lịch tự động).
 
 Bước triển khai (chưa làm — cần quyết định khi lên production):
@@ -128,27 +131,16 @@ Bước triển khai (chưa làm — cần quyết định khi lên production):
 
 ## Nhập dữ liệu thử nghiệm
 
-`scripts/data/` có **dữ liệu mẫu** CSV cho `network_stats`, `provinces`,
+`scripts/data/` có **dữ liệu mẫu** CSV cho `provinces`,
 `venue_types`, `ad_formats`, `industry_stats` (và các file lookup cho
 Data API /v1). Tổng venues `provinces` / `venue_types` nhất quán (vd. 10.953).
 
-Nhập vào SQLite:
+Nhập vào Postgres:
 
 ```bash
 python scripts/import_csv.py
 ```
 
 Chạy lại nhiều lần đều an toàn (ghi đè theo khóa chính; các bảng
-`provinces`, `industry_stats`, `ad_formats` nhập là thay toàn bộ). Database
-cũ được nâng cấp khi khởi động (`app/db.py` `_migrate`). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
-các file CSV rồi chạy lại, hoặc thao tác trực tiếp bằng `sqlite3 awing.db`.
-
-## Tăng trưởng số liệu mẫu
-
-Module tùy chọn `app/realtime.py` + `app/growth.py`: cộng `network_stats.connections`
-mỗi chu kỳ (`GROWTH_CONNECTIONS_PER_CYCLE`) — hiện **không** gắn lifespan;
-mặc định `GROWTH_ENABLED=false`. Bật lại khi cần demo ETL `/v1`.
-
-Các API số liệu R1 (`/api/network-stats`, `/api/coverage`, `/api/suggest`,
-SSE `/api/events/stats`) đã xoá — dùng Data API `/v1` (`/v1/snapshot`,
-`/v1/breakdown`, `/v1/meta`, `/v1/timeseries`, `/v1/hexes`).
+`provinces`, `industry_stats`, `ad_formats` nhập là thay toàn bộ). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
+các file CSV rồi chạy lại, hoặc thao tác trực tiếp bằng `psql` với `DATABASE_URL`.

@@ -126,14 +126,6 @@ class PgConnection:
     def close(self) -> None:
         self._session.close()
 
-    def executescript(self, script: str) -> None:
-        for stmt in re.split(r";\s*\n", script):
-            s = stmt.strip()
-            if not s or s.startswith("--"):
-                continue
-            self.execute(s)
-        self.commit()
-
 
 def get_conn() -> Iterator[PgConnection]:
     conn = connect()
@@ -142,12 +134,3 @@ def get_conn() -> Iterator[PgConnection]:
     finally:
         conn.close()
 
-
-def get_session() -> Iterator[Session]:
-    _ensure_engine()
-    assert _SessionLocal is not None
-    session = _SessionLocal()
-    try:
-        yield session
-    finally:
-        session.close()

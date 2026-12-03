@@ -2,7 +2,7 @@
 
 import logging
 
-from .pg_conn import PgConnection, connect, get_conn, get_session
+from .pg_conn import PgConnection, connect, get_conn
 
 logger = logging.getLogger("awing.backend.db")
 
@@ -19,4 +19,4 @@ def init_db() -> None:
         conn.close()
 
 
-__all__ = ["PgConnection", "connect", "get_conn", "get_session", "init_db"]
+__all__ = ["PgConnection", "connect", "get_conn", "init_db"]

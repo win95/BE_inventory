@@ -54,26 +54,6 @@ STRAPI_WEBHOOK_SECRET = os.environ.get("STRAPI_WEBHOOK_SECRET", "")
 FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 REVALIDATE_SECRET = os.environ.get("REVALIDATE_SECRET", "")
 
-# Chu kỳ vòng tăng trưởng số liệu mẫu (giây) — app/realtime.py.
-REALTIME_INTERVAL_SECONDS = 30
-
-# Tăng trưởng số liệu mẫu (tran 18/11/2026): mỗi chu kỳ realtime, backend cộng
-# dồn số liệu vào Postgres rồi đẩy snapshot mới — số trên giao diện tăng dần.
-# Đây là số tăng tổng hợp cho dữ liệu mẫu; khi có nguồn số liệu thật thì tắt
-# (GROWTH_ENABLED=false) và thay bằng ingestion thật.
-GROWTH_ENABLED = os.environ.get("GROWTH_ENABLED", "false").lower() in (
-    "1",
-    "true",
-    "yes",
-)
-# Số lượt kết nối cộng thêm mỗi chu kỳ (mặc định +13/30s). Các số
-# khác (reach, engagements, impressions/ngày, monthly) tăng theo cùng tỉ lệ %
-# so với tổng hiện tại của chúng (xem app/growth.py). (.env.example đặt
-# 100000 để demo nhảy số rõ — giá trị đó chỉ có khi đặt env.)
-GROWTH_CONNECTIONS_PER_CYCLE = int(
-    os.environ.get("GROWTH_CONNECTIONS_PER_CYCLE", "13")
-)
-
 # Lead + OTP (BE 11-13, R1-2).
 # Turnstile: secret key của Cloudflare. Để trống = chế độ giả lập (quyết
 # định #4 chưa chốt): backend chấp nhận mọi token (kể cả null) và ghi log,
