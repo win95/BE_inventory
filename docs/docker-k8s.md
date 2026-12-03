@@ -183,7 +183,7 @@ xem `app/main.py: lifespan`). Hệ quả:
       duyệt sẽ cảnh báo/không tin chứng chỉ tự ký (xem §5).
 - [ ] DNS: `api.awing.cloud` + `auth.awing.cloud` trỏ về IP public của
       Ingress controller (A record, hoặc CNAME về LB hostname).
-- [ ] StorageClass mặc định có sẵn (`k8s/pvc.yaml` và 2
+- [ ] StorageClass mặc định có sẵn (`k8s/pvc.yaml` và 3
       volumeClaimTemplates để `storageClassName: ""` = default).
 
 ### 4.1. Build + push image lên GHCR
@@ -313,10 +313,11 @@ curl http://localhost:8000/v1/meta
 - cert-manager đã cài trên cluster chưa (chưa thì TLS không cấp được).
 - PAT GHCR đã tạo chưa + repo/package `ghcr.io/win95/awing-be` để public hay private.
 - DNS `api.awing.cloud` + `auth.awing.cloud` đã trỏ về Ingress controller chưa.
-- FE/Strapi chưa lên k8s trong đợt này nên `FRONTEND_URL`/`STRAPI_URL`
-  trong ConfigMap vẫn là tên service giả định
-  (`frontend`/`strapi.awing.svc.cluster.local`) — sửa khi FE/Strapi
-  lên k8s với tên service thật.
+- FE/Strapi đã có manifest k8s (`FE_inventory/k8s/`, 2026-12-03) với đúng
+  tên service `frontend`/`strapi.awing.svc.cluster.local` nên
+  `FRONTEND_URL`/`STRAPI_URL` trong ConfigMap nay là tên thật, không còn
+  giả định. DNS cần thêm `awing.cloud` + `cms.awing.cloud` trỏ về
+  Ingress controller.
 
 ## 5. OIDC trên k8s — hairpin + fallback
 
