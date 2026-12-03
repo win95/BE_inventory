@@ -23,7 +23,8 @@ curl localhost:8000/v1/meta
 ## Cache Redis (`redis-be`)
 
 - Read-through: miss → Postgres → `cache.set` TTL (guest 24h, lead/account 1h).
-- Invalidate: TTL, `DATA_CACHE_VERSION`, hoặc `cache.clear()` khi pipeline load batch.
+- Invalidate: TTL hoặc bump `DATA_CACHE_VERSION` (`cache.clear()` hiện
+  chưa có caller nào nối vào pipeline — pipeline load batch ở ngoài BE).
 - Không còn ETL scheduler trên BE.
 
 ## Prod

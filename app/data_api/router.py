@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import access_log, config, db, rate_limit
 from ..repositories import facts_repo
-from . import cache, exports, queries
+from . import cache, exports, policy, queries
 from . import params as v1_params
 from .tiers import (
     ForbiddenError,
@@ -30,6 +30,7 @@ from .tiers import (
     InvalidTokenError,
     check_breakdown,
     check_hex_res,
+    check_hex_res_scope,
     check_metric,
     deny,
     resolve_identity,
@@ -57,7 +58,7 @@ def _validation_fields(exc: RequestValidationError) -> list[dict]:
 async def handle_request_validation(
     request: Request, exc: RequestValidationError,
 ) -> JSONResponse:
-    if not request.url.path.startswith("/v1"):
+    if not request.url.path.startswith(("/v1", "/api")):
         return await request_validation_exception_handler(request, exc)
     return _error(
         422,
@@ -184,12 +185,20 @@ def get_snapshot(
         days_n = v1_params.normalize_snapshot_days(days)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
+    # Như timeseries/breakdown: kiểm tra quyền từng metric trả về.
+    # Khách vẫn xem connections/venues/partners — chỉ ẩn views.
+    # Kiểm tra lặng (policy.metric_allowed, không log): snapshot của
+    # guest là request thường, ghi [DATA_API_DENY] mỗi lần sẽ ồn log.
+    show_views = policy.metric_allowed(identity.tier, "views")
     try:
         return _cached_or_query(
             identity,
             "snapshot",
             v1_params.cache_params(days=days_n),
-            lambda: queries.snapshot(conn, identity, days_n),
+            # show_views chỉ phụ thuộc tầng; cache scope đã tách theo
+            # tầng (guest / lead[...] / account) nên bản cache không
+            # lẫn views giữa các tầng.
+            lambda: queries.snapshot(conn, identity, days_n, include_views=show_views),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
@@ -350,15 +359,11 @@ def get_hexes(
     if res_n is not None:
         try:
             check_hex_res(identity, res_n)
+            # Tài khoản "Như lúc đã mở": res 8 cần khoanh vùng
+            # (region/province) — luật ở policy, xem tiers.check_hex_res_scope.
+            check_hex_res_scope(identity, res_n, region_n, province_n)
         except ForbiddenError as exc:
             return _error(403, "FORBIDDEN", exc.message)
-    if res_n == 8 and identity.tier == "account" and not region_n and not province_n:
-        # Tài khoản "Như lúc đã mở": res 8 cần khoanh vùng (region/province).
-        deny("hex_res8_no_scope", tier=identity.tier)
-        return _error(
-            403, "FORBIDDEN",
-            "H3 res 8 cần tham số region hoặc province để khoanh vùng.",
-        )
     if res_n == 8 and identity.tier == "lead" and identity.is_lead_region:
         # Lead+Khu vực: res 8 chỉ trong khu vực đã chọn — lọc ở tầng query.
         pass

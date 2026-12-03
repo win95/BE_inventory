@@ -81,6 +81,13 @@ def _require_account(
         ).fetchone()
         if deleted is not None:
             return None, _error(401, "INVALID_TOKEN", "Tài khoản đã xoá.")
+    if request.method == "GET" and rate_limit.limited(
+        f"me-get:user:{identity.keycloak_sub}",
+        config.ME_GET_RATE_LIMIT_PER_MINUTE,
+    ):
+        # Giới hạn đọc hồ sơ 5/phút/user (như PATCH /v1/me) — chỉ GET
+        # /v1/me* đi qua đây; POST/PATCH/DELETE không bị giới hạn này.
+        return None, _error(429, "RATE_LIMITED", "Đọc hồ sơ quá nhanh, thử lại sau 1 phút.")
     return identity, None
 
 

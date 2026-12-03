@@ -121,8 +121,12 @@ def _metric_value(row, metric: str):
     return int(value)
 
 
-def snapshot(conn: Conn, identity: Identity, days: int) -> dict:
-    """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32)."""
+def snapshot(conn: Conn, identity: Identity, days: int, include_views: bool = True) -> dict:
+    """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32).
+
+    `include_views=False` (router đã check_metric "views" thất bại):
+    ẩn views + nhãn views — khách vẫn xem connections/venues/partners.
+    """
     latest = _require_data(conn)
     max_days = policy.max_days(identity.tier)
     clamped = False
@@ -152,7 +156,6 @@ def snapshot(conn: Conn, identity: Identity, days: int) -> dict:
         "from": start.isoformat(),
         "to": end.isoformat(),
         "connections": cur["connections"],
-        "views": cur["views"],
         "venues": cur["venues"],
         "partners": cur["partners"],
         "provinces_covered": cov_val,
@@ -161,11 +164,13 @@ def snapshot(conn: Conn, identity: Identity, days: int) -> dict:
         "per_minute": round(per_day / 1440, 2),  # dẫn xuất từ số ngày (mockup "Mỗi phút")
         "labels": {
             "connections": labels.label(conn, "metric", "connections"),
-            "views": labels.label(conn, "metric", "views"),
             "venues": labels.label(conn, "metric", "venues"),
             "partners": labels.label(conn, "metric", "partners"),
         },
     }
+    if include_views:
+        out["views"] = cur["views"]
+        out["labels"]["views"] = labels.label(conn, "metric", "views")
     if clamped:
         out["clamped"] = True
         out["note"] = f"Cửa sổ cắt về tối đa {max_days} ngày của tầng {identity.tier}."

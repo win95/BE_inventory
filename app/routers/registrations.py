@@ -10,7 +10,6 @@ trong _fake_virus_scan).
 import hashlib
 import logging
 import re
-import secrets
 import sqlite3
 import uuid
 from pathlib import Path

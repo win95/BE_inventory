@@ -19,9 +19,9 @@ Redis/Keycloak qua `localhost`); compose trong repo này thay thế hẳn.
 Kết luận: cấu trúc đã phù hợp cho **dev/local + staging 1 node** —
 BE + Redis + Keycloak đều đã có compose và manifest k8s, FE/Strapi
 nối vào qua mạng chung `awing` (compose) hoặc tên service trong
-cluster (k8s). Muốn chạy production đa node thì phải chuyển BE sang
-Postgres trước (việc khác — SQLite + worker trong tiến trình không
-scale ngang).
+cluster (k8s). Muốn chạy production đa node thì phải tách 2 worker
+trong tiến trình (CRM, export) ra khỏi BE trước — BE đã chạy Postgres,
+không còn rào cản SQLite.
 
 Biến FE `.env` nào hết dùng sau đợt này: FE compose không còn
 `redis-be`/`keycloak`/`keycloak-db` nên 8 biến sau trong FE `.env`
@@ -96,7 +96,7 @@ Dừng: `docker compose down` (giữ volume). Xoá hết dữ liệu:
 | `REVALIDATE_SECRET` | Phải trùng `REVALIDATE_SECRET` trong FE `.env`. |
 
 Các giá trị còn lại trong `.env.example` đã có default chạy được local
-(`EMAIL_PROVIDER=fake`, OTP, ETL 06:00/07:00, rate limit...). Xem
+(`EMAIL_PROVIDER=fake`, OTP, rate limit...). Xem
 `.env.example` mục "Chạy bằng docker compose" để biết giá trị tên
 service cần đổi so với chạy host.
 
@@ -157,18 +157,18 @@ Trên k8s đã làm sẵn theo hướng đó (`k8s/keycloak.yaml`:
 `start --import-realm`, `KC_HOSTNAME=https://auth.awing.cloud`,
 Ingress `auth.awing.cloud` + TLS) — xem §5 (OIDC trên k8s).
 
-## 3. Ràng buộc SQLite — 1 replica, không scale ngang
+## 3. Ràng buộc — 1 replica, không scale ngang
 
-BE dùng SQLite (1 file `DATABASE_PATH`) + 4 worker nền chạy trong
-tiến trình (`CRM`, `ETL scheduler`, `export worker` —
-xem `app/main.py: lifespan`). Hệ quả:
+BE dùng Postgres (`DATABASE_URL`, schema `awing`) + 2 worker nền chạy trong
+tiến trình (`crm_worker`, `export_worker` — xem `app/main.py: lifespan`).
+Không còn ETL scheduler nào trên BE (ETL ở ngoài, pipeline/DWH). Hệ quả:
 
 - Compose: chỉ 1 container `be`. Không `docker compose up --scale be=2`.
 - k8s: Deployment `replicas: 1`, `strategy: Recreate` (KHÔNG
-  RollingUpdate — 2 pod cùng lúc sẽ double-run worker + SQLite lock),
+  RollingUpdate — 2 pod cùng lúc sẽ double-run worker trong tiến trình),
   PVC `ReadWriteOnce`, KHÔNG HPA.
-- Muốn scale ngang thì phải chuyển BE sang Postgres trước (việc khác,
-  không làm ở đây) — lúc đó mới bỏ được Recreate/RWO.
+- Muốn scale ngang thì phải tách 2 worker trong tiến trình ra khỏi BE
+  trước (việc khác, không làm ở đây) — lúc đó mới bỏ được Recreate/RWO.
 
 ## 4. Deploy BE lên k8s — flow
 

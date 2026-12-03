@@ -35,7 +35,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 | Method | Endpoint | Mô tả |
 |---|---|---|
-| `POST` | `/api/leads` | Lead form R1-2 (LEAD-01): body `{ name, email, phone (E.164), company, industry?, brand?, regions?, notes?, consentContact, consentMarketing?, turnstileToken?, utm?, source?, language?, market? }` → `201 { leadId, otpSent }`. Rate limit 5/phút/IP; email chưa xác thực trong 10 phút thì dùng lại lead cũ; SĐT sai định dạng E.164 → 422. |
+| `POST` | `/api/leads` | Lead form R1-2 (LEAD-01): body `{ name, email, phone (E.164), company, industry?, brand?, regions?, notes?, consentContact, consentMarketing?, turnstileToken?, utm?, source?, language?, market? }` → `201 { leadId, otpSent }`. Rate limit 5/phút/email; email chưa xác thực trong 10 phút thì dùng lại lead cũ; SĐT sai định dạng E.164 → 422. |
 | `POST` | `/api/leads/{id}/verify` | Xác thực OTP 6 số (hiệu lực 10 phút, tối đa 5 lần sai) → `{ verified, leadToken }` (JWT lead 60 phút). Mã sai → 400 `OTP_WRONG` kèm `details.attemptsLeft`; hết hạn → 400 `OTP_EXPIRED`; sai quá 5 lần → 429 `OTP_LOCKED`. Chỉ lead đã xác thực mới vào hàng đợi CRM. |
 | `POST` | `/api/leads/{id}/resend` | Gửi lại OTP: cooldown 60s (`429 RESEND_COOLDOWN` kèm `retryAfter`), tối đa 5 mã/ngày (`429 RESEND_LIMIT`). |
 | `PATCH` | `/api/leads/{id}` | Bổ sung hồ sơ sau xác thực (FE 21): cần `Authorization: Bearer <leadToken>` khớp leadId, chỉ cập nhật trường gửi lên. |
@@ -47,9 +47,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 | `POST` | `/api/contact` | Form Contact Us (F15). |
 | `GET` | `/api/auth/keycloak` | R2-3 (BE 39): bắt đầu đăng nhập Keycloak OIDC — chuyển tới authorize URL của Keycloak; chưa cấu hình → 503 `AUTH_NOT_CONFIGURED`. |
 | `GET` | `/api/auth/keycloak/callback` | R2-3 (BE 39): callback Keycloak — đổi code → userinfo → upsert/link user theo email → phát JWT user 24h `{type:"user", sub:user_id, email}` → redirect về Frontend kèm `?auth_token=`. |
-| `POST` | `/v1/auth/login` | R2-3 (BE 39): đăng nhập bằng mật khẩu — ĐANG ĐỂ SAU (chưa chốt lib hash argon2id vs scrypt) → 501 `AUTH_PASSWORD_NOT_CONFIGURED`. |
-| `POST` | `/v1/accounts` | R2-3 (BE 40): đăng ký tài khoản từ lead đã xác thực OTP — cần `Authorization: Bearer <leadToken>`; tạo-mới-hoặc-link theo email trong MỘT transaction (user + identity + chuyển đổi lead + backfill user_id + seed grants + CRM UPDATE); trả `{ user, token, linked }`. Lead chưa xác thực → 403; đã chuyển đổi rồi → 409 `LEAD_ALREADY_CONVERTED`; email khác đã có tài khoản → 409 `ACCOUNT_EXISTS`; có mật khẩu → 501 (chờ chốt lib hash). |
-| `GET` | `/v1/me` | R2-3 (BE 42): hồ sơ tài khoản (users là nguồn thật, fallback lead đã link) + grants + identities. Cần JWT user; không token → 401, token lead → 403. |
+| `POST` | `/v1/auth/login` | R2-3 (BE 39): đăng nhập bằng mật khẩu — direct grant Keycloak (client awing-web) → 401 `INVALID_CREDENTIALS` khi sai mật khẩu / chưa có mật khẩu / không có tài khoản, 503 `KEYCLOAK_UNAVAILABLE` khi Keycloak lỗi/chưa cấu hình. |
+| `POST` | `/v1/accounts` | R2-3 (BE 40): đăng ký tài khoản từ lead đã xác thực OTP — cần `Authorization: Bearer <leadToken>`; tạo-mới-hoặc-link theo email trong MỘT transaction (tài khoản Keycloak + chuyển đổi lead + backfill sub + seed grants + CRM UPDATE); trả `{ user, token, linked }`. Lead chưa xác thực → 403; đã chuyển đổi rồi → lũy đẳng trả `{ user, token, linked: true }`, kèm mật khẩu thì đặt lại mật khẩu qua Keycloak; email khác đã có tài khoản → 409 `ACCOUNT_EXISTS`; có mật khẩu → tạo/đặt mật khẩu trên Keycloak. |
+| `GET` | `/v1/me` | R2-3 (BE 42): hồ sơ tài khoản (Keycloak là nguồn thật, fallback lead mirror đã link) + grants + identities. Cần JWT user; không token → 401, token lead → 403. |
 | `PATCH` | `/v1/me` | R2-3 (BE 42): sửa hồ sơ — cập nhật users + mirror sang lead đã link + ghi consents + seed grant mới cho ngành/khu vực mới (chỉ tích lũy, không thu hồi) + CRM `lead_profile_updated`. Rate limit 5/phút/user. |
 | `GET` | `/v1/me/views` | R2-3 (BE 41): danh sách view đã lưu (`?limit&offset`). |
 | `POST` | `/v1/me/views` | R2-3 (BE 41): lưu view — body `{ name?, filters: {} }` → 201. |
@@ -61,7 +61,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 | `GET` | `/v1/me/newsletter` | R2-3 (BE 42): trạng thái đăng ký newsletter. |
 | `GET` | `/v1/me/export?format=json\|csv` | R2-3 (BE 42): xuất toàn bộ dữ liệu cá nhân (NĐ 13) — hồ sơ, đồng ý, views, lịch sử, tài liệu, đăng ký, ứng tuyển, newsletter. |
 | `DELETE` | `/v1/me` | R2-3 (BE 42): xoá tài khoản (NĐ 13) — soft delete + ẩn danh hoá users/leads, xoá grants/views/history/docs, giữ consent logs dạng ẩn danh, CRM nhận DELETE, file CV + file export bị xoá; token hết hiệu lực ngay. |
-| `POST` | `/api/webhooks/strapi` | Nhận webhook publish từ Strapi, gọi `POST /api/revalidate` của Frontend để xóa tag `strapi:<collection>` (BE 8; cần `FRONTEND_URL` + `REVALIDATE_SECRET` trùng với Frontend, thiếu secret thì bỏ qua bước revalidate). |
+| `POST` | `/api/webhooks/strapi` | Nhận webhook publish từ Strapi, gọi `POST /api/revalidate` của Frontend để xóa tag `strapi:<collection>` (BE 8; cần `FRONTEND_URL` + `REVALIDATE_SECRET` trùng với Frontend; thiếu secret + `APP_ENV=production` → 503 `WEBHOOK_NOT_CONFIGURED`, chỉ non-prod mới chấp nhận POST không auth). |
 
 Định dạng lỗi thống nhất: `{"error": {"code": "...", "message": "..."}}` (+ `details` tùy endpoint, vd. OTP sai kèm `attemptsLeft`).
 
@@ -103,7 +103,7 @@ Case study lấy qua Strapi REST, không qua backend này.
 
 Đã có trong code (không cần hạ tầng ngoài):
 
-- **API security (BE 24):** rate limit lead 5/phút/IP + OTP (tối đa 5 lần
+- **API security (BE 24):** rate limit lead 5/phút/email + OTP (tối đa 5 lần
   sai, cooldown 60s, tối đa 5 mã/ngày); CORS giới hạn theo
   `FRONTEND_ORIGIN` + `allow_private_network` cho preflight nội bộ;
   secret qua biến môi trường (không hardcode); lỗi thống nhất

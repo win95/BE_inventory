@@ -16,8 +16,6 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "")
 DB_SCHEMA = os.environ.get("DB_SCHEMA", "awing")
 # Bump sau deploy đổi shape JSON / pipeline — prefix cache key (invalidate không SCAN).
 DATA_CACHE_VERSION = os.environ.get("DATA_CACHE_VERSION", "1")
-# Chỉ export/upload volume local; không còn SQLite.
-DATABASE_PATH = os.environ.get("DATABASE_PATH", "")
 PORT = int(os.environ.get("PORT", "8000"))
 
 FRONTEND_ORIGINS = [
@@ -60,7 +58,7 @@ REVALIDATE_SECRET = os.environ.get("REVALIDATE_SECRET", "")
 REALTIME_INTERVAL_SECONDS = 30
 
 # Tăng trưởng số liệu mẫu (tran 18/11/2026): mỗi chu kỳ realtime, backend cộng
-# dồn số liệu vào SQLite rồi đẩy snapshot mới — số trên giao diện tăng dần.
+# dồn số liệu vào Postgres rồi đẩy snapshot mới — số trên giao diện tăng dần.
 # Đây là số tăng tổng hợp cho dữ liệu mẫu; khi có nguồn số liệu thật thì tắt
 # (GROWTH_ENABLED=false) và thay bằng ingestion thật.
 GROWTH_ENABLED = os.environ.get("GROWTH_ENABLED", "false").lower() in (
@@ -141,13 +139,16 @@ KEYCLOAK_SERVICE_CLIENT_ID = os.environ.get("KEYCLOAK_SERVICE_CLIENT_ID", "awing
 KEYCLOAK_SERVICE_CLIENT_SECRET = os.environ.get("KEYCLOAK_SERVICE_CLIENT_SECRET", "")
 KEYCLOAK_ADMIN_URL = os.environ.get("KEYCLOAK_ADMIN_URL", "").rstrip("/")
 # Rate limit đăng ký/tài khoản (kiến trúc Lead↔User §8): đăng ký 5/phút/IP,
-# đăng nhập 5/phút/email+IP, PATCH /v1/me 5/phút/user.
+# đăng nhập 5/phút/email+IP, PATCH /v1/me 5/phút/user, GET /v1/me* 5/phút/user.
 REGISTER_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("REGISTER_RATE_LIMIT_PER_MINUTE", "5")
 )
 LOGIN_RATE_LIMIT_PER_MINUTE = int(os.environ.get("LOGIN_RATE_LIMIT_PER_MINUTE", "5"))
 ME_PATCH_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("ME_PATCH_RATE_LIMIT_PER_MINUTE", "5")
+)
+ME_GET_RATE_LIMIT_PER_MINUTE = int(
+    os.environ.get("ME_GET_RATE_LIMIT_PER_MINUTE", "5")
 )
 # BE 40c fix (M5): chỉ tin X-Forwarded-For khi peer trực tiếp (IP mà
 # BE thấy trên socket) nằm trong các dải này — mặc định phủ localhost +
@@ -181,18 +182,11 @@ KC_DISCOVERY_CACHE_TTL_SECONDS = int(
     os.environ.get("KC_DISCOVERY_CACHE_TTL_SECONDS", "3600")
 )
 
-# R2-1 — Data API + ETL mô phỏng (BE 27-38, Docs §6/§8.3).
-# ETL chạy 1 lần/ngày, xong trước 07:00 (DATA-01): scheduler kiểm tra mỗi
-# phút, chạy khi tới ETL_RUN_HOUR; tới ETL_ALERT_HOUR mà chưa có lần chạy
-# thành công trong ngày thì ghi cảnh báo [DATA_API_ALERT].
-ETL_RUN_HOUR = int(os.environ.get("ETL_RUN_HOUR", "6"))
-ETL_ALERT_HOUR = int(os.environ.get("ETL_ALERT_HOUR", "7"))
-# Số ngày lịch sử ETL giữ trong fact_daily_metrics (365 để thẻ "Mỗi tháng"
-# 12 tháng chạy được cho tầng cho phép; hex chỉ giữ ETL_HEX_HISTORY_DAYS).
-ETL_HISTORY_DAYS = int(os.environ.get("ETL_HISTORY_DAYS", "365"))
-ETL_HEX_HISTORY_DAYS = int(os.environ.get("ETL_HEX_HISTORY_DAYS", "90"))
-# Cache trong tiến trình (BE chưa có Redis — Redis là điểm thay sau, xem
-# app/data_api/cache.py): Khách 24h, Lead/Tài khoản 1h; xóa sau mỗi lần ETL.
+# R2-1 — Data API (BE 27-38, Docs §6/§8.3). ETL ở ngoài BE (pipeline/DWH);
+# BE chỉ đọc fact/dim qua Postgres, không còn ETL scheduler trên BE.
+# Cache Data API trên Redis (backend chính từ 01/12/2026, xem
+# app/data_api/cache.py): Khách 24h, Lead/Tài khoản 1h; invalidate bằng
+# TTL hoặc bump DATA_CACHE_VERSION (cache.clear() chưa nối trigger nào).
 DATA_API_GUEST_CACHE_TTL_SECONDS = int(
     os.environ.get("DATA_API_GUEST_CACHE_TTL_SECONDS", "86400")
 )

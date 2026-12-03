@@ -205,6 +205,7 @@ def post_lead(
 def verify_lead(
     lead_id: int,
     payload: OtpVerifyPayload,
+    request: Request,
     conn: sqlite3.Connection = Depends(db.get_conn),
 ):
     lead = _lead_row(conn, lead_id)
@@ -226,6 +227,14 @@ def verify_lead(
             "EMAIL_DELETED",
             "Email này đã xoá tài khoản, không xác thực được.",
         )
+    # Giới hạn đoán mã OTP 5/phút/lead (như các endpoint auth khác) —
+    # lead_id tăng dần nên không giới hạn theo IP/email; OTP tự thân
+    # cũng khoá sau nhiều lần sai, đây là lớp HTTP chặn trước.
+    if rate_limit.limited(
+        f"otp-verify:lead:{lead_id}",
+        config.LOGIN_RATE_LIMIT_PER_MINUTE,
+    ):
+        return _error(429, "RATE_LIMITED", "Thử quá nhanh, thử lại sau 1 phút.")
     # Không có đường tắt cho lead đã xác thực: cấp token mới vẫn phải qua
     # OTP hợp lệ (mã gửi tới email của lead). Trước đây nhánh verified
     # trả token ngay không cần mã — lead ID tăng dần đoán được nên bất kỳ

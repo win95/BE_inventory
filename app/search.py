@@ -27,10 +27,15 @@ logger = logging.getLogger("awing.search")
 TYPES = ("products", "solutions", "resources", "events", "news", "jobs")
 
 # collection Strapi -> (loại kết quả, mẫu URL, trường tiêu đề, trường tóm tắt)
+# case-studies là một dạng resources (như articles -> news): gom về loại
+# "resources" để lọc/facet theo TYPES hiện có; URL theo route detail
+# case-study của FE (/case-studies/{slug}, không phải /resources/{slug}
+# vốn là trang article).
 _COLLECTIONS = {
     "products": ("products", "/products/{slug}", "name", "tagline"),
     "solutions": ("solutions", "/products/{product}/{slug}", "name", "summary"),
     "resources": ("resources", "/resources/{slug}", "title", "summary"),
+    "case-studies": ("resources", "/case-studies/{slug}", "title", "summary"),
     "events": ("events", "/events/{slug}", "title", None),
     "articles": ("news", "/news/{slug}", "title", None),
     "jobs": ("jobs", "/careers/{slug}", "title", None),
@@ -58,7 +63,7 @@ _FALLBACK_SOLUTIONS = [
     ("in-store-wifi-media", "In-Store Wi-Fi Media", "retail-media-activation"),
     ("shopper-activation", "Shopper Activation", "retail-media-activation"),
     ("mall-digital-promotions", "Mall Digital Promotions", "retail-media-activation"),
-    ("sampling-and-coupons", "Sampling & Coupons", "retail-media-activation"),
+    ("product-trials-and-sampling", "Product Trials & Sampling", "retail-media-activation"),
     ("retail-partner-network", "Retail Partner Network", "retail-media-activation"),
     ("footfall-attribution", "Footfall Attribution", "measurement"),
     ("brand-lift", "Brand Lift", "measurement"),

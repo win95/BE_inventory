@@ -31,7 +31,7 @@ _BBOX_RE = re.compile(
 
 
 class ParamValidationError(Exception):
-    """Tham số client không hợp lệ — router trả 422."""
+    """Tham số client không hợp lệ — router trả 400 (envelope {error: ...})."""
 
     def __init__(self, code: str, message: str):
         self.code = code
@@ -60,6 +60,13 @@ def normalize_metric(metric: str) -> str:
     m = _check_len(metric or "connections", "metric")
     if m not in policy.METRIC_MIN_TIER:
         raise ParamValidationError("INVALID_METRIC", f"metric không hỗ trợ: {m}.")
+    if m in policy.DERIVED_METRICS:
+        # Có trong METRIC_MIN_TIER/meta nhưng không có SQL tổng hợp trực
+        # tiếp — từ chối 400 ở đây thay vì KeyError -> 500 ở tầng query.
+        raise ParamValidationError(
+            "INVALID_METRIC",
+            f"metric '{m}' là chỉ số dẫn xuất, không truy vấn trực tiếp được.",
+        )
     return m
 
 

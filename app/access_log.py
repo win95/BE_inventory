@@ -11,7 +11,6 @@ Mỗi hàm mở connection riêng, commit ngay, lỗi thì chỉ ghi log warning
 
 import json
 import logging
-import sqlite3
 
 from . import db
 

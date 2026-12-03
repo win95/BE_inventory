@@ -66,7 +66,9 @@ Thiết kế đầy đủ: `~/workspace/your_files/kien-truc-dong-bo-lead-user/k
   phát BE JWT 24h. Email chưa có tài khoản, tài khoản chưa đặt mật khẩu
   hay sai mật khẩu đều → 401 `INVALID_CREDENTIALS` (không lộ user tồn
   tại hay không); Keycloak lỗi/chưa cấu hình → 503
-  `KEYCLOAK_UNAVAILABLE`. Rate limit 5/phút/email. Không kiểm tra
+  `KEYCLOAK_UNAVAILABLE`. Rate limit 5/phút/email+IP (key
+  `login:<email>:<ip>`); OIDC authorize/callback dùng key IP-only riêng
+  (`keycloak-login:<ip>`). Không kiểm tra
   `email_verified` — tài khoản pipeline tạo ra đăng nhập được bằng mật
   khẩu ngẫu nhiên ngay cả khi chưa click link kích hoạt.
 - `POST /v1/auth/logout`: cần Bearer BE JWT hợp lệ; ghi `jti` vào

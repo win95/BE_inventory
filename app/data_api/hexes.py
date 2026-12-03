@@ -10,10 +10,6 @@
   (apply_threshold) — áp cho cả hexes lẫn breakdown.
 """
 
-import hashlib
-import sqlite3
-from pathlib import Path
-
 from . import labels
 
 try:
@@ -69,26 +65,6 @@ def cells_for_province(province: str, res: int) -> list[tuple[str, float]]:
                 out.append((child, w / 7))
         return out
     raise ValueError(f"Không hỗ trợ res={res} (chỉ 7/8).")
-
-
-def split_value(total: int, weights: list[float]) -> list[int]:
-    """Chia số nguyên theo trọng số, giữ tổng đúng (phần dư về ô lớn nhất)."""
-    if total <= 0 or not weights:
-        return [0] * len(weights)
-    raw = [total * w for w in weights]
-    out = [int(x) for x in raw]
-    rest = total - sum(out)
-    if rest:
-        biggest = max(range(len(weights)), key=lambda i: weights[i])
-        out[biggest] += rest
-    return out
-
-
-def hash01(*parts: str) -> float:
-    """Số giả ngẫu nhiên xác định trong [0, 1) từ các phần — ETL chạy lại
-    cho cùng một ngày/tỉnh/loại vẫn ra cùng một số (đối soát được)."""
-    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()
-    return int(digest[:8], 16) / 0xFFFFFFFF
 
 
 def apply_threshold(

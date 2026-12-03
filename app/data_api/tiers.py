@@ -226,6 +226,23 @@ def check_hex_res(identity: Identity, res: int) -> None:
         raise ForbiddenError(f"Tầng {identity.tier} không được xem H3 res {res}.")
 
 
+def check_hex_res_scope(
+    identity: Identity, res: int, region: str | None, province: str | None,
+) -> None:
+    """403 khi account xin H3 res 8 mà không khoanh vùng (policy.py:
+    hex_res8_requires_scope — luật quyền nằm ở policy, không ở router)."""
+    if (
+        res == 8
+        and policy.hex_res8_requires_scope(identity.tier)
+        and not region
+        and not province
+    ):
+        deny("hex_res8_no_scope", tier=identity.tier, res=res)
+        raise ForbiddenError(
+            "H3 res 8 cần tham số region hoặc province để khoanh vùng."
+        )
+
+
 class ForbiddenError(Exception):
     """Lỗi 403 nội bộ — router đổi thành {"error": {...}}."""
 
