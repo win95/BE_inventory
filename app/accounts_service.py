@@ -11,8 +11,8 @@ P1): create-or-link theo email — tài khoản nằm ở Keycloak (Admin API),
 link lead bằng `leads.converted_keycloak_sub` (UUID) + email; seed
 grants, copy consents, queue CRM `account_created` dạng UPDATE trong CÙNG
 1 transaction DB. Đồng bộ = 1 transaction + CRM qua `crm_outbox` (INSERT
-trực tiếp — `crm.queue_outbox` tự commit nên không dùng trong transaction
-này).
+trực tiếp qua repo — `crm.queue_outbox` service tự commit nên không dùng
+trong transaction này).
 
 Mật khẩu ngẫu nhiên pipeline: 12 ký tự chữ+số (module `secrets`) — chỉ
 còn hàm sinh ở đây; hash nằm ở Keycloak, BE không hash nữa (BE 40c xoá
@@ -24,66 +24,72 @@ import hashlib
 import json
 import logging
 import secrets
-import sqlite3
 import string
 
-from . import access_log, config, email as email_mod
-from . import keycloak_admin
+from . import access_log, keycloak_admin
+from . import email as email_mod
+from .core import config
+from .core.constants import ACTIVATION_TOKEN_BYTES, RANDOM_PASSWORD_LENGTH
+from .core.exceptions import ActivationTokenError, ConversionError
+from .pg_conn import PgConnection
+from .repositories import (
+    activation_tokens as activation_tokens_repo,
+)
+from .repositories import (
+    consents as consents_repo,
+)
+from .repositories import (
+    crm as crm_repo,
+)
+from .repositories import (
+    deleted_accounts as deleted_accounts_repo,
+)
+from .repositories import (
+    grants as grants_repo,
+)
+from .repositories import (
+    leads as leads_repo,
+)
+from .utils.time import as_aware, now
 
 logger = logging.getLogger("awing.backend.accounts_service")
 
 _ALPHABET = string.ascii_letters + string.digits
 
+# Re-export để router cũ (`from ..accounts_service import ...`) vẫn chạy;
+# định nghĩa gốc đã dời sang core.exceptions (wave 1A).
+__all__ = [
+    "ActivationTokenError",
+    "ConversionError",
+    "consume_activation_token",
+    "convert_lead",
+    "create_activation_token",
+    "generate_random_password",
+    "is_email_deleted",
+    "is_sub_deleted",
+    "lookup_activation_token",
+    "resend_activation",
+    "reset_password",
+    "run_account_pipeline",
+    "seed_grants",
+]
 
-def generate_random_password(length: int = 12) -> str:
+
+def generate_random_password(length: int = RANDOM_PASSWORD_LENGTH) -> str:
     """Mật khẩu ngẫu nhiên `length` ký tự chữ+số (module `secrets`)."""
     return "".join(secrets.choice(_ALPHABET) for _ in range(length))
 
 
-class ConversionError(Exception):
-    """Lỗi chuyển đổi có mã lỗi API: endpoint bắt và trả đúng status/code."""
-
-    def __init__(self, status: int, code: str, message: str):
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
-
-
-class ActivationTokenError(Exception):
-    """Lỗi tra token kích hoạt: endpoint bắt và trả đúng status/code."""
-
-    def __init__(self, status: int, code: str, message: str):
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
-
-
-def _now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
-
-
-def is_email_deleted(conn: sqlite3.Connection, email: str) -> bool:
+def is_email_deleted(conn: PgConnection, email: str) -> bool:
     """Email đã xoá tài khoản (bảng deleted_accounts) thì không tạo lại —
     xoá là cuối cùng (NĐ 13)."""
-    row = conn.execute(
-        "SELECT 1 FROM deleted_accounts WHERE email = ?",
-        ((email or "").strip().lower(),),
-    ).fetchone()
-    return row is not None
+    return deleted_accounts_repo.is_email_deleted(conn.session, email)
 
 
-def is_sub_deleted(conn: sqlite3.Connection, keycloak_sub: str) -> bool:
+def is_sub_deleted(conn: PgConnection, keycloak_sub: str) -> bool:
     """Keycloak sub có trong tombstone `deleted_accounts` không — dùng
     khi lead row đã bị ẩn danh hoá sau DELETE (email gốc không còn)."""
-    if not keycloak_sub:
-        return False
-    row = conn.execute(
-        "SELECT 1 FROM deleted_accounts WHERE keycloak_sub = ?",
-        (keycloak_sub,),
-    ).fetchone()
-    return row is not None
+    return deleted_accounts_repo.is_sub_deleted(conn.session, keycloak_sub)
 
 
 def _profile_attributes(lead) -> dict:
@@ -106,7 +112,7 @@ def _profile_attributes(lead) -> dict:
     return attrs
 
 
-def seed_grants(conn: sqlite3.Connection, email: str, lead) -> None:
+def seed_grants(conn: PgConnection, email: str, lead) -> None:
     """Seed quyền mở khoá từ lead.industry/regions lúc chuyển đổi.
 
     BẢN ĐỀ XUẤT, CHỜ DUYỆT (luật "quyền chỉ tích luỹ" — kiến trúc §4):
@@ -116,49 +122,37 @@ def seed_grants(conn: sqlite3.Connection, email: str, lead) -> None:
     email, không còn cột user_id.
     """
     email_norm = email.strip().lower()
+    session = conn.session
     if lead["industry"]:
-        conn.execute(
-            "INSERT OR IGNORE INTO unlock_grants "
-            "(email, dimension, value, source, lead_id) "
-            "VALUES (?, 'industry', ?, 'registration', ?)",
-            (email_norm, lead["industry"], lead["id"]),
+        grants_repo.seed_grant(
+            session, email_norm, "industry", lead["industry"], "registration", lead["id"]
         )
     try:
         regions = json.loads(lead["regions"] or "[]")
     except (ValueError, TypeError):
         regions = []
     for region in regions or []:
-        conn.execute(
-            "INSERT OR IGNORE INTO unlock_grants "
-            "(email, dimension, value, source, lead_id) "
-            "VALUES (?, 'region', ?, 'registration', ?)",
-            (email_norm, str(region), lead["id"]),
+        grants_repo.seed_grant(
+            session, email_norm, "region", str(region), "registration", lead["id"]
         )
 
 
-def _copy_lead_consents(conn: sqlite3.Connection, lead_id: int, email: str) -> None:
+def _copy_lead_consents(conn: PgConnection, lead_id: int, email: str) -> None:
     """Chuyển trạng thái đồng ý mới nhất của lead sang bảng consents hợp
     nhất (key email) — từ R2, mọi ghi consent mới vào bảng này."""
     email_norm = email.strip().lower()
-    rows = conn.execute(
-        "SELECT purpose, granted FROM lead_consents WHERE lead_id = ? "
-        "ORDER BY id DESC",
-        (lead_id,),
-    ).fetchall()
+    session = conn.session
+    rows = consents_repo.latest_by_lead(session, lead_id)
     seen: set[str] = set()
     for row in rows:
         if row["purpose"] in seen:
             continue
         seen.add(row["purpose"])
-        conn.execute(
-            "INSERT INTO consents (email, purpose, granted, source) "
-            "VALUES (?, ?, ?, 'lead_form')",
-            (email_norm, row["purpose"], row["granted"]),
-        )
+        consents_repo.insert(session, email_norm, row["purpose"], bool(row["granted"]), "lead_form")
 
 
 def convert_lead(
-    conn: sqlite3.Connection,
+    conn: PgConnection,
     lead,
     *,
     password: str | None = None,
@@ -208,34 +202,30 @@ def convert_lead(
             keycloak_admin.set_password(kc_user["id"], password)
     keycloak_sub = kc_user["id"]
     try:
-        conn.execute(
-            "UPDATE leads SET converted_keycloak_sub = ?, "
-            "converted_at = datetime('now') WHERE id = ?",
-            (keycloak_sub, lead["id"]),
-        )
+        session = conn.session
+        leads_repo.mark_converted(session, lead["id"], keycloak_sub)
         seed_grants(conn, lead_email, lead)
         _copy_lead_consents(conn, lead["id"], lead_email)
-        # Queue CRM TRONG CÙNG transaction (INSERT trực tiếp, không dùng
-        # crm.queue_outbox — hàm đó commit ngay, sẽ phá vỡ tính nguyên tử
-        # của chuyển đổi: lỗi ở bước sau không rollback được bước trước).
+        # Queue CRM TRONG CÙNG transaction (INSERT trực tiếp qua repo,
+        # không dùng crm.queue_outbox service — hàm đó commit ngay, sẽ
+        # phá vỡ tính nguyên tử của chuyển đổi: lỗi ở bước sau không
+        # rollback được bước trước).
         # ref_id = lead_id (INTEGER); keycloak_sub nằm trong payload JSON.
-        conn.execute(
-            "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
-            (
-                "account_created",
-                lead["id"],
-                json.dumps(
-                    {
-                        "account_id": keycloak_sub,
-                        "keycloak_sub": keycloak_sub,
-                        "lead_id": lead["id"],
-                        "email": lead_email,
-                        "name": lead["name"],
-                        "company": lead["company"],
-                        "type": "UPDATE",  # lead đã có trong CRM từ lúc verify
-                    },
-                    ensure_ascii=False,
-                ),
+        crm_repo.queue_outbox(
+            session,
+            "account_created",
+            lead["id"],
+            json.dumps(
+                {
+                    "account_id": keycloak_sub,
+                    "keycloak_sub": keycloak_sub,
+                    "lead_id": lead["id"],
+                    "email": lead_email,
+                    "name": lead["name"],
+                    "company": lead["company"],
+                    "type": "UPDATE",  # lead đã có trong CRM từ lúc verify
+                },
+                ensure_ascii=False,
             ),
         )
         conn.commit()
@@ -254,35 +244,34 @@ def _activation_url(raw_token: str) -> str:
 
 
 def create_activation_token(
-    conn: sqlite3.Connection, email: str, keycloak_sub: str | None
+    conn: PgConnection, email: str, keycloak_sub: str | None
 ) -> str:
     """Tạo token kích hoạt: trả token GỐC (chỉ caller này được thấy — gửi
     vào email rồi quên); DB chỉ lưu SHA-256 hash, hết hạn sau
     ACTIVATION_LINK_TTL_DAYS ngày, dùng 1 lần (cột used_at). BE 40c:
     token gắn với email + Keycloak sub (không còn user_id)."""
-    raw = secrets.token_urlsafe(32)
+    raw = secrets.token_urlsafe(ACTIVATION_TOKEN_BYTES)
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
-    expires = _now() + datetime.timedelta(days=config.ACTIVATION_LINK_TTL_DAYS)
-    conn.execute(
-        "INSERT INTO account_activation_tokens "
-        "(email, keycloak_sub, token_hash, expires_at) VALUES (?, ?, ?, ?)",
-        ((email or "").strip().lower(), keycloak_sub, token_hash, expires.isoformat()),
+    expires = now() + datetime.timedelta(days=config.ACTIVATION_LINK_TTL_DAYS)
+    activation_tokens_repo.create(
+        conn.session,
+        (email or "").strip().lower(),
+        keycloak_sub,
+        token_hash,
+        expires,
     )
     conn.commit()
     return raw
 
 
 def lookup_activation_token(
-    conn: sqlite3.Connection, raw_token: str
-) -> tuple[sqlite3.Row, str, str | None]:
+    conn: PgConnection, raw_token: str
+) -> tuple[dict, str, str | None]:
     """Tra token kích hoạt: trả (token_row, email, keycloak_sub). Token lạ
     → 404; đã dùng → 410 USED; hết hạn → 410 EXPIRED. Token gắn với đúng
     1 tài khoản nên không kích hoạt hộ tài khoản khác được."""
     token_hash = hashlib.sha256((raw_token or "").encode()).hexdigest()
-    row = conn.execute(
-        "SELECT * FROM account_activation_tokens WHERE token_hash = ?",
-        (token_hash,),
-    ).fetchone()
+    row = activation_tokens_repo.get_by_token_hash(conn.session, token_hash)
     if row is None:
         raise ActivationTokenError(
             404, "ACTIVATION_TOKEN_NOT_FOUND", "Liên kết kích hoạt không đúng."
@@ -291,25 +280,22 @@ def lookup_activation_token(
         raise ActivationTokenError(
             410, "ACTIVATION_LINK_USED", "Liên kết này đã được dùng rồi."
         )
-    if _now() > datetime.datetime.fromisoformat(row["expires_at"]):
+    if now() > as_aware(row["expires_at"]):
         raise ActivationTokenError(
             410, "ACTIVATION_LINK_EXPIRED", "Liên kết kích hoạt đã hết hạn."
         )
     return row, row["email"], row["keycloak_sub"]
 
 
-def consume_activation_token(conn: sqlite3.Connection, token_row) -> None:
+def consume_activation_token(conn: PgConnection, token_row) -> None:
     """Đánh dấu token đã dùng (1 transaction). Mật khẩu + emailVerified
     đã được đặt qua Keycloak Admin API TRƯỚC khi gọi hàm này (xem
     app/routers/activation.py) — hàm này chỉ ghi DB."""
-    conn.execute(
-        "UPDATE account_activation_tokens SET used_at = ? WHERE id = ?",
-        (_now().isoformat(), token_row["id"]),
-    )
+    activation_tokens_repo.mark_used(conn.session, token_row["id"], now())
     conn.commit()
 
 
-def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
+def run_account_pipeline(conn: PgConnection, lead_id: int) -> dict | None:
     """Pipeline tạo tài khoản tự động sau OTP verify (BE 40b, BE 40c
     chuyển sang Keycloak).
 
@@ -326,7 +312,7 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
     thêm một lớp — pipeline lỗi không được làm verify fail).
     """
     try:
-        lead = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        lead = leads_repo.get_by_id(conn.session, lead_id)
         if lead is None or not lead["verified"]:
             return None
         if lead["converted_keycloak_sub"] is not None:
@@ -334,7 +320,7 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
         lead_email = (lead["email"] or "").strip().lower()
         existing = keycloak_admin.get_user_by_email(lead_email)
         if existing is None:
-            password = generate_random_password(12)
+            password = generate_random_password()
             kc_user, _created = convert_lead(
                 conn, lead, password=password, email_verified=False
             )
@@ -375,7 +361,7 @@ def run_account_pipeline(conn: sqlite3.Connection, lead_id: int) -> dict | None:
         return None
 
 
-def resend_activation(conn: sqlite3.Connection, email: str, keycloak_sub: str) -> bool:
+def resend_activation(conn: PgConnection, email: str, keycloak_sub: str) -> bool:
     """Gửi lại email kích hoạt (M4, POST /v1/auth/resend-activation).
 
     Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → token
@@ -384,20 +370,20 @@ def resend_activation(conn: sqlite3.Connection, email: str, keycloak_sub: str) -
     kiểm tra user Keycloak tồn tại VÀ emailVerified=false; lỗi Keycloak
     (503/400) để router map thành response.
     """
-    password = generate_random_password(12)
+    password = generate_random_password()
     keycloak_admin.set_password(keycloak_sub, password)
     raw_token = create_activation_token(conn, email, keycloak_sub)
     url = _activation_url(raw_token)
     return email_mod.send_account_activation(email, password, url, "vi")
 
 
-def reset_password(conn: sqlite3.Connection, email: str, keycloak_sub: str) -> bool:
+def reset_password(conn: PgConnection, email: str, keycloak_sub: str) -> bool:
     """Quên mật khẩu (M4, POST /v1/auth/forgot-password).
 
     Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → email chứa
     mật khẩu mới (user đăng nhập ngay được; đổi lại sau qua link kích
     hoạt). Caller đã kiểm tra user Keycloak tồn tại.
     """
-    password = generate_random_password(12)
+    password = generate_random_password()
     keycloak_admin.set_password(keycloak_sub, password)
     return email_mod.send_new_password(email, password, "vi")

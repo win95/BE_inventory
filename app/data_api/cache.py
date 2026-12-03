@@ -19,7 +19,8 @@ import json
 import threading
 import time
 
-from .. import config, redis_client
+from .. import redis_client
+from ..core import config
 
 _store: dict[str, tuple[float, object]] = {}
 _lock = threading.Lock()
@@ -65,13 +66,17 @@ def _dict_clear() -> int:
 
 
 def get(key: str):
-    """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ."""
+    """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ.
+
+    Chưa stale-serving (Phase 1.5, sau khi bind ACM): khi ACM mất kết
+    nối, /v1 sẽ trả entry cache kể cả hết TTL thay vì 503 — gắn ở đây
+    (đọc lại entry đã hết hạn thay vì trả None) khi đó.
+    """
     try:
         ok, raw = redis_client.rget_status(_DATA_PREFIX + key)
     except Exception:  # noqa: BLE001 - fail-open, đọc dict
         ok, raw = False, None
     if not ok:
-        # Redis tắt/lỗi → dict trong bộ nhớ của worker này.
         return _dict_get(key)
     # Redis trả lời được: miss là miss — KHÔNG đọc dict (dict worker này có
     # thể còn bản trước ETL vì clear() chạy ở worker khác).

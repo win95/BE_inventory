@@ -15,10 +15,22 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import config, crm, db
+from . import crm, db
+from .core import config
+from .core.constants import CORS_ALLOW_HEADERS, CORS_ALLOW_METHODS
+from .core.errors import register_exception_handlers
 from .data_api import exports as data_exports
 from .data_api import router as data_api_router
-from .routers import accounts, activation, auth_keycloak, leads, me, registrations, search, webhooks
+from .routers import (
+    accounts,
+    activation,
+    auth_keycloak,
+    leads,
+    me,
+    registrations,
+    search,
+    webhooks,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("awing.backend")
@@ -46,8 +58,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=config.FRONTEND_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
-    allow_headers=["*"],
+    allow_methods=CORS_ALLOW_METHODS,
+    allow_headers=CORS_ALLOW_HEADERS,
     # Chrome gửi preflight kèm Access-Control-Request-Private-Network khi
     # trang ở 127.0.0.1 gọi API ở cổng khác — Starlette trả 400 nếu không
     # bật cờ này (phát hiện 23/11/2026: OPTIONS /api/leads 400 làm form
@@ -80,4 +92,6 @@ app.include_router(activation.router)
 app.include_router(me.router)
 app.include_router(webhooks.router)
 app.include_router(data_api_router.router)
-data_api_router.register_exception_handlers(app)
+# Handlers tập trung (core/errors.py): RequestValidationError → 422,
+# ParamValidationError → 400. Handler Exception → 500 ở trên.
+register_exception_handlers(app)

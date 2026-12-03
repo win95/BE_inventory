@@ -10,14 +10,14 @@
   (apply_threshold) — áp cho cả hexes lẫn breakdown.
 """
 
-from . import labels
+from ..services import seed as seed_service
 
 try:
     import h3
-except ImportError:  # noqa: BLE001 - môi trường chưa cài h3
+except ImportError:
     h3 = None  # type: ignore[assignment]
 
-CENTROIDS_CSV = labels.DATA_DIR / "province_centroids.csv"
+CENTROIDS_CSV = seed_service.DATA_DIR / "province_centroids.csv"
 
 _CENTER_WEIGHT = 0.4
 _RING_WEIGHT = 0.1  # 6 ô vòng x 0.1 + trung tâm 0.4 = 1.0

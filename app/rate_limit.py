@@ -13,13 +13,13 @@ từ phải — production sau Caddy đặt 1).
 
 import ipaddress
 import logging
-import os
 import secrets
 import time
 
 from fastapi import Request
 
-from . import config, redis_client
+from . import redis_client
+from .core import config
 
 logger = logging.getLogger("awing.backend.rate_limit")
 
@@ -68,11 +68,7 @@ def _trusted_proxy_hops() -> int:
     proxy tin cậy gần nhất ghi; mọi mục bên trái do client tự khai bị bỏ,
     nên client không giả IP để né rate limit được.
     """
-    try:
-        n = int(os.environ.get("TRUSTED_PROXY_HOPS", "0"))
-    except ValueError:
-        return 0
-    return n if n >= 0 else 0
+    return config.TRUSTED_PROXY_HOPS
 
 
 def client_ip(request: Request) -> str:

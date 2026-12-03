@@ -10,11 +10,10 @@ import json
 import logging
 import urllib.request
 
-from . import config
+from .core import config
+from .core.constants import TURNSTILE_SITEVERIFY_URL, URLLIB_TIMEOUT_SECONDS
 
 logger = logging.getLogger("awing.turnstile")
-
-SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
 
 def verify_turnstile_token(token: str | None, remote_ip: str | None = None) -> bool:
@@ -36,13 +35,13 @@ def verify_turnstile_token(token: str | None, remote_ip: str | None = None) -> b
     ).encode()
     try:
         req = urllib.request.Request(
-            SITEVERIFY_URL,
+            TURNSTILE_SITEVERIFY_URL,
             data=body,
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=10) as res:
+        with urllib.request.urlopen(req, timeout=URLLIB_TIMEOUT_SECONDS) as res:
             result = json.loads(res.read().decode())
         return bool(result.get("success"))
-    except Exception:  # noqa: BLE001 - lỗi mạng khi xác minh = từ chối
+    except Exception:
         logger.exception("Turnstile: siteverify lỗi")
         return False

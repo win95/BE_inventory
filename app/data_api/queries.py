@@ -1,40 +1,30 @@
 """Tầng truy vấn dữ liệu cho /v1/* (BE 31-35).
 
 - Mọi hàm nhận `identity` đã xác thực; kiểm tra quyền ĐÃ XONG ở router
-  (tiers.check_*) TRƯỚC KHI gọi vào đây — hàm query chỉ áp giới hạn tầng
+  (permissions/data.py: check_*) TRƯỚC KHI gọi vào đây — hàm query chỉ áp giới hạn tầng
   (clamp cửa sổ, lọc region) chứ không tự quyết quyền.
 - Không endpoint nào trả tọa độ thô hay doanh thu: các hàm này chỉ SELECT
   các cột trong METRIC_COLUMNS + khóa chiều; fact_hex không có lat/lng.
 - Chỉ số dẫn xuất (connections_per_venue, growth_pct, share_pct) tính từ
   số cơ sở. "Mỗi phút" = lượt/ngày / 1440 (dẫn xuất, không realtime).
+- Truy vấn fact/dim qua repositories (facts_repo/dims_repo/labels) nhận
+  Session từ conn.session; không còn SQL thô ở đây (wave 2B).
 """
 
 import datetime
 
 from .. import db
+from ..core.exceptions import NoDataError, invalid_param
+from ..dependencies.auth import Identity
+from ..permissions import policy
 from ..repositories import dims_repo, facts_repo
-from . import hexes as hexes_lib, labels, policy
-from .tiers import Identity
+from ..repositories import labels as labels_repo
+from . import hexes as hexes_lib
 
 Conn = db.PgConnection
 
-_METRIC_SQL = {
-    "connections": "SUM(f.connections)",
-    "views": "SUM(f.views)",
-    "venues": "SUM(f.venues)",
-    "partners": "SUM(f.partners)",
-    "connections_per_venue": "SUM(f.connections) * 1.0 / NULLIF(SUM(f.venues), 0)",
-}
-
-_BY_SQL = {
-    "venue_type": ("venue_type", "f.venue_type"),
-    "province": ("province", "f.province"),
-    "region": ("region", "p.region"),
-}
-
-
-class NoDataError(Exception):
-    """Chưa có dữ liệu tổng hợp trong DB."""
+# Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
+__all__ = ["NoDataError"]
 
 
 def _latest_date(conn: Conn) -> str | None:
@@ -61,6 +51,13 @@ def _parse_date(value: str | None) -> datetime.date | None:
         return None
 
 
+def _period_key(period) -> str:
+    """period repo trả kiểu native (date/str) -> chuỗi như PgRow cũ."""
+    if isinstance(period, datetime.date):
+        return period.isoformat()
+    return str(period)
+
+
 def clamp_window(
     identity: Identity, latest: str, from_s: str | None, to_s: str | None,
     default_days: int,
@@ -74,12 +71,10 @@ def clamp_window(
     max_days = policy.max_days(identity.tier)
     to_d = _parse_date(to_s) or latest_d
     from_d = _parse_date(from_s)
-    if to_d > latest_d:
-        to_d = latest_d
+    to_d = min(to_d, latest_d)
     if from_d is None:
         from_d = to_d - datetime.timedelta(days=default_days - 1)
-    if from_d > to_d:
-        from_d = to_d
+    from_d = min(from_d, to_d)
     clamped = False
     if (to_d - from_d).days + 1 > max_days:
         from_d = to_d - datetime.timedelta(days=max_days - 1)
@@ -100,14 +95,14 @@ def clamp_window(
 def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
     """Một ngày (hexes ?date=) kẹp vào cửa sổ tầng [latest - max_days + 1, latest].
 
-    date_s sai định dạng -> ValueError (router trả 400).
+    date_s sai định dạng -> AppError 400 INVALID_PARAM (router trả 400).
     """
     latest_d = datetime.date.fromisoformat(latest)
     if not date_s:
         return latest
     d = _parse_date(date_s)
     if d is None:
-        raise ValueError("date phải dạng YYYY-MM-DD.")
+        raise invalid_param("date phải dạng YYYY-MM-DD.")
     min_d = latest_d - datetime.timedelta(days=policy.max_days(identity.tier) - 1)
     return min(max(d, min_d), latest_d).isoformat()
 
@@ -133,8 +128,7 @@ def snapshot(conn: Conn, identity: Identity, days: int, include_views: bool = Tr
     if days > max_days:
         days = max_days
         clamped = True
-    if days < 1:
-        days = 1
+    days = max(days, 1)
     end = datetime.date.fromisoformat(latest)
     start = end - datetime.timedelta(days=days - 1)
     prev_end = start - datetime.timedelta(days=1)
@@ -150,6 +144,7 @@ def snapshot(conn: Conn, identity: Identity, days: int, include_views: bool = Tr
     if prev["connections"]:
         growth = round((cur["connections"] - prev["connections"]) * 100.0 / prev["connections"], 2)
     per_day = round(cur["connections"] / days, 2) if days else 0
+    session = conn.session
     out = {
         "asOf": asof(conn),
         "window_days": days,
@@ -161,16 +156,16 @@ def snapshot(conn: Conn, identity: Identity, days: int, include_views: bool = Tr
         "provinces_covered": cov_val,
         "growth_pct": growth,
         "per_day": per_day,
-        "per_minute": round(per_day / 1440, 2),  # dẫn xuất từ số ngày (mockup "Mỗi phút")
+        "per_minute": round(per_day / 1440, 2),
         "labels": {
-            "connections": labels.label(conn, "metric", "connections"),
-            "venues": labels.label(conn, "metric", "venues"),
-            "partners": labels.label(conn, "metric", "partners"),
+            "connections": labels_repo.get_label(session, "metric", "connections"),
+            "venues": labels_repo.get_label(session, "metric", "venues"),
+            "partners": labels_repo.get_label(session, "metric", "partners"),
         },
     }
     if include_views:
         out["views"] = cur["views"]
-        out["labels"]["views"] = labels.label(conn, "metric", "views")
+        out["labels"]["views"] = labels_repo.get_label(session, "metric", "views")
     if clamped:
         out["clamped"] = True
         out["note"] = f"Cửa sổ cắt về tối đa {max_days} ngày của tầng {identity.tier}."
@@ -185,32 +180,15 @@ def timeseries(
     """Chuỗi theo ngày/tuần/tháng + kỳ trước + chênh lệch % (BE 33)."""
     latest = _require_data(conn)
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
-    if granularity == "day":
-        bucket = "f.date"
-    elif granularity == "week":
-        bucket = "date(f.date, 'weekday 0', '-6 days')"
-    elif granularity == "month":
-        bucket = "substr(f.date, 1, 7)"
-    else:
-        raise ValueError("granularity chỉ nhận day|week|month.")
-    where = ["f.date BETWEEN ? AND ?"]
-    params: list = [from_d, to_d]
-    if region:
-        where.append("p.region = ?")
-        params.append(region)
-    if province:
-        where.append("f.province = ?")
-        params.append(province)
-    if venue_type:
-        where.append("f.venue_type = ?")
-        params.append(venue_type)
-    sql = (
-        f"SELECT {bucket} AS period, {_METRIC_SQL[metric]} AS v "
-        "FROM fact_daily_metrics f "
-        "LEFT JOIN provinces p ON p.province = f.province "
-        f"WHERE {' AND '.join(where)} GROUP BY period ORDER BY period"
-    )
-    cur_rows = {r["period"]: _metric_value(r, metric) for r in conn.execute(sql, params).fetchall()}
+    if granularity not in ("day", "week", "month"):
+        raise invalid_param("granularity chỉ nhận day|week|month.")
+    session = conn.session
+    cur_rows = {
+        _period_key(r["period"]): _metric_value(r, metric)
+        for r in facts_repo.timeseries_points(
+            session, metric, granularity, from_d, to_d, region, province, venue_type
+        )
+    }
 
     # Kỳ trước: cửa sổ cùng độ dài ngay trước from_d. Căn theo THỨ TỰ
     # (điểm thứ i của kỳ này so với điểm thứ i của kỳ trước) vì nhãn
@@ -218,8 +196,13 @@ def timeseries(
     n_days = (datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)).days + 1
     prev_to = datetime.date.fromisoformat(from_d) - datetime.timedelta(days=1)
     prev_from = prev_to - datetime.timedelta(days=n_days - 1)
-    prev_params = [prev_from.isoformat(), prev_to.isoformat()] + params[2:]
-    prev_rows = {r["period"]: _metric_value(r, metric) for r in conn.execute(sql, prev_params).fetchall()}
+    prev_rows = {
+        _period_key(r["period"]): _metric_value(r, metric)
+        for r in facts_repo.timeseries_points(
+            session, metric, granularity,
+            prev_from.isoformat(), prev_to.isoformat(), region, province, venue_type,
+        )
+    }
     prev_sorted = sorted(prev_rows)
     cur_sorted = sorted(cur_rows)
     prev_values = [prev_rows[prev_sorted[i]] if i < len(prev_sorted) else None
@@ -237,7 +220,7 @@ def timeseries(
     out = {
         "asOf": asof(conn),
         "metric": metric,
-        "label": labels.label(conn, "metric", metric),
+        "label": labels_repo.get_label(session, "metric", metric),
         "granularity": granularity,
         "from": from_d,
         "to": to_d,
@@ -266,55 +249,33 @@ def breakdown(
     """
     latest = _require_data(conn)
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
+    session = conn.session
     if by in ("industry", "format"):
         return {
             "asOf": asof(conn), "metric": metric, "by": by,
-            "label": labels.label(conn, "metric", metric),
+            "label": labels_repo.get_label(session, "metric", metric),
             "from": from_d, "to": to_d, "rows": [], "other": None,
             "note": "Chưa có dữ liệu theo ngành/định dạng từ DWH "
                     "(ETL mô phỏng R2 chưa cấp chiều này).",
         }
-    by_key, by_col = _BY_SQL[by]
-    split_col = None
-    if split_by:
-        if split_by not in _BY_SQL or split_by == by:
-            raise ValueError("split_by phải là chiều khác 'by' (venue_type|province|region).")
-        split_col = _BY_SQL[split_by][1]
-    select_cols = f"{by_col} AS k1"
-    group_cols = "k1"
-    if split_col:
-        select_cols += f", {split_col} AS k2"
-        group_cols += ", k2"
-    where = ["f.date BETWEEN ? AND ?"]
-    params: list = [from_d, to_d]
-    if region:
-        where.append("p.region = ?")
-        params.append(region)
-    if province:
-        where.append("f.province = ?")
-        params.append(province)
-    if venue_type:
-        where.append("f.venue_type = ?")
-        params.append(venue_type)
-    sql = (
-        f"SELECT {select_cols}, {_METRIC_SQL[metric]} AS v, "
-        "SUM(f.connections) AS c, SUM(f.venues) AS ven "
-        "FROM fact_daily_metrics f "
-        "LEFT JOIN provinces p ON p.province = f.province "
-        f"WHERE {' AND '.join(where)} GROUP BY {group_cols} ORDER BY v DESC"
-    )
+    if split_by and (split_by not in facts_repo.BY_COLUMNS or split_by == by):
+        raise invalid_param(
+            "split_by phải là chiều khác 'by' (venue_type|province|region)."
+        )
     raw = []
-    for r in conn.execute(sql, params).fetchall():
+    for r in facts_repo.breakdown_rows(
+        session, metric, by, split_by, from_d, to_d, region, province, venue_type
+    ):
         row = {
             "key": r["k1"],
-            "label": labels.label(conn, by, r["k1"]),
+            "label": labels_repo.get_label(session, by, r["k1"]),
             "value": _metric_value(r, metric),
             "connections": r["c"] or 0,
             "venues": r["ven"] or 0,
         }
-        if split_col:
+        if split_by:
             row["split_key"] = r["k2"]
-            row["split_label"] = labels.label(conn, split_by, r["k2"])
+            row["split_label"] = labels_repo.get_label(session, split_by, r["k2"])
         raw.append(row)
     kept, other = hexes_lib.apply_threshold(
         raw, policy.THRESHOLD_MIN_VENUES, policy.THRESHOLD_MIN_CONNECTIONS
@@ -335,7 +296,7 @@ def breakdown(
     out = {
         "asOf": asof(conn),
         "metric": metric,
-        "label": labels.label(conn, "metric", metric),
+        "label": labels_repo.get_label(session, "metric", metric),
         "by": by,
         "split_by": split_by,
         "from": from_d,
@@ -365,26 +326,20 @@ def hexes(
     """
     latest = _require_data(conn)
     date = clamp_date(identity, latest, date_s)
+    session = conn.session
     if identity.tier == "guest" or res is None:
-        # Bong bóng theo tỉnh (ngày mới nhất của cửa sổ hoặc ?date=).
-        rows = conn.execute(
-            "SELECT province, SUM(connections) c, SUM(venues) ven "
-            "FROM fact_daily_metrics WHERE date = ? GROUP BY province ORDER BY c DESC",
-            (date,),
-        ).fetchall()
+        rows = facts_repo.province_bubbles(session, date)
         raw = []
         for r in rows:
             if region:
-                reg = conn.execute(
-                    "SELECT region FROM provinces WHERE province = ?", (r["province"],)
-                ).fetchone()
-                if not reg or reg[0] != region:
+                reg = dims_repo.province_region(session, r["province"])
+                if not reg or reg != region:
                     continue
             if province and r["province"] != province:
                 continue
             raw.append({
                 "province": r["province"],
-                "label": labels.label(conn, "province", r["province"]),
+                "label": labels_repo.get_label(session, "province", r["province"]),
                 "connections": r["c"] or 0,
                 "venues": r["ven"] or 0,
             })
@@ -401,28 +356,14 @@ def hexes(
                       "grouped": other["grouped"]} if other["grouped"] else None,
         }
     # H3: quyền res đã kiểm tra ở router; lọc ở tầng query (khung §0.2).
-    where = ["date = ?", "res = ?"]
-    params: list = [date, res]
+    provinces = None
     if identity.tier == "lead" and identity.is_lead_region and res == 8:
-        placeholders = ",".join("?" for _ in identity.regions)
-        where.append(f"province IN ({placeholders})")
-        params.extend(identity.regions)
+        provinces = identity.regions
     elif region:
-        provinces = [r[0] for r in conn.execute(
-            "SELECT province FROM provinces WHERE region = ?", (region,)).fetchall()]
+        provinces = dims_repo.provinces_in_region(session, region)
         if not provinces:
             return {"asOf": asof(conn), "res": res, "date": date, "cells": [], "other": None}
-        placeholders = ",".join("?" for _ in provinces)
-        where.append(f"province IN ({placeholders})")
-        params.extend(provinces)
-    if province:
-        where.append("province = ?")
-        params.append(province)
-    rows = conn.execute(
-        "SELECT h3_index, province, connections, venues FROM fact_hex "
-        f"WHERE {' AND '.join(where)} ORDER BY connections DESC",
-        params,
-    ).fetchall()
+    rows = facts_repo.hex_cells(session, date, res, provinces=provinces, province=province)
     raw = []
     for r in rows:
         if bbox and not hexes_lib.cell_center_in_bbox(r["h3_index"], bbox):
@@ -445,13 +386,13 @@ def meta(conn: Conn, locale: str = "vi") -> dict:
     """Danh sách chiều + nhãn (đọc từ BẢNG, không hardcode trong code)."""
     session = conn.session
     venue_types = [
-        {"code": r[0], "label": labels.label(conn, "venue_type", r[0], locale), "count": r[1]}
+        {"code": r[0], "label": labels_repo.get_label(session, "venue_type", r[0], locale), "count": r[1]}
         for r in dims_repo.list_venue_types(session)
     ]
     provinces = [
         {
             "code": r[0],
-            "label": labels.label(conn, "province", r[0], locale),
+            "label": labels_repo.get_label(session, "province", r[0], locale),
             "region": r[1],
             "venues": r[2],
         }
@@ -460,7 +401,7 @@ def meta(conn: Conn, locale: str = "vi") -> dict:
     industries = [{"code": name, "label": name} for name in dims_repo.list_industries(session)]
     formats = [{"code": name, "label": name} for name in dims_repo.list_ad_formats(session)]
     metrics = [
-        {"key": k, "label": labels.label(conn, "metric", k, locale), "min_tier": v}
+        {"key": k, "label": labels_repo.get_label(session, "metric", k, locale), "min_tier": v}
         for k, v in policy.METRIC_MIN_TIER.items()
     ]
     return {
@@ -469,7 +410,7 @@ def meta(conn: Conn, locale: str = "vi") -> dict:
         "dimensions": {
             "venue_types": venue_types,
             "provinces": provinces,
-            "regions": labels.labels_for_dim(conn, "region", locale),
+            "regions": labels_repo.list_for_dim(session, "region", locale),
             "industries": industries,
             "formats": formats,
         },

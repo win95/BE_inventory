@@ -13,25 +13,10 @@ import json
 import logging
 
 from . import db
+from .repositories import access_log as access_log_repo
+from .repositories import documents as documents_repo
 
 logger = logging.getLogger("awing.access_log")
-
-
-def _insert(table: str, columns: tuple[str, ...], values: tuple) -> None:
-    try:
-        conn = db.connect()
-        try:
-            placeholders = ", ".join("?" for _ in columns)
-            conn.execute(
-                f"INSERT INTO {table} ({', '.join(columns)}) "
-                f"VALUES ({placeholders})",
-                values,
-            )
-            conn.commit()
-        finally:
-            conn.close()
-    except Exception:  # noqa: BLE001 - log là phụ, không được vỡ request
-        logger.warning("Không ghi được %s", table, exc_info=True)
 
 
 def log_data_access(
@@ -47,16 +32,21 @@ def log_data_access(
     """
     if not email:
         return
-    _insert(
-        "data_access_log",
-        ("email", "lead_id", "endpoint", "filters_json"),
-        (
-            email.strip().lower(),
-            lead_id,
-            endpoint,
-            json.dumps(filters or {}, ensure_ascii=False),
-        ),
-    )
+    try:
+        conn = db.connect()
+        try:
+            access_log_repo.insert(
+                conn.session,
+                email.strip().lower(),
+                lead_id,
+                endpoint,
+                json.dumps(filters or {}, ensure_ascii=False),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.warning("Không ghi được data_access_log", exc_info=True)
 
 
 def log_document_view(
@@ -67,20 +57,35 @@ def log_document_view(
 ) -> None:
     if not email:
         return
-    _insert(
-        "document_views",
-        ("email", "lead_id", "resource_type", "resource_slug"),
-        (email.strip().lower(), lead_id, resource_type, resource_slug),
-    )
+    try:
+        conn = db.connect()
+        try:
+            documents_repo.insert(
+                conn.session,
+                email.strip().lower(),
+                lead_id,
+                resource_type,
+                resource_slug,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.warning("Không ghi được document_views", exc_info=True)
 
 
 def log_identity_audit(actor_email: str, action: str, detail: dict | None = None) -> None:
-    _insert(
-        "identity_audit",
-        ("actor_email", "action", "detail_json"),
-        (
-            actor_email.strip().lower(),
-            action,
-            json.dumps(detail or {}, ensure_ascii=False),
-        ),
-    )
+    try:
+        conn = db.connect()
+        try:
+            access_log_repo.insert_audit(
+                conn.session,
+                actor_email.strip().lower(),
+                action,
+                json.dumps(detail or {}, ensure_ascii=False),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.warning("Không ghi được identity_audit", exc_info=True)

@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import datetime
 import re
-import sqlite3
 
-from . import labels, policy
+from .. import db
+from ..core.exceptions import ParamValidationError
+from ..permissions import policy
+from ..repositories import dims_repo
+from ..repositories import provinces as provinces_repo
+
+# Re-export để router bắt params.ParamValidationError như cũ (class gốc ở core).
+__all__ = ["ParamValidationError"]
 
 LOCALES = frozenset({"vi", "en"})
 REGIONS = frozenset({"Bac", "Trung", "Nam"})
@@ -28,15 +34,6 @@ _BBOX_RE = re.compile(
     r"^-?\d{1,3}(\.\d{1,8})?,-?\d{1,2}(\.\d{1,8})?,"
     r"-?\d{1,3}(\.\d{1,8})?,-?\d{1,2}(\.\d{1,8})?$"
 )
-
-
-class ParamValidationError(Exception):
-    """Tham số client không hợp lệ — router trả 400 (envelope {error: ...})."""
-
-    def __init__(self, code: str, message: str):
-        self.code = code
-        self.message = message
-        super().__init__(message)
 
 
 def _check_len(value: str, field: str) -> str:
@@ -116,31 +113,27 @@ def normalize_date(value: str | None, *, required: bool = False) -> str | None:
         raise ParamValidationError("INVALID_DATE", "Ngày phải dạng YYYY-MM-DD.") from exc
 
 
-def normalize_province(conn: sqlite3.Connection, province: str | None) -> str | None:
+def normalize_province(conn: db.PgConnection, province: str | None) -> str | None:
     if province is None or not str(province).strip():
         return None
     raw = str(province).strip()
     if len(raw) > _MAX_STR:
         raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
-    row = conn.execute(
-        "SELECT 1 FROM provinces WHERE province = ?", (raw,)
-    ).fetchone()
-    if row:
+    session = conn.session
+    if provinces_repo.exists(session, raw):
         return raw
-    resolved = labels.resolve_province(conn, raw)
+    resolved = provinces_repo.resolve_province(session, raw)
     if resolved:
         return resolved
     raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
 
 
-def normalize_venue_type(conn: sqlite3.Connection, venue_type: str | None) -> str | None:
+def normalize_venue_type(conn: db.PgConnection, venue_type: str | None) -> str | None:
     if venue_type is None or not str(venue_type).strip():
         return None
     raw = _check_len(venue_type, "venue_type")
-    row = conn.execute(
-        "SELECT 1 FROM venue_types WHERE type = ?", (raw,)
-    ).fetchone()
-    if not row:
+    # Check membership trên superset list_venue_types (qua exists) — không đổi hành vi.
+    if not dims_repo.venue_type_exists(conn.session, raw):
         raise ParamValidationError("INVALID_VENUE_TYPE", "venue_type không hợp lệ.")
     return raw
 

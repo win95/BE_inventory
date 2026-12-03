@@ -17,31 +17,34 @@ import json
 import logging
 
 from . import db
+from .core.constants import (
+    CRM_MAX_ATTEMPTS,
+    CRM_RETRY_BACKOFF_BASE_MINUTES,
+    CRM_WORKER_BATCH_LIMIT,
+    WORKER_INTERVAL_SECONDS,
+)
+from .pg_conn import PgConnection
+from .repositories import crm as crm_repo
 
 logger = logging.getLogger("awing.crm")
 
-WORKER_INTERVAL_SECONDS = 30
-MAX_ATTEMPTS = 5
 
-
-def queue_lead_sync(conn, lead_id: int, payload: dict) -> int:
+def queue_lead_sync(conn: PgConnection, lead_id: int, payload: dict) -> int:
     """Đưa lead vào hàng đợi đẩy CRM. Trả job id."""
-    cur = conn.execute(
-        "INSERT INTO crm_jobs (lead_id, payload) VALUES (?, ?)",
-        (lead_id, json.dumps(payload, ensure_ascii=False)),
+    job_id = crm_repo.queue_lead_sync(
+        conn.session, lead_id, json.dumps(payload, ensure_ascii=False)
     )
     conn.commit()
-    return cur.lastrowid
+    return job_id
 
 
-def queue_outbox(conn, kind: str, ref_id: int, payload: dict) -> int:
+def queue_outbox(conn: PgConnection, kind: str, ref_id: int, payload: dict) -> int:
     """Đưa một tác vụ CRM/HR chung vào hàng đợi (BE 15-16). Trả job id."""
-    cur = conn.execute(
-        "INSERT INTO crm_outbox (kind, ref_id, payload) VALUES (?, ?, ?)",
-        (kind, ref_id, json.dumps(payload, ensure_ascii=False)),
+    outbox_id = crm_repo.queue_outbox(
+        conn.session, kind, ref_id, json.dumps(payload, ensure_ascii=False)
     )
     conn.commit()
-    return cur.lastrowid
+    return outbox_id
 
 
 def _send_to_outbox(kind: str, payload: dict) -> None:
@@ -99,60 +102,48 @@ def _send_to_crm(payload: dict) -> None:
     )
 
 
-def _mark_failed(conn, table: str, row, exc: Exception) -> None:
+def _mark_failed(conn: PgConnection, table: str, row, exc: Exception) -> None:
     attempts = row["attempts"] + 1
-    if attempts >= MAX_ATTEMPTS:
+    if attempts >= CRM_MAX_ATTEMPTS:
         status = "failed"
         next_retry = row["next_retry_at"]
     else:
         status = "pending"
-        retry_at = datetime.datetime.now(
-            datetime.timezone.utc
-        ) + datetime.timedelta(minutes=2**attempts)
-        # TIMESTAMPTZ: truyền datetime có múi giờ (không còn chuỗi kiểu SQLite).
-        next_retry = retry_at
+        next_retry = datetime.datetime.now(
+            datetime.UTC
+        ) + datetime.timedelta(minutes=CRM_RETRY_BACKOFF_BASE_MINUTES**attempts)
     logger.warning("CRM job #%s lỗi (lần %s): %s", row["id"], attempts, exc)
-    conn.execute(
-        f"UPDATE {table} SET status = ?, attempts = ?, "
-        "next_retry_at = ?, last_error = ?, "
-        "updated_at = datetime('now') WHERE id = ?",
-        (status, attempts, next_retry, str(exc), row["id"]),
+    crm_repo.mark_failed(
+        conn.session,
+        table=table,
+        row_id=row["id"],
+        attempts=attempts,
+        status=status,
+        next_retry_at=next_retry,
+        last_error=str(exc),
     )
 
 
 def _process_due_jobs() -> None:
     conn = db.connect()
     try:
-        rows = conn.execute(
-            "SELECT * FROM crm_jobs WHERE status = 'pending' "
-            "AND next_retry_at <= datetime('now') ORDER BY id LIMIT 20"
-        ).fetchall()
+        session = conn.session
+        rows = crm_repo.list_due_jobs(session, CRM_WORKER_BATCH_LIMIT)
         for row in rows:
             try:
                 payload = json.loads(row["payload"])
                 _send_to_crm(payload)
-                conn.execute(
-                    "UPDATE crm_jobs SET status = 'sent', "
-                    "updated_at = datetime('now') WHERE id = ?",
-                    (row["id"],),
-                )
+                crm_repo.mark_job_sent(session, row["id"])
             except Exception as exc:  # noqa: BLE001 - job lỗi thì retry
                 _mark_failed(conn, "crm_jobs", row, exc)
             conn.commit()
         # Hàng đợi chung BE 15-16 (đăng ký sự kiện, nộp CV) — cùng luật retry.
-        outbox = conn.execute(
-            "SELECT * FROM crm_outbox WHERE status = 'pending' "
-            "AND next_retry_at <= datetime('now') ORDER BY id LIMIT 20"
-        ).fetchall()
+        outbox = crm_repo.list_due_outbox(session, CRM_WORKER_BATCH_LIMIT)
         for row in outbox:
             try:
                 payload = json.loads(row["payload"])
                 _send_to_outbox(row["kind"], payload)
-                conn.execute(
-                    "UPDATE crm_outbox SET status = 'sent', "
-                    "updated_at = datetime('now') WHERE id = ?",
-                    (row["id"],),
-                )
+                crm_repo.mark_outbox_sent(session, row["id"])
             except Exception as exc:  # noqa: BLE001 - job lỗi thì retry
                 _mark_failed(conn, "crm_outbox", row, exc)
             conn.commit()
@@ -169,7 +160,7 @@ class CrmWorker:
         while self._running:
             try:
                 _process_due_jobs()
-            except Exception:  # noqa: BLE001 - kỳ lỗi thì bỏ qua, kỳ sau bù
+            except Exception:
                 logger.exception("CRM worker: kỳ xử lý lỗi")
             await asyncio.sleep(WORKER_INTERVAL_SECONDS)
 

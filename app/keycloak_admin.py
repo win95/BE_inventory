@@ -36,28 +36,42 @@ import threading
 
 import httpx
 
-from . import config, kc_cache
+from . import kc_cache
+from .core import config
+from .core.constants import HTTP_TIMEOUT_SECONDS, KC_TOKEN_EXPIRY_MARGIN_SECONDS
+from .core.exceptions import (
+    KeycloakConflict,
+    KeycloakUnavailable,
+    KeycloakValidationError,
+)
 
 logger = logging.getLogger("awing.backend.keycloak_admin")
 
-
-class KeycloakUnavailable(Exception):
-    """Keycloak chưa cấu hình hoặc không gọi được — router trả 503."""
-
-
-class KeycloakConflict(Exception):
-    """Tạo user trùng (409) — caller tự xử lý (thường là link, không tạo)."""
-
-
-class KeycloakValidationError(Exception):
-    """Keycloak từ chối dữ liệu (400 — vd mật khẩu vi phạm passwordPolicy
-    của realm): lỗi phía dữ liệu gửi lên, router trả 400 chứ không phải
-    503 (BE 40c fix Minor 7)."""
+# Re-export để router/test cũ (`from ..keycloak_admin import ...`) vẫn chạy;
+# định nghĩa gốc đã dời sang core.exceptions (wave 1A).
+# KeycloakConflict code KEYCLOAK_CONFLICT chỉ dùng nội bộ, không map ra HTTP.
+__all__ = [
+    "KeycloakConflict",
+    "KeycloakUnavailable",
+    "KeycloakValidationError",
+    "account_type_from_roles",
+    "account_type_from_userinfo",
+    "admin_base_url",
+    "create_user",
+    "delete_user",
+    "get_admin_token",
+    "get_roles",
+    "get_user",
+    "get_user_by_email",
+    "reset_token_cache",
+    "set_email_verified",
+    "set_password",
+    "update_user_attributes",
+]
 
 
 # Cache admin token: Redis (kc_cache) + fallback bộ nhớ — không còn dict
 # riêng ở đây (đa worker dùng chung token, không xin riêng từng process).
-_TOKEN_EXPIRY_MARGIN_SECONDS = 30
 
 # Lock theo user cho update_user_attributes (Minor 12): dict sub → Lock,
 # bảo vệ bằng 1 lock chung khi tạo lock mới. In-process — deployment
@@ -104,7 +118,7 @@ def _login_configured() -> bool:
 
 def _get_http_client() -> httpx.Client:
     """Factory để test monkeypatch được (httpx MockTransport)."""
-    return httpx.Client(timeout=15.0, trust_env=False)
+    return httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, trust_env=False)
 
 
 def reset_token_cache() -> None:
@@ -148,7 +162,7 @@ def get_admin_token(client: httpx.Client | None = None) -> str:
         raise KeycloakUnavailable(
             "Không lấy được admin token từ Keycloak."
         ) from exc
-    except Exception as exc:  # noqa: BLE001 - lỗi mạng
+    except Exception as exc:
         logger.warning("Keycloak admin token thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -159,7 +173,7 @@ def get_admin_token(client: httpx.Client | None = None) -> str:
         raise KeycloakUnavailable("Keycloak không trả admin token.")
     expires_in = int(data.get("expires_in") or 300)
     kc_cache.set_admin_token(
-        token, max(0, expires_in - _TOKEN_EXPIRY_MARGIN_SECONDS)
+        token, max(0, expires_in - KC_TOKEN_EXPIRY_MARGIN_SECONDS)
     )
     return token
 
@@ -230,7 +244,7 @@ def get_user_by_email(email: str, client: httpx.Client | None = None) -> dict | 
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "tìm user theo email")
         return None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak get_user_by_email thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -267,7 +281,7 @@ def get_user(
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "đọc user")
         return None
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak get_user thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -342,7 +356,7 @@ def create_user(
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "tạo user")
         raise KeycloakUnavailable("Keycloak lỗi khi tạo user.") from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak create_user thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -374,7 +388,7 @@ def set_password(
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "đặt mật khẩu")
         raise KeycloakUnavailable("Keycloak lỗi khi đặt mật khẩu.") from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak set_password thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -407,7 +421,7 @@ def set_email_verified(
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "cập nhật emailVerified")
         raise KeycloakUnavailable("Keycloak lỗi khi cập nhật emailVerified.") from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak set_email_verified thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -477,7 +491,7 @@ def _update_user_attributes_locked(
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "cập nhật hồ sơ")
         raise KeycloakUnavailable("Keycloak lỗi khi cập nhật hồ sơ.") from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak update_user_attributes thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -502,7 +516,7 @@ def delete_user(user_id: str, client: httpx.Client | None = None) -> None:
         raise
     except httpx.HTTPStatusError as exc:
         _handle_error(exc.response, "xoá user")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak delete_user thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:
@@ -537,7 +551,7 @@ def get_roles(user_id: str, client: httpx.Client | None = None) -> list[str]:
         return roles
     except KeycloakUnavailable:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.warning("Keycloak get_roles thất bại: %s", exc)
         raise KeycloakUnavailable("Không kết nối được Keycloak.") from exc
     finally:

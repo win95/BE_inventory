@@ -19,7 +19,7 @@ KHÁC Redis `redis` của FE (Next Data Cache, allkeys-lru): redis-be chạy
 import logging
 import time
 
-from . import config
+from .core import config
 
 logger = logging.getLogger("awing.backend.redis")
 

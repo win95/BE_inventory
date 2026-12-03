@@ -2,7 +2,6 @@
 
 import re
 
-
 _UNIT = {"second": "seconds", "minute": "minutes", "hour": "hours", "day": "days",
          "month": "months", "year": "years"}
 
@@ -20,26 +19,26 @@ def adapt_sql(sql: str) -> str:
         r"datetime\s*\(\s*'now'\s*,\s*'([+-]?)(\d+)\s+(seconds?|minutes?|hours?|days?|months?|years?)'\s*\)",
         _interval,
         s,
-        flags=re.I,
+        flags=re.IGNORECASE,
     )
-    s = re.sub(r"datetime\s*\(\s*'now'\s*\)", "CURRENT_TIMESTAMP", s, flags=re.I)
+    s = re.sub(r"datetime\s*\(\s*'now'\s*\)", "CURRENT_TIMESTAMP", s, flags=re.IGNORECASE)
     # date(col) = date('now')  ->  col::date = CURRENT_DATE ;  date('now') -> CURRENT_DATE
-    s = re.sub(r"(?<![\w:])date\s*\(\s*([A-Za-z_][\w.]*)\s*\)", r"\1::date", s, flags=re.I)
-    s = re.sub(r"(?<![\w:])date\s*\(\s*'now'\s*\)", "CURRENT_DATE", s, flags=re.I)
+    s = re.sub(r"(?<![\w:])date\s*\(\s*([A-Za-z_][\w.]*)\s*\)", r"\1::date", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?<![\w:])date\s*\(\s*'now'\s*\)", "CURRENT_DATE", s, flags=re.IGNORECASE)
     s = re.sub(
         r"date\s*\(\s*f\.date\s*,\s*'weekday 0'\s*,\s*'-6 days'\s*\)",
         "(date_trunc('week', f.date::date)::date)",
         s,
-        flags=re.I,
+        flags=re.IGNORECASE,
     )
     # Bucket tháng: f.date là DATE nên không substr được -> to_char.
-    s = re.sub(r"substr\s*\(\s*f\.date\s*,\s*1\s*,\s*7\s*\)", "to_char(f.date, 'YYYY-MM')", s, flags=re.I)
-    if re.search(r"INSERT\s+OR\s+IGNORE", s, flags=re.I):
-        s = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", s, flags=re.I)
+    s = re.sub(r"substr\s*\(\s*f\.date\s*,\s*1\s*,\s*7\s*\)", "to_char(f.date, 'YYYY-MM')", s, flags=re.IGNORECASE)
+    if re.search(r"INSERT\s+OR\s+IGNORE", s, flags=re.IGNORECASE):
+        s = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", s, flags=re.IGNORECASE)
         if "on conflict" not in s.lower():
             s = s.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
     if "INSERT OR REPLACE" in s.upper():
-        s = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", s, flags=re.I)
+        s = re.sub(r"INSERT\s+OR\s+REPLACE\s+INTO", "INSERT INTO", s, flags=re.IGNORECASE)
     return s
 
 

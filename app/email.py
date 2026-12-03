@@ -11,7 +11,7 @@ _send: mã chỉ xuất hiện trong log fake, provider thật không log body).
 
 import logging
 
-from . import config
+from .core import config
 
 logger = logging.getLogger("awing.email")
 
@@ -65,10 +65,8 @@ def send_otp_email(to: str, code: str, locale: str = "vi") -> bool:
 
 
 def send_account_activation(to: str, password: str, activation_url: str, locale: str = "vi") -> bool:
-    # Pipeline tạo tài khoản tự động (BE 40b): email gồm mật khẩu tạm thời
-    # + link kích hoạt/đổi mật khẩu. Mật khẩu thô chỉ xuất hiện trong
-    # body của log fake email này (cùng mẫu như OTP ở trên — cần để kiểm
-    # thử end-to-end khi chưa có email thật); provider thật không log body.
+    # Mật khẩu thô chỉ xuất hiện trong body của log fake email này (xem
+    # quy tắc ở _send); provider thật không log body.
     if locale == "en":
         subject = "Your AWING account is ready — activate and set your password"
         body = (
@@ -96,10 +94,7 @@ def send_account_activation(to: str, password: str, activation_url: str, locale:
 
 def send_new_password(to: str, password: str, locale: str = "vi") -> bool:
     # Quên mật khẩu (M4): email chứa mật khẩu mới — user đăng nhập ngay
-    # được, đổi lại sau qua link kích hoạt. Mật khẩu thô chỉ xuất hiện
-    # trong body của log fake email này (cùng mẫu như OTP/kích hoạt —
-    # cần để kiểm thử end-to-end khi chưa có email thật); provider thật
-    # không log body (xem _send + Minor 14).
+    # được, đổi lại sau qua link kích hoạt.
     if locale == "en":
         subject = "Your new AWING password"
         body = (
@@ -135,10 +130,8 @@ def send_export_email(to: str, link: str, fmt: str) -> bool:
 
 
 def send_newsletter_confirm(to: str, token: str, locale: str = "vi") -> bool:
-    from . import config as _config
-
     link = (
-        f"{_config.FRONTEND_URL}/{locale}/newsletter/confirm?token={token}"
+        f"{config.FRONTEND_URL}/{locale}/newsletter/confirm?token={token}"
     )
     if locale == "en":
         subject = "Confirm your AWING subscription"

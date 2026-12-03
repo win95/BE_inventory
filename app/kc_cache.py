@@ -16,7 +16,8 @@ import logging
 import threading
 import time
 
-from . import config, redis_client
+from . import redis_client
+from .core import config
 
 logger = logging.getLogger("awing.backend.kc_cache")
 
@@ -192,7 +193,7 @@ def is_revoked(jti: str) -> bool:
     """jti có trong denylist không. Redis/fallback lỗi → False (fail-open)."""
     if not jti:
         return False
-    ok, raw = redis_client.rget_status(revoked_key(jti))
+    _ok, raw = redis_client.rget_status(revoked_key(jti))
     if raw is not None:
         return True
     # Redis trả lời "không có" vẫn kiểm tra thêm bộ nhớ: revoke ghi lúc

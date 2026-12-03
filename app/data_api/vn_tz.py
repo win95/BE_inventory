@@ -4,7 +4,7 @@ import datetime
 
 try:
     from zoneinfo import ZoneInfo
-except ImportError:  # noqa: BLE001
+except ImportError:
     ZoneInfo = None  # type: ignore[assignment]
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh") if ZoneInfo is not None else datetime.timezone(

@@ -7,6 +7,9 @@
 - Hạn mức ngày kiểm tra ở server (ma trận §6.3: Lead 3/ngày, Tài khoản 5/ngày).
 - Link tải có chữ ký HMAC + hết hạn 7 ngày (BE 38 — dùng chung cho cả
   'data' lẫn 'report'). Email GIẢ LẬP như R1 (ghi log [FAKE EMAIL]).
+- Ghi job ở app DB (DATABASE_URL) — không bao giờ write vào ACM
+  (tran chốt 23:25); job `processing` ở app DB, query nội dung ở ACM
+  sau này (Phase 1.5) — wave này mọi thứ vẫn DATABASE_URL.
 """
 
 import asyncio
@@ -18,22 +21,26 @@ import hmac
 import io
 import json
 import logging
-import sqlite3
 from pathlib import Path
 
-from .. import config, db, email as email_mod
+from .. import db
+from .. import email as email_mod
+from ..core import config
+from ..core.exceptions import QuotaError
+from ..dependencies.auth import Identity, deny
+from ..repositories import export_jobs as export_jobs_repo
+from ..repositories import leads as leads_repo
+from ..repositories import provinces as provinces_repo
 from . import queries
 from .vn_tz import VN_TZ
-from .tiers import Identity, deny
 
 logger = logging.getLogger("awing.data_api.exports")
 
 WORKER_INTERVAL_SECONDS = 30
 MAX_ATTEMPTS = 3
 
-
-class QuotaError(Exception):
-    pass
+# Re-export để router bắt exports.QuotaError như cũ (class gốc ở core).
+__all__ = ["QuotaError"]
 
 
 def _exports_dir() -> Path:
@@ -72,36 +79,34 @@ def verify_token(token: str) -> int | None:
 
 
 def create_job(
-    conn: sqlite3.Connection, identity: Identity, kind: str, fmt: str,
+    conn: db.PgConnection, identity: Identity, kind: str, fmt: str,
     params: dict, email: str | None,
 ) -> int:
     """Tạo job xuất file sau khi kiểm tra hạn mức ngày ở server."""
-    from . import policy
+    from ..permissions import policy
 
     limit = policy.EXPORT_DAILY_LIMIT[identity.tier]
-    used = conn.execute(
-        "SELECT COUNT(*) FROM export_jobs WHERE owner_key = ? "
-        "AND status IN ('pending', 'processing', 'done') "
-        "AND date(created_at) = date('now')",
-        (identity.owner_key,),
-    ).fetchone()[0]
+    session = conn.session
+    used = export_jobs_repo.count_today(session, identity.owner_key)
     if used >= limit:
         deny("export_quota", tier=identity.tier, owner=identity.owner_key,
              used=used, limit=limit)
         raise QuotaError(
             f"Hết lượt xuất file hôm nay ({used}/{limit} lần cho tầng {identity.tier})."
         )
-    cur = conn.execute(
-        "INSERT INTO export_jobs (kind, owner_key, tier, format, params_json, email) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (kind, identity.owner_key, identity.tier, fmt,
-         json.dumps(params, ensure_ascii=False), email),
+    job_id = export_jobs_repo.create(
+        session, kind=kind, owner_key=identity.owner_key, tier=identity.tier,
+        format=fmt, params_json=json.dumps(params, ensure_ascii=False), email=email,
     )
-    conn.commit()
-    return cur.lastrowid
+    session.commit()
+    return job_id
 
 
-def job_public(row: sqlite3.Row) -> dict:
+def job_public(row: dict) -> dict:
+    """Row job (dict repo, hoặc PgRow dict-like từ router) -> body public.
+
+    Không trả params_json/owner_key/email/file_path.
+    """
     return {
         "job_id": row["id"],
         "kind": row["kind"],
@@ -114,16 +119,15 @@ def job_public(row: sqlite3.Row) -> dict:
     }
 
 
-def _identity_for_job(conn: sqlite3.Connection, row: sqlite3.Row) -> Identity | None:
+def _identity_for_job(conn: db.PgConnection, row: dict) -> Identity | None:
     """Dựng lại identity của chủ job để chạy query lọc theo tầng."""
-    from . import labels
-
+    session = conn.session
     if row["tier"] == "lead":
         try:
             lead_id = int(row["owner_key"].split(":", 1)[1])
         except (ValueError, IndexError):
             return None
-        lead = conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        lead = leads_repo.get_by_id(session, lead_id)
         if lead is None:
             return None
         regions: list[str] = []
@@ -132,7 +136,7 @@ def _identity_for_job(conn: sqlite3.Connection, row: sqlite3.Row) -> Identity | 
         except (ValueError, TypeError):
             raw_regions = []
         for raw in raw_regions or []:
-            code = labels.resolve_province(conn, str(raw))
+            code = provinces_repo.resolve_province(session, str(raw))
             if code:
                 regions.append(code)
         return Identity(tier="lead", lead_id=lead["id"], email=lead["email"],
@@ -143,7 +147,7 @@ def _identity_for_job(conn: sqlite3.Connection, row: sqlite3.Row) -> Identity | 
     return Identity(tier="account", email=email)
 
 
-def _rows_for_export(conn: sqlite3.Connection, identity: Identity, params: dict):
+def _rows_for_export(conn: db.PgConnection, identity: Identity, params: dict):
     """Chạy lại query /v1/* với identity chủ job — nội dung file đã lọc tầng."""
     view = params.get("view", "breakdown")
     metric = params.get("metric", "connections")
@@ -175,8 +179,10 @@ def _rows_for_export(conn: sqlite3.Connection, identity: Identity, params: dict)
     columns = [("label", "Nhóm"), ("value", "Giá trị"), ("share_pct", "Tỷ trọng %")]
     if params.get("split_by"):
         columns.insert(1, ("split_label", "Chia theo"))
-    return rows, columns, f"Breakdown {metric} theo {params.get('by', 'venue_type')} " \
+    return rows, columns, (
+        f"Breakdown {metric} theo {params.get('by', 'venue_type')} "
         f"({data['from']} – {data['to']})"
+    )
 
 
 def build_csv(rows: list[dict], columns: list[tuple[str, str]]) -> bytes:
@@ -204,10 +210,16 @@ def build_xlsx(rows: list[dict], columns: list[tuple[str, str]], title: str) -> 
 
 
 def build_pdf(rows: list[dict], columns: list[tuple[str, str]], title: str) -> bytes:
+    from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    from reportlab.lib import colors
+    from reportlab.platypus import (
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, title=title)
@@ -231,13 +243,11 @@ def build_pdf(rows: list[dict], columns: list[tuple[str, str]], title: str) -> b
 _BUILDERS = {"csv": build_csv, "xlsx": build_xlsx, "pdf": build_pdf}
 
 
-def _process_one_job(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
+def _process_one_job(conn: db.PgConnection, row: dict) -> None:
+    session = conn.session
     job_id = row["id"]
-    conn.execute(
-        "UPDATE export_jobs SET status = 'processing', attempts = attempts + 1 WHERE id = ?",
-        (job_id,),
-    )
-    conn.commit()
+    export_jobs_repo.mark_processing(session, job_id)
+    session.commit()
     try:
         identity = _identity_for_job(conn, row)
         if identity is None:
@@ -255,12 +265,9 @@ def _process_one_job(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
         file_name = f"awing-data-{job_id}-{stamp}.{fmt}"
         file_path = _exports_dir() / file_name
         file_path.write_bytes(content)
-        conn.execute(
-            "UPDATE export_jobs SET status = 'done', file_name = ?, file_path = ?, "
-            "done_at = datetime('now') WHERE id = ?",
-            (file_name, file_name, job_id),
-        )
-        conn.commit()
+        # file_path trong DB chỉ lưu tên file (như SQL gốc), không phải đường dẫn đầy đủ.
+        export_jobs_repo.mark_done(session, job_id, file_name, file_name)
+        session.commit()
         # Gửi link qua email GIẢ LẬP (như R1): chỉ ghi log, không gửi thật.
         if row["email"]:
             token = sign_token(job_id)
@@ -270,20 +277,15 @@ def _process_one_job(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     except Exception as exc:  # noqa: BLE001 - job lỗi thì retry tối đa MAX_ATTEMPTS
         attempts = row["attempts"] + 1
         status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
-        conn.execute(
-            "UPDATE export_jobs SET status = ?, last_error = ? WHERE id = ?",
-            (status, str(exc), job_id),
-        )
-        conn.commit()
+        export_jobs_repo.mark_failed(session, job_id, status, str(exc))
+        session.commit()
         logger.warning("[DATA_API_EXPORT] job #%s lỗi (lần %s): %s", job_id, attempts, exc)
 
 
 def _process_due_jobs() -> None:
     conn = db.connect()
     try:
-        rows = conn.execute(
-            "SELECT * FROM export_jobs WHERE status = 'pending' ORDER BY id LIMIT 5"
-        ).fetchall()
+        rows = export_jobs_repo.list_pending(conn.session)
         for row in rows:
             _process_one_job(conn, row)
     finally:
@@ -301,7 +303,7 @@ class ExportWorker:
         while self._running:
             try:
                 _process_due_jobs()
-            except Exception:  # noqa: BLE001 - kỳ lỗi thì bỏ qua, kỳ sau bù
+            except Exception:
                 logger.exception("Export worker: kỳ xử lý lỗi")
             await asyncio.sleep(WORKER_INTERVAL_SECONDS)
 

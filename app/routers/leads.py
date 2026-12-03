@@ -16,17 +16,24 @@ xác nhận qua GET /api/newsletter/confirm?token=...
 """
 
 import datetime
+import hashlib
 import json
 import logging
-import sqlite3
-import time
-import uuid
+import secrets
 
-import jwt
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
 
-from .. import accounts_service, config, crm, db, email, otp, rate_limit, turnstile
+from .. import accounts_service, crm, email, otp, rate_limit, turnstile
+from ..core import config
+from ..core.errors import error_response as _error
+from ..dependencies.auth import check_lead_token, get_session
+from ..dependencies.rate_limit import check_rate_limit
+from ..pg_conn import PgConnection
+from ..repositories import consents as consents_repo
+from ..repositories import contacts as contacts_repo
+from ..repositories import leads as leads_repo
+from ..repositories import newsletter as newsletter_repo
 from ..schemas import (
     ContactPayload,
     LeadPayload,
@@ -34,81 +41,37 @@ from ..schemas import (
     NewsletterPayload,
     OtpVerifyPayload,
 )
+from ..tokens import issue_lead_token
 
 logger = logging.getLogger("awing.backend.leads")
 
 router = APIRouter()
 
-# Rate limit tạo lead trong bộ nhớ (cùng mẫu giới hạn của guest chat):
-# {ip: [thời điểm request trong 60s gần nhất]}.
-_rate_buckets: dict[str, list[float]] = {}
-
 # Tối đa 5 mã OTP/ngày/lead (kể cả mã đầu tiên).
 MAX_RESENDS_PER_DAY = 5
 
 
-def _error(status: int, code: str, message: str, details: dict | None = None):
-    body: dict = {"code": code, "message": message}
-    if details is not None:
-        body["details"] = details
-    return JSONResponse(status_code=status, content={"error": body})
-
-
-def _log_consents(conn, lead_id: int, contact: bool, marketing: bool, email: str | None = None) -> None:
+def _log_consents(
+    session: Session,
+    lead_id: int,
+    contact: bool,
+    marketing: bool,
+    email: str | None = None,
+) -> None:
     for purpose, granted in (("contact", contact), ("marketing", marketing)):
-        conn.execute(
-            "INSERT INTO lead_consents (lead_id, purpose, granted) VALUES (?, ?, ?)",
-            (lead_id, purpose, 1 if granted else 0),
-        )
+        consents_repo.insert_lead_consent(session, lead_id, purpose, granted)
     # R2-3: từ R2, mọi ghi consent mới (cả lead lẫn user) vào bảng consents
     # hợp nhất (key email) — trạng thái đồng ý của một người là một.
     if email:
         for purpose, granted in (("contact", contact), ("marketing", marketing)):
-            conn.execute(
-                "INSERT INTO consents (email, purpose, granted, source) "
-                "VALUES (?, ?, ?, 'lead_form')",
-                (email.strip().lower(), purpose, 1 if granted else 0),
-            )
-
-
-def _issue_lead_token(lead_id: int) -> str:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    return jwt.encode(
-        {
-            "type": "lead",
-            "lead_id": lead_id,
-            # jti (Redis `redis-be`, 01/12/2026): id duy nhất để thu hồi
-            # qua denylist như JWT user (logout/DELETE). Token cũ không
-            # có jti thì check denylist bỏ qua.
-            "jti": uuid.uuid4().hex,
-            "exp": now
-            + datetime.timedelta(minutes=config.LEAD_TOKEN_EXPIRE_MINUTES),
-        },
-        config.JWT_SECRET,
-        algorithm="HS256",
-    )
-
-
-def _check_lead_token(request: Request, lead_id: int) -> bool:
-    auth = request.headers.get("Authorization", "")
-    if not auth.startswith("Bearer "):
-        return False
-    try:
-        data = jwt.decode(auth[7:], config.JWT_SECRET, algorithms=["HS256"])
-    except Exception:  # noqa: BLE001 - token sai/hết hạn đều từ chối
-        return False
-    return data.get("type") == "lead" and data.get("lead_id") == lead_id
-
-
-def _lead_row(conn, lead_id: int):
-    return conn.execute("SELECT * FROM leads WHERE id = ?", (lead_id,)).fetchone()
+            consents_repo.insert(session, email, purpose, granted, source="lead_form")
 
 
 @router.post("/api/leads", status_code=201)
 def post_lead(
     payload: LeadPayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
     # BE 40c fix (M6): email đã xoá tài khoản thì từ chối ngay — không
     # tạo lead mới, không gửi OTP, không đẩy CRM, không ghi consents.
@@ -121,10 +84,10 @@ def post_lead(
         )
     # Giới hạn theo email (xem app/rate_limit.py): sau BFF mọi request đều
     # qua proxy Next.js nên giới hạn theo IP thành giới hạn chung toàn site.
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         rate_limit.email_key(payload.email), config.LEAD_RATE_LIMIT_PER_MINUTE
     ):
-        return _error(429, "RATE_LIMITED", "Gửi quá nhanh, thử lại sau 1 phút.")
+        return resp
     turnstile_ok = turnstile.verify_turnstile_token(
         payload.turnstileToken, rate_limit.client_ip(request)
     )
@@ -134,68 +97,57 @@ def post_lead(
     utm_json = json.dumps(payload.utm or {}, ensure_ascii=False)
     # Chống trùng: email chưa xác thực trong 10 phút thì dùng lại lead cũ
     # (cập nhật thông tin + gửi mã mới) thay vì tạo lead trùng.
-    existing = conn.execute(
-        "SELECT id FROM leads WHERE email = ? AND verified = 0 "
-        "AND created_at > datetime('now', '-10 minutes') "
-        "ORDER BY id DESC LIMIT 1",
-        (payload.email,),
-    ).fetchone()
+    existing = leads_repo.get_recent_unverified_by_email(conn.session, payload.email)
     if existing:
         lead_id = existing["id"]
-        conn.execute(
-            "UPDATE leads SET name = ?, phone = ?, message = ?, company = ?, "
-            "industry = ?, brand = ?, regions = ?, notes = ?, "
-            "consent_contact = ?, consent_marketing = ?, language = ?, "
-            "market = ?, source = ?, utm = ?, turnstile_checked = ? "
-            "WHERE id = ?",
-            (
-                payload.name,
-                payload.phone,
-                payload.message or "",
-                payload.company,
-                payload.industry,
-                payload.brand,
-                regions_json,
-                payload.notes,
-                1 if payload.consentContact else 0,
-                1 if payload.consentMarketing else 0,
-                payload.language,
-                payload.market,
-                payload.source,
-                utm_json,
-                1 if turnstile_ok else 0,
-                lead_id,
-            ),
+        leads_repo.update_duplicate(
+            conn.session,
+            lead_id,
+            name=payload.name,
+            phone=payload.phone,
+            message=payload.message or "",
+            company=payload.company,
+            industry=payload.industry,
+            brand=payload.brand,
+            regions=regions_json,
+            notes=payload.notes,
+            consent_contact=payload.consentContact,
+            consent_marketing=payload.consentMarketing,
+            language=payload.language,
+            market=payload.market,
+            source=payload.source,
+            utm=utm_json,
+            turnstile_checked=turnstile_ok,
         )
     else:
-        cur = conn.execute(
-            "INSERT INTO leads (name, email, phone, message, company, "
-            "industry, brand, regions, notes, consent_contact, "
-            "consent_marketing, language, market, source, utm, "
-            "turnstile_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-            "?, ?, ?, ?, ?)",
-            (
-                payload.name,
-                payload.email,
-                payload.phone,
-                payload.message or "",
-                payload.company,
-                payload.industry,
-                payload.brand,
-                regions_json,
-                payload.notes,
-                1 if payload.consentContact else 0,
-                1 if payload.consentMarketing else 0,
-                payload.language,
-                payload.market,
-                payload.source,
-                utm_json,
-                1 if turnstile_ok else 0,
-            ),
+        lead_id = leads_repo.create(
+            conn.session,
+            name=payload.name,
+            email=payload.email,
+            phone=payload.phone,
+            message=payload.message or "",
+            company=payload.company,
+            industry=payload.industry,
+            brand=payload.brand,
+            regions=regions_json,
+            notes=payload.notes,
+            consent_contact=payload.consentContact,
+            consent_marketing=payload.consentMarketing,
+            language=payload.language,
+            market=payload.market,
+            source=payload.source,
+            utm=utm_json,
+            turnstile_checked=turnstile_ok,
         )
-        lead_id = cur.lastrowid
-    _log_consents(conn, lead_id, payload.consentContact, payload.consentMarketing, payload.email)
-    conn.commit()
+    _log_consents(
+        conn.session,
+        lead_id,
+        payload.consentContact,
+        payload.consentMarketing,
+        payload.email,
+    )
+    # Không commit ở đây: otp.create_otp() commit ngay sau, cùng session
+    # nên mọi ghi trên (lead + consents) được persist cùng lúc.
     code = otp.create_otp(conn, lead_id)
     otp_sent = email.send_otp_email(payload.email, code, payload.language)
     return {"leadId": lead_id, "otpSent": otp_sent}
@@ -206,9 +158,9 @@ def verify_lead(
     lead_id: int,
     payload: OtpVerifyPayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
-    lead = _lead_row(conn, lead_id)
+    lead = leads_repo.get_by_id(conn.session, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     # BE 40c fix (M6): email đã xoá thì từ chối TRƯỚC khi kiểm tra OTP —
@@ -230,11 +182,12 @@ def verify_lead(
     # Giới hạn đoán mã OTP 5/phút/lead (như các endpoint auth khác) —
     # lead_id tăng dần nên không giới hạn theo IP/email; OTP tự thân
     # cũng khoá sau nhiều lần sai, đây là lớp HTTP chặn trước.
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         f"otp-verify:lead:{lead_id}",
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
+        message="Thử quá nhanh, thử lại sau 1 phút.",
     ):
-        return _error(429, "RATE_LIMITED", "Thử quá nhanh, thử lại sau 1 phút.")
+        return resp
     # Không có đường tắt cho lead đã xác thực: cấp token mới vẫn phải qua
     # OTP hợp lệ (mã gửi tới email của lead). Trước đây nhánh verified
     # trả token ngay không cần mã — lead ID tăng dần đoán được nên bất kỳ
@@ -262,10 +215,11 @@ def verify_lead(
     # sang đã xác thực. Lead đã xác thực verify lại (để cấp token mới)
     # thì không ghi CRM lần nữa.
     if not was_verified:
-        conn.execute(
-            "UPDATE leads SET verified = 1, verified_at = datetime('now') WHERE id = ?",
-            (lead_id,),
-        )
+        leads_repo.mark_verified(conn.session, lead_id)
+        # Commit ở đây là có chủ đích (ngoại lệ D-3): cờ verified phải
+        # persist ngay cả khi queue_lead_sync() dưới đây lỗi (lỗi đó chỉ
+        # được log, verify vẫn trả 200 như code cũ đã commit trước khi
+        # queue). Bỏ commit này thì lỗi CRM sẽ làm mất cờ verified.
         conn.commit()
         # Chỉ lead đã xác thực mới vào CRM (BE 14). Đẩy vào hàng đợi lỗi
         # thì chỉ ghi log — lead đã xác thực rồi, không được trả 500 giả.
@@ -304,15 +258,15 @@ def verify_lead(
             accounts_service.run_account_pipeline(conn, lead_id)
         except Exception:
             logger.exception("Pipeline tạo tài khoản cho lead %s thất bại", lead_id)
-    return {"verified": True, "leadToken": _issue_lead_token(lead_id)}
+    return {"verified": True, "leadToken": issue_lead_token(lead_id)}
 
 
 @router.post("/api/leads/{lead_id}/resend")
 def resend_lead_otp(
     lead_id: int,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
-    lead = _lead_row(conn, lead_id)
+    lead = leads_repo.get_by_id(conn.session, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     # Lead đã xác thực vẫn được gửi mã mới: đó là cách duy nhất để cấp
@@ -321,7 +275,7 @@ def resend_lead_otp(
     last = otp.last_otp_created_at(conn, lead_id)
     if last is not None:
         elapsed = (
-            datetime.datetime.now(datetime.timezone.utc) - last
+            datetime.datetime.now(datetime.UTC) - last
         ).total_seconds()
         if elapsed < config.OTP_RESEND_COOLDOWN_SECONDS:
             return _error(
@@ -346,11 +300,11 @@ def patch_lead(
     lead_id: int,
     payload: LeadProfilePayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
-    if not _check_lead_token(request, lead_id):
+    if not check_lead_token(request, lead_id):
         return _error(401, "LEAD_TOKEN_INVALID", "Token lead không hợp lệ.")
-    lead = _lead_row(conn, lead_id)
+    lead = leads_repo.get_by_id(conn.session, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     # R2-3 (BE 40; BE 40c: link bằng Keycloak sub): lead đã chuyển thành
@@ -374,17 +328,15 @@ def patch_lead(
     if payload.consentMarketing is not None:
         updates["consent_marketing"] = 1 if payload.consentMarketing else 0
     if updates:
-        assignments = ", ".join(f"{col} = ?" for col in updates)
-        conn.execute(
-            f"UPDATE leads SET {assignments} WHERE id = ?",
-            (*updates.values(), lead_id),
-        )
+        # PATCH động qua Core update + whitelist cột (D-10) trong repo.
+        leads_repo.patch(conn.session, lead_id, updates)
     if payload.consentMarketing is not None:
-        conn.execute(
-            "INSERT INTO lead_consents (lead_id, purpose, granted) "
-            "VALUES (?, 'marketing', ?)",
-            (lead_id, 1 if payload.consentMarketing else 0),
+        consents_repo.insert_lead_consent(
+            conn.session, lead_id, "marketing", payload.consentMarketing
         )
+    # Commit ở đây là có chủ đích (ngoại lệ D-3): handler này không gọi
+    # service nào commit sau đó (repo không commit) nên router giữ
+    # transaction boundary; trích service là follow-up sau Phase 1.
     conn.commit()
     return {"ok": True}
 
@@ -393,16 +345,22 @@ def patch_lead(
 def post_contact(
     payload: ContactPayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         rate_limit.email_key(payload.email), config.CONTACT_RATE_LIMIT_PER_MINUTE
     ):
-        return _error(429, "RATE_LIMITED", "Gửi quá nhanh, thử lại sau 1 phút.")
-    conn.execute(
-        "INSERT INTO contact_messages (type, name, email, phone, message) VALUES (?, ?, ?, ?, ?)",
-        (payload.type, payload.name, payload.email, payload.phone, payload.message),
+        return resp
+    contacts_repo.create(
+        conn.session,
+        type=payload.type,
+        name=payload.name,
+        email=payload.email,
+        phone=payload.phone,
+        message=payload.message,
     )
+    # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
+    # commit sau đó (repo không commit) — xem ghi chú ở patch_lead.
     conn.commit()
     return {"ok": True}
 
@@ -411,39 +369,30 @@ def post_contact(
 def post_newsletter(
     payload: NewsletterPayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         rate_limit.email_key(payload.email), config.NEWSLETTER_RATE_LIMIT_PER_MINUTE
     ):
-        return _error(429, "RATE_LIMITED", "Gửi quá nhanh, thử lại sau 1 phút.")
+        return resp
     # BE 17 — double opt-in: email mới / đang chờ đều nhận link xác nhận
     # (token chỉ lưu dạng hash, hết hạn sau 7 ngày); đã xác nhận rồi thì
     # không gửi lại. Xác nhận qua GET /api/newsletter/confirm?token=...
-    import hashlib
-    import secrets
-
-    row = conn.execute(
-        "SELECT * FROM newsletter_subscribers WHERE email = ?", (payload.email,)
-    ).fetchone()
+    row = newsletter_repo.get_by_email(conn.session, payload.email)
     if row is not None and row["status"] == "confirmed":
         return {"subscribed": True, "confirmed": True}
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     if row is None:
-        conn.execute(
-            "INSERT INTO newsletter_subscribers (email, locale, status, "
-            "confirm_token_hash, confirm_token_created_at) "
-            "VALUES (?, ?, 'pending', ?, datetime('now'))",
-            (payload.email, payload.locale, token_hash),
+        newsletter_repo.create_pending(
+            conn.session, payload.email, payload.locale, token_hash
         )
     else:
-        conn.execute(
-            "UPDATE newsletter_subscribers SET locale = ?, "
-            "confirm_token_hash = ?, confirm_token_created_at = datetime('now') "
-            "WHERE id = ?",
-            (payload.locale, token_hash, row["id"]),
+        newsletter_repo.refresh_token(
+            conn.session, row["id"], payload.locale, token_hash
         )
+    # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
+    # commit sau đó (repo không commit) — xem ghi chú ở patch_lead.
     conn.commit()
     email.send_newsletter_confirm(payload.email, token, payload.locale)
     return {"subscribed": True, "confirmed": False}

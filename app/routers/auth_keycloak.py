@@ -26,15 +26,19 @@ tests/test_r2_3_auth.py) và ghi rõ bước live-verify trong docs/r2-3-auth.md
 
 import logging
 import secrets
-import sqlite3
 import urllib.parse
 
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import config, db, kc_cache, keycloak_admin, rate_limit
+from .. import kc_cache, keycloak_admin, rate_limit
 from ..accounts_service import is_email_deleted
+from ..core import config
+from ..core.errors import error_response as _error
+from ..dependencies.auth import get_session
+from ..dependencies.rate_limit import check_rate_limit
+from ..pg_conn import PgConnection
 from ..schemas import ErrorResponse  # noqa: F401  (giữ response_model như auth.py cũ)
 from ..tokens import issue_user_token
 
@@ -88,10 +92,6 @@ def _not_configured():
     )
 
 
-def _error(status: int, code: str, message: str):
-    return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
-
-
 def _get_http_client() -> httpx.Client:
     """Factory để test monkeypatch được (httpx MockTransport).
 
@@ -124,15 +124,16 @@ def auth_keycloak(request: Request):
     if not _keycloak_configured():
         return _not_configured()
     # Chưa có email ở bước này (chưa qua IdP) nên giới hạn theo IP.
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         "keycloak-login:" + rate_limit.ip_key(request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
+        message="Đăng nhập quá nhanh, thử lại sau 1 phút.",
     ):
-        return _error(429, "RATE_LIMITED", "Đăng nhập quá nhanh, thử lại sau 1 phút.")
+        return resp
     try:
         with _get_http_client() as client:
             discovery = get_discovery(client)
-    except Exception:  # noqa: BLE001 - Keycloak chưa chạy / sai URL
+    except Exception:
         logger.exception("Keycloak discovery thất bại")
         return _error(502, "OAUTH_DISCOVERY_FAILED", "Không kết nối được Keycloak.")
     state = secrets.token_urlsafe(16)
@@ -168,7 +169,7 @@ def auth_keycloak_callback(
     code: str = "",
     error: str = "",
     state: str = "",
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
     if error:
         return _error(400, "OAUTH_DENIED", "Keycloak từ chối đăng nhập.")
@@ -179,11 +180,12 @@ def auth_keycloak_callback(
         return _error(400, "OAUTH_NO_CODE", "Thiếu mã xác thực từ Keycloak.")
     if not _keycloak_configured():
         return _not_configured()
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         "keycloak-login:" + rate_limit.ip_key(request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
+        message="Đăng nhập quá nhanh, thử lại sau 1 phút.",
     ):
-        return _error(429, "RATE_LIMITED", "Đăng nhập quá nhanh, thử lại sau 1 phút.")
+        return resp
     try:
         with _get_http_client() as client:
             discovery = get_discovery(client)
@@ -210,7 +212,7 @@ def auth_keycloak_callback(
     except httpx.HTTPStatusError as exc:
         logger.warning("Keycloak token/userinfo lỗi HTTP %s", exc.response.status_code)
         return _error(502, "OAUTH_TOKEN_FAILED", "Không đổi được mã xác thực với Keycloak.")
-    except Exception:  # noqa: BLE001 - lỗi mạng/discovery
+    except Exception:
         logger.exception("Keycloak callback thất bại")
         return _error(502, "OAUTH_TOKEN_FAILED", "Không kết nối được Keycloak.")
     sub = str(userinfo.get("sub", ""))

@@ -36,30 +36,27 @@ Luật gộp (kiến trúc Lead↔User §5):
 """
 
 import logging
-import sqlite3
 import time
 
 import httpx
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
 
-from .. import access_log, config, db, kc_cache, keycloak_admin, rate_limit
+from .. import access_log, kc_cache, keycloak_admin, rate_limit
 from ..accounts_service import ConversionError, convert_lead, is_email_deleted
-from ..data_api.tiers import InvalidTokenError, resolve_identity
+from ..core import config
+from ..core.errors import error_response as _error
+from ..core.exceptions import InvalidTokenError
+from ..dependencies.auth import get_session, resolve_identity
+from ..dependencies.rate_limit import check_rate_limit
 from ..keycloak_admin import KeycloakUnavailable, KeycloakValidationError
+from ..pg_conn import PgConnection
+from ..repositories import leads as leads_repo
 from ..schemas import AccountCreatePayload, LoginPayload
 from ..tokens import issue_user_token
 
 logger = logging.getLogger("awing.backend.accounts")
 
 router = APIRouter()
-
-
-def _error(status: int, code: str, message: str, details: dict | None = None):
-    body: dict = {"code": code, "message": message}
-    if details is not None:
-        body["details"] = details
-    return JSONResponse(status_code=status, content={"error": body})
 
 
 def _kc_unavailable():
@@ -78,12 +75,9 @@ def _get_http_client() -> httpx.Client:
     return httpx.Client(timeout=15.0, trust_env=False)
 
 
-def _lead_id_for_sub(conn: sqlite3.Connection, keycloak_sub: str) -> int | None:
+def _lead_id_for_sub(conn: PgConnection, keycloak_sub: str) -> int | None:
     """Lead đã link với Keycloak sub này (để trả leadId cho FE)."""
-    row = conn.execute(
-        "SELECT id FROM leads WHERE converted_keycloak_sub = ?",
-        (keycloak_sub,),
-    ).fetchone()
+    row = leads_repo.get_by_converted_sub(conn.session, keycloak_sub)
     return row["id"] if row is not None else None
 
 
@@ -113,20 +107,21 @@ def _user_body(kc_user: dict, account_type: str, lead_id: int | None) -> dict:
 def post_account(
     payload: AccountCreatePayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         "register:" + rate_limit.ip_key(request),
         config.REGISTER_RATE_LIMIT_PER_MINUTE,
+        message="Đăng ký quá nhanh, thử lại sau 1 phút.",
     ):
-        return _error(429, "RATE_LIMITED", "Đăng ký quá nhanh, thử lại sau 1 phút.")
+        return resp
     try:
         identity = resolve_identity(request, conn)
     except InvalidTokenError as exc:
         return _error(401, "INVALID_TOKEN", str(exc))
     if identity.tier != "lead" or identity.lead_id is None:
         return _error(401, "LEAD_TOKEN_INVALID", "Cần token lead hợp lệ (sau OTP).")
-    lead = conn.execute("SELECT * FROM leads WHERE id = ?", (identity.lead_id,)).fetchone()
+    lead = leads_repo.get_by_id(conn.session, identity.lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     if not lead["verified"]:
@@ -224,7 +219,7 @@ def post_account(
 def post_login(
     payload: LoginPayload,
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
     """Đăng nhập bằng mật khẩu (BE 39; BE 40c: direct grant Keycloak).
 
@@ -247,11 +242,12 @@ def post_login(
     # ngẫu nhiên). Email-only cũ cho phép attacker biết 1 email thử 5
     # mật khẩu/phút mãi mãi và spray nhiều tài khoản song song không
     # chạm trần IP — key email+IP chặn cả hai.
-    if rate_limit.limited(
+    if resp := check_rate_limit(
         rate_limit.login_key(payload.email, request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
+        message="Đăng nhập quá nhanh, thử lại sau 1 phút.",
     ):
-        return _error(429, "RATE_LIMITED", "Đăng nhập quá nhanh, thử lại sau 1 phút.")
+        return resp
     if not keycloak_admin._login_configured():
         return _kc_unavailable()
     email_norm = payload.email.strip().lower()
@@ -296,7 +292,7 @@ def post_login(
             return _error(401, "INVALID_CREDENTIALS", "Email hoặc mật khẩu chưa đúng.")
         logger.warning("Keycloak login lỗi HTTP %s", exc.response.status_code if exc.response is not None else "?")
         return _kc_unavailable()
-    except Exception:  # noqa: BLE001 - lỗi mạng
+    except Exception:
         logger.warning("Keycloak login thất bại", exc_info=True)
         return _kc_unavailable()
     sub = str(userinfo.get("sub") or "")
@@ -327,13 +323,13 @@ def post_login(
 @router.post("/v1/auth/logout")
 def post_logout(
     request: Request,
-    conn: sqlite3.Connection = Depends(db.get_conn),
+    conn: PgConnection = Depends(get_session),
 ):
     """Đăng xuất: thu hồi BE JWT hiện tại (Redis `redis-be`, 01/12/2026).
 
     Ghi `jti` của token vào denylist với TTL = thời gian còn lại của JWT
     — token cũ 401 ngay ở cả `/v1/me/*` lẫn `/v1/*` (check trong
-    `tiers.resolve_identity`). Không token / token sai / token hết hạn →
+    `dependencies/auth.py: resolve_identity`). Không token / token sai / token hết hạn →
     401 (không có gì để thu hồi). Token hợp lệ nhưng không có `jti`
     (token cũ phát trước khi có jti) → vẫn 200, không có gì để thu hồi.
     Logout lũy đẳng: gọi lại với token đã thu hồi vẫn 200 (bỏ qua check

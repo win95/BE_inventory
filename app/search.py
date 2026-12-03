@@ -16,11 +16,12 @@ khớp mọi token của từ khóa trong tiêu đề + tóm tắt + tên.
 import json
 import logging
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 
-from . import config
+from .core import config
+from .core.constants import STRAPI_SEARCH_PAGE_SIZE, URLLIB_TIMEOUT_SECONDS
+from .utils.fold import fold as _fold
 
 logger = logging.getLogger("awing.search")
 
@@ -88,26 +89,19 @@ for _slug, _name, _product in _FALLBACK_SOLUTIONS:
 _cache: dict = {"at": 0.0, "items": [], "source": "fallback"}
 
 
-def _fold(text: str) -> str:
-    decomposed = unicodedata.normalize("NFD", text or "")
-    stripped = "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
-    # Bỏ dấu gạch nối để "Wi-Fi" khớp token "wifi" (khớp chuỗi con).
-    return stripped.replace("đ", "d").replace("Đ", "D").replace("-", "").lower()
-
-
 def _fetch_collection(collection: str, locale: str) -> list[dict]:
     items: list[dict] = []
     page = 1
     while True:
         url = (
             f"{config.STRAPI_URL}/api/{collection}?locale={locale}"
-            f"&pagination[page]={page}&pagination[pageSize]=100"
+            f"&pagination[page]={page}&pagination[pageSize]={STRAPI_SEARCH_PAGE_SIZE}"
         )
         if collection == "solutions":
             url += "&populate=product"
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=10) as res:
+            with urllib.request.urlopen(req, timeout=URLLIB_TIMEOUT_SECONDS) as res:
                 body = json.loads(res.read().decode())
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             logger.warning("search: không đọc được %s (%s): %s", collection, locale, e)
@@ -115,7 +109,7 @@ def _fetch_collection(collection: str, locale: str) -> list[dict]:
         data = body.get("data") or []
         items.extend(data)
         pagination = (body.get("meta") or {}).get("pagination") or {}
-        if len(data) < 100 or page >= (pagination.get("pageCount") or 1):
+        if len(data) < STRAPI_SEARCH_PAGE_SIZE or page >= (pagination.get("pageCount") or 1):
             break
         page += 1
     return items

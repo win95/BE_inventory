@@ -1,11 +1,11 @@
 """Router Data API /v1/* (BE 31-38, Docs §8.3).
 
 Thứ tự xử lý bắt buộc ở mọi endpoint (khung §0.2):
-1. Xác thực tầng từ token ở server (tiers.resolve_identity) — 401 khi
+1. Xác thực tầng từ token ở server (dependencies/auth.py: resolve_identity) — 401 khi
    token sai; không header = guest. KHÔNG có param `tier=` nào được tin.
 2. Rate limit theo danh tính (khách theo IP, lead theo lead_id, tài khoản
    theo email) — 429.
-3. Kiểm tra quyền ở server TRƯỚC KHI truy vấn (tiers.check_*) — 403 + log.
+3. Kiểm tra quyền ở server TRƯỚC KHI truy vấn (permissions/data.py: check_*) — 403 + log.
 4. Cache trong tiến trình (GET) rồi mới truy vấn.
 
 Định dạng lỗi thống nhất như toàn backend:
@@ -15,70 +15,32 @@ Thứ tự xử lý bắt buộc ở mọi endpoint (khung §0.2):
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.exception_handlers import request_validation_exception_handler
-from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
 
-from .. import access_log, config, db, rate_limit
-from ..repositories import facts_repo
-from . import cache, exports, policy, queries
-from . import params as v1_params
-from .tiers import (
-    ForbiddenError,
-    Identity,
-    InvalidTokenError,
+from .. import access_log, db, rate_limit
+from ..core import config
+from ..core.errors import error_response as _error
+from ..core.exceptions import AppError, ForbiddenError, InvalidTokenError, _Unauthorized
+from ..dependencies.auth import Identity, deny, resolve_identity
+from ..dependencies.rate_limit import check_rate_limit
+from ..permissions import policy
+from ..permissions.data import (
     check_breakdown,
     check_hex_res,
     check_hex_res_scope,
     check_metric,
-    deny,
-    resolve_identity,
 )
+from ..repositories import export_jobs as export_jobs_repo
+from ..repositories import facts_repo
+from ..schemas import ExportRequest
+from . import cache, exports, queries
+from . import params as v1_params
 
 router = APIRouter()
 
 
 def _param_error(exc: v1_params.ParamValidationError) -> JSONResponse:
     return _error(400, exc.code, exc.message)
-
-
-def _validation_fields(exc: RequestValidationError) -> list[dict]:
-    """Trích field + reason — không echo raw input (tránh leak / key cache)."""
-    out: list[dict] = []
-    for err in exc.errors():
-        loc = [str(x) for x in err.get("loc", ()) if x not in ("body", "query")]
-        out.append({
-            "field": ".".join(loc) if loc else "request",
-            "reason": str(err.get("type", "value_error")),
-        })
-    return out
-
-
-async def handle_request_validation(
-    request: Request, exc: RequestValidationError,
-) -> JSONResponse:
-    if not request.url.path.startswith(("/v1", "/api")):
-        return await request_validation_exception_handler(request, exc)
-    return _error(
-        422,
-        "VALIDATION_ERROR",
-        "Tham số không hợp lệ.",
-        {"fields": _validation_fields(exc)},
-    )
-
-
-async def handle_param_validation(
-    _request: Request, exc: v1_params.ParamValidationError,
-) -> JSONResponse:
-    return _param_error(exc)
-
-
-def _error(status: int, code: str, message: str, details: dict | None = None):
-    body: dict = {"code": code, "message": message}
-    if details is not None:
-        body["details"] = details
-    return JSONResponse(status_code=status, content={"error": body})
 
 
 def _identity(request: Request, conn: db.PgConnection) -> Identity:
@@ -88,20 +50,12 @@ def _identity(request: Request, conn: db.PgConnection) -> Identity:
         raise _Unauthorized(str(exc)) from exc
 
 
-class _Unauthorized(Exception):
-    def __init__(self, message: str):
-        super().__init__(message)
-        self.message = message
-
-
 def _rate_limit(request: Request, identity: Identity) -> JSONResponse | None:
     if identity.tier == "guest":
         key = "v1:ip:" + rate_limit.client_ip(request)
     else:
         key = "v1:" + identity.rate_key
-    if rate_limit.limited(key, config.DATA_API_RATE_LIMIT_PER_MINUTE):
-        return _error(429, "RATE_LIMITED", "Gửi quá nhanh, thử lại sau 1 phút.")
-    return None
+    return check_rate_limit(key, config.DATA_API_RATE_LIMIT_PER_MINUTE)
 
 
 def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
@@ -261,6 +215,10 @@ def get_timeseries(
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
+    except AppError as exc:
+        # Wave 2B: queries raise invalid_param() -> AppError (khong phai
+        # ValueError) — bat rieng de giu 400 INVALID_PARAM nhu cu.
+        return _error(exc.status, exc.code, exc.message)
     except ValueError as exc:
         return _error(400, "INVALID_PARAM", str(exc))
 
@@ -326,6 +284,8 @@ def get_breakdown(
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
+    except AppError as exc:
+        return _error(exc.status, exc.code, exc.message)
     except ValueError as exc:
         return _error(400, "INVALID_PARAM", str(exc))
 
@@ -360,7 +320,7 @@ def get_hexes(
         try:
             check_hex_res(identity, res_n)
             # Tài khoản "Như lúc đã mở": res 8 cần khoanh vùng
-            # (region/province) — luật ở policy, xem tiers.check_hex_res_scope.
+            # (region/province) — luật ở policy, xem permissions/data.py: check_hex_res_scope.
             check_hex_res_scope(identity, res_n, region_n, province_n)
         except ForbiddenError as exc:
             return _error(403, "FORBIDDEN", exc.message)
@@ -383,26 +343,10 @@ def get_hexes(
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
+    except AppError as exc:
+        return _error(exc.status, exc.code, exc.message)
     except ValueError as exc:
         return _error(400, "INVALID_PARAM", str(exc))
-
-
-class ExportRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
-    format: str = "xlsx"
-    kind: str = "data"
-    metric: str = "connections"
-    view: str = "breakdown"
-    by: str = "venue_type"
-    split_by: str | None = None
-    from_: str | None = Field(default=None, alias="from")
-    to: str | None = None
-    region: str | None = None
-    province: str | None = None
-    venue_type: str | None = None
-    granularity: str = "day"
-    email: str | None = None
 
 
 @router.post("/v1/exports", status_code=201)
@@ -481,7 +425,7 @@ def get_export_job(
         job_id = v1_params.normalize_job_id(job_id)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
-    row = conn.execute("SELECT * FROM export_jobs WHERE id = ?", (job_id,)).fetchone()
+    row = export_jobs_repo.get_by_id(conn.session, job_id)
     if row is None or row["owner_key"] != identity.owner_key:
         # 404 thay vì 403 để không lộ job của người khác có tồn tại không.
         return _error(404, "EXPORT_NOT_FOUND", "Không tìm thấy job xuất file này.")
@@ -503,9 +447,7 @@ def download_export(
         return _error(403, "FORBIDDEN", "Link tải không hợp lệ hoặc đã hết hạn.")
     conn = db.connect()
     try:
-        row = conn.execute(
-            "SELECT * FROM export_jobs WHERE id = ? AND status = 'done'", (job_id,)
-        ).fetchone()
+        row = export_jobs_repo.get_done_by_id(conn.session, job_id)
         if row is None or not row["file_path"]:
             return _error(404, "EXPORT_NOT_FOUND", "File chưa sẵn sàng hoặc không tồn tại.")
         path = (Path(config.EXPORTS_DIR) / row["file_path"]).resolve()
@@ -517,12 +459,6 @@ def download_export(
         return FileResponse(path, filename=row["file_name"] or path.name)
     finally:
         conn.close()
-
-
-def register_exception_handlers(app) -> None:
-    """Gắn handler lỗi /v1 vào FastAPI app (APIRouter không có exception_handler)."""
-    app.add_exception_handler(RequestValidationError, handle_request_validation)
-    app.add_exception_handler(v1_params.ParamValidationError, handle_param_validation)
 
 
 @router.get("/v1/etl/status")

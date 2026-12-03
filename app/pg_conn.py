@@ -1,15 +1,36 @@
-"""PostgreSQL — SQLAlchemy session + compat execute() kiểu sqlite3."""
+"""PostgreSQL — SQLAlchemy session + compat execute() kiểu sqlite3.
+
+2 database (tran chốt 2026-12-03 23:25):
+- App engine (DATABASE_URL): Postgres trong cụm docker (be-db) — dữ
+  liệu nghiệp vụ + mọi WRITE.
+- ACM engine (ACMBASE_URL): Postgres EXTERNAL ngoài cụm — CHỈ phục vụ
+  API v1 (facts/aggregates) và CHỈ ĐỌC. ACMBASE_URL là biến tùy chọn:
+  chưa set thì ACM engine fallback dùng chung app engine (giữ hành vi
+  hiện tại cho deploy cũ/dev).
+QUY TẮC BẮT BUỘC: không bao giờ write vào ACM. Phân biệt theo SESSION
+ROLE (read vs write), không theo engine object — vì fallback có thể
+khiến read session trùng app engine: write session luôn lấy từ app
+engine (connect/get_conn/get_app_session), read session analytics lấy
+từ ACM engine (connect_acm/get_acm_session). Khi mất kết nối ACM thì
+đường đọc /v1 dùng dữ liệu cũ trong cache (stale-serving, không 503
+nếu cache còn dữ liệu) — hành vi đó thuộc tầng router/service khi
+bind /v1 sang ACM (sau wave 1B), không thuộc file này.
+Phase 1 giữ nguyên hành vi: mọi repo vẫn nhận session từ DATABASE_URL;
+chưa repo nào bind sang ACM.
+"""
 
 from __future__ import annotations
 
 import logging
+import os
 import re
-from typing import Any, Iterator
+from collections.abc import Iterator
+from typing import Any
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from . import config
+from .core import config
 from .pg_row import PgCursorResult, PgRow
 from .sql_adapt import adapt_sql, on_conflict_suffix
 
@@ -17,8 +38,25 @@ logger = logging.getLogger("awing.backend.db")
 
 _engine = None
 _SERIAL_TABLES: set[str] | None = None
-_INSERT_TABLE_RE = re.compile(r"\s*insert\s+into\s+([A-Za-z0-9_.\"]+)", re.I)
+_INSERT_TABLE_RE = re.compile(r"\s*insert\s+into\s+([A-Za-z0-9_.\"]+)", re.IGNORECASE)
 _SessionLocal: sessionmaker[Session] | None = None
+_acm_engine = None
+_AcmSessionLocal: sessionmaker[Session] | None = None
+_acm_is_fallback: bool | None = None
+
+
+def _create_engine(url: str):
+    connect_args: dict[str, Any] = {}
+    if url.startswith("postgresql"):
+        # timezone=UTC: TIMESTAMPTZ trả về luôn là UTC (SQLite cũ lưu UTC).
+        connect_args["options"] = f"-c search_path={config.DB_SCHEMA},public -c timezone=UTC"
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=10,
+        connect_args=connect_args,
+    )
 
 
 def _ensure_engine():
@@ -28,24 +66,65 @@ def _ensure_engine():
     url = config.DATABASE_URL
     if not url:
         raise RuntimeError("DATABASE_URL chưa cấu hình — xem .env.example")
-    connect_args: dict[str, Any] = {}
-    if url.startswith("postgresql"):
-        # timezone=UTC: TIMESTAMPTZ trả về luôn là UTC (SQLite cũ lưu UTC).
-        connect_args["options"] = f"-c search_path={config.DB_SCHEMA},public -c timezone=UTC"
-    _engine = create_engine(
-        url,
-        pool_pre_ping=True,
-        pool_size=5,
-        max_overflow=10,
-        connect_args=connect_args,
-    )
+    _engine = _create_engine(url)
     _SessionLocal = sessionmaker(bind=_engine, autoflush=False, expire_on_commit=False)
 
 
-def connect() -> "PgConnection":
+def _resolve_acm_url() -> str:
+    """ACMBASE_URL từ config (wave 1A gom về core/config) hoặc env trực tiếp."""
+    return getattr(config, "ACMBASE_URL", "") or os.environ.get("ACMBASE_URL", "")
+
+
+def acm_url_configured() -> bool:
+    """ACMBASE_URL đã set (khác rỗng) hay chưa."""
+    return bool(_resolve_acm_url())
+
+
+def _ensure_acm_engine():
+    """Khởi tạo ACM engine (lazy): ACMBASE_URL set thì engine riêng,
+    chưa set thì fallback dùng chung app engine (không fail-closed)."""
+    global _acm_engine, _AcmSessionLocal, _acm_is_fallback
+    if _acm_engine is not None:
+        return
+    _ensure_engine()
+    url = _resolve_acm_url()
+    if not url or url == config.DATABASE_URL:
+        _acm_engine = _engine
+        _AcmSessionLocal = _SessionLocal
+        _acm_is_fallback = True
+        return
+    _acm_engine = _create_engine(url)
+    _AcmSessionLocal = sessionmaker(
+        bind=_acm_engine, autoflush=False, expire_on_commit=False
+    )
+    _acm_is_fallback = False
+
+
+def acm_is_fallback() -> bool:
+    """Read session ACM có đang trùng app engine (fallback) không."""
+    _ensure_acm_engine()
+    assert _acm_is_fallback is not None
+    return _acm_is_fallback
+
+
+def connect() -> PgConnection:
     _ensure_engine()
     assert _SessionLocal is not None
     session = _SessionLocal()
+    return PgConnection(session)
+
+
+def connect_app() -> PgConnection:
+    """Session nghiệp vụ (write + đọc app) — luôn từ app engine."""
+    return connect()
+
+
+def connect_acm() -> PgConnection:
+    """Session analytics CHỈ ĐỌC — từ ACM engine, hoặc fallback app engine
+    khi ACMBASE_URL chưa set. KHÔNG write qua session này (ACM read-only)."""
+    _ensure_acm_engine()
+    assert _AcmSessionLocal is not None
+    session = _AcmSessionLocal()
     return PgConnection(session)
 
 
@@ -129,6 +208,27 @@ class PgConnection:
 
 def get_conn() -> Iterator[PgConnection]:
     conn = connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def get_app_conn() -> Iterator[PgConnection]:
+    """Dependency FastAPI: PgConnection nghiệp vụ (write + đọc app)."""
+    conn = connect_app()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def get_acm_conn() -> Iterator[PgConnection]:
+    """Dependency FastAPI: PgConnection analytics CHỈ ĐỌC (ACM/fallback).
+
+    Không commit/write qua connection này (ACM read-only).
+    """
+    conn = connect_acm()
     try:
         yield conn
     finally:

@@ -3,7 +3,7 @@
 from sqlalchemy import MetaData
 from sqlalchemy.orm import DeclarativeBase
 
-from .. import config
+from ..core import config
 
 metadata = MetaData(schema=config.DB_SCHEMA)
 

@@ -15,7 +15,8 @@ import logging
 import urllib.error
 import urllib.request
 
-from . import config
+from .core import config
+from .core.constants import URLLIB_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def revalidate_frontend(tag: str) -> bool:
         url, data=body, headers={"Content-Type": "application/json"}, method="POST"
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
+        with urllib.request.urlopen(req, timeout=URLLIB_TIMEOUT_SECONDS) as res:
             ok = 200 <= res.status < 300
             logger.info("revalidate: %s -> %s", tag, res.status)
             return ok
