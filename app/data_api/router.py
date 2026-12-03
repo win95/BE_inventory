@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import access_log, config, db, rate_limit
+from ..repositories import facts_repo
 from . import cache, exports, queries
 from . import params as v1_params
 from .tiers import (
@@ -517,3 +518,9 @@ def register_exception_handlers(app) -> None:
     """Gắn handler lỗi /v1 vào FastAPI app (APIRouter không có exception_handler)."""
     app.add_exception_handler(RequestValidationError, handle_request_validation)
     app.add_exception_handler(v1_params.ParamValidationError, handle_param_validation)
+
+
+@router.get("/v1/etl/status")
+def get_etl_status(conn: db.PgConnection = Depends(db.get_conn)):
+    """Trạng thái dữ liệu (suy ra từ Postgres; BE không còn ETL/etl_runs)."""
+    return facts_repo.etl_status_payload(conn.session)

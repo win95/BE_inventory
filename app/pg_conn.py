@@ -16,6 +16,8 @@ from .sql_adapt import adapt_sql, on_conflict_suffix
 logger = logging.getLogger("awing.backend.db")
 
 _engine = None
+_SERIAL_TABLES: set[str] | None = None
+_INSERT_TABLE_RE = re.compile(r"\s*insert\s+into\s+([A-Za-z0-9_.\"]+)", re.I)
 _SessionLocal: sessionmaker[Session] | None = None
 
 
@@ -28,7 +30,8 @@ def _ensure_engine():
         raise RuntimeError("DATABASE_URL chưa cấu hình — xem .env.example")
     connect_args: dict[str, Any] = {}
     if url.startswith("postgresql"):
-        connect_args["options"] = f"-c search_path={config.DB_SCHEMA},public"
+        # timezone=UTC: TIMESTAMPTZ trả về luôn là UTC (SQLite cũ lưu UTC).
+        connect_args["options"] = f"-c search_path={config.DB_SCHEMA},public -c timezone=UTC"
     _engine = create_engine(
         url,
         pool_pre_ping=True,
@@ -73,6 +76,21 @@ class PgConnection:
         out.append(parts[-1])
         return "".join(out), bind
 
+    def _has_serial(self, table: str) -> bool:
+        """Bảng có cột SERIAL/IDENTITY (cache theo tên bảng, đọc catalog 1 lần)."""
+        global _SERIAL_TABLES
+        if _SERIAL_TABLES is None:
+            rows = self._session.execute(
+                text(
+                    "SELECT table_name FROM information_schema.columns "
+                    "WHERE table_schema = :schema "
+                    "AND (column_default LIKE 'nextval(%' OR is_identity = 'YES')"
+                ),
+                {"schema": config.DB_SCHEMA},
+            ).all()
+            _SERIAL_TABLES = {r[0] for r in rows}
+        return table in _SERIAL_TABLES
+
     def execute(self, sql: str, params: tuple | list = ()) -> PgCursorResult:
         q, bind = self._bind_sql(sql, params if isinstance(params, (tuple, list)) else (params,))
         result = self._session.execute(text(q), bind)
@@ -80,14 +98,20 @@ class PgConnection:
         if result.returns_rows:
             keys = list(result.keys())
             rows = [PgRow(keys, tuple(row)) for row in result.fetchall()]
-        else:
-            rows = []
-            if q.strip().lower().startswith("insert"):
-                try:
+            return PgCursorResult(rows, rowcount=-1)
+        rowcount = result.rowcount if result.rowcount is not None else -1
+        m = _INSERT_TABLE_RE.match(q)
+        # lastval() chỉ có nghĩa khi (a) dòng thực sự được chèn và (b) bảng có
+        # sequence. Gọi bừa trên bảng khoá ghép (data_labels, unlock_grants...)
+        # làm Postgres huỷ cả transaction ("lastval is not yet defined") —
+        # nên lọc theo bảng và bọc savepoint để lỗi không lan ra.
+        if m and rowcount > 0 and self._has_serial(m.group(1).split(".")[-1].lower()):
+            try:
+                with self._session.begin_nested():
                     lastrowid = self._session.execute(text("SELECT lastval()")).scalar_one()
-                except Exception:  # noqa: BLE001
-                    lastrowid = None
-        return PgCursorResult(rows, lastrowid=lastrowid)
+            except Exception:  # noqa: BLE001
+                lastrowid = None
+        return PgCursorResult([], lastrowid=lastrowid, rowcount=rowcount)
 
     def executemany(self, sql: str, seq_of_params) -> None:
         for params in seq_of_params:

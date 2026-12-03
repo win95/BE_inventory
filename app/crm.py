@@ -109,11 +109,8 @@ def _mark_failed(conn, table: str, row, exc: Exception) -> None:
         retry_at = datetime.datetime.now(
             datetime.timezone.utc
         ) + datetime.timedelta(minutes=2**attempts)
-        # Lưu dạng SQLite datetime('now') (không múi giờ, không 'T') để so
-        # sánh chuỗi với datetime('now') ở WHERE còn đúng — ISO có
-        # 'T'/'+00:00' luôn lớn hơn chuỗi naive nên job retry sẽ không bao
-        # giờ tới hạn.
-        next_retry = retry_at.strftime("%Y-%m-%d %H:%M:%S")
+        # TIMESTAMPTZ: truyền datetime có múi giờ (không còn chuỗi kiểu SQLite).
+        next_retry = retry_at
     logger.warning("CRM job #%s lỗi (lần %s): %s", row["id"], attempts, exc)
     conn.execute(
         f"UPDATE {table} SET status = ?, attempts = ?, "

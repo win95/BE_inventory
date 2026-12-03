@@ -249,9 +249,10 @@ def confirm_newsletter(
         from datetime import datetime, timedelta, timezone
 
         try:
-            created_dt = datetime.strptime(created, "%Y-%m-%d %H:%M:%S").replace(
-                tzinfo=timezone.utc
-            )
+            # PgRow trả TIMESTAMPTZ dạng ISO UTC ("...T...+00:00").
+            created_dt = datetime.fromisoformat(str(created))
+            if created_dt.tzinfo is None:
+                created_dt = created_dt.replace(tzinfo=timezone.utc)
         except ValueError:
             # Ngày tạo sai định dạng thì coi như hết hạn (fail-closed) —
             # không bỏ qua kiểm tra hết hạn.
