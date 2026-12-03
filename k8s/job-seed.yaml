@@ -2,8 +2,17 @@
 #
 # Chạy import_csv.py (dim mẫu) — fact/MV do pipeline DWH populate.
 #
-# - import_csv.py dùng INSERT OR REPLACE theo khóa chính nên chạy lại
-#   an toàn (không nhân đôi dòng).
+# - import_csv.py chạy trên POSTGRES qua DATABASE_URL (đã kiểm chứng
+#   ở r2 HEAD 711d0c7): scripts/import_csv.py dùng app.db, mà app/db.py
+#   mở SQLAlchemy engine từ config.DATABASE_URL (postgresql+psycopg,
+#   search_path awing,public) — KHÔNG còn SQLite. Cú pháp SQLite còn
+#   sót trong script (`INSERT OR REPLACE`, placeholder `?`) được dịch
+#   bởi app/sql_adapt (adapt_sql + on_conflict_suffix phủ đủ 4 bảng dim
+#   provinces/venue_types/ad_formats/industry_stats) nên Job KHÔNG hỏng
+#   ở thời Postgres — không cần viết lại script.
+# - import_csv.py dùng INSERT OR REPLACE theo khóa chính (qua lớp dịch
+#   trên thành INSERT ... ON CONFLICT DO UPDATE) nên chạy lại an toàn
+#   (không nhân đôi dòng).
 # - PVC là ReadWriteOnce: Job và Deployment KHÔNG mount cùng lúc được.
 #   Chạy Job TRƯỚC khi Deployment lên, hoặc scale Deployment về 0 lúc
 #   seed:  kubectl scale deployment/be -n awing --replicas=0
@@ -33,8 +42,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: seed
-          # TODO(tran): thay bằng registry + tag thật (giống deployment.yaml).
-          image: registry.example.com/awing-be:latest
+          # GHCR, tag r2 (giống deployment.yaml).
+          image: ghcr.io/win95/awing-be:r2
           imagePullPolicy: IfNotPresent
           command:
             - sh

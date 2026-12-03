@@ -287,15 +287,17 @@ curl http://localhost:8000/v1/meta
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName "" (= default). |
 | `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.cloud` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
-| `secret.yaml` | TEMPLATE placeholder `CHANGE_ME_*` — tạo Secret thật trước khi apply (§4.2). |
+| `secret.yaml` | TEMPLATE placeholder `CHANGE_ME_*` — tạo Secret thật trước khi apply (§4.2). `DATABASE_URL` trỏ service `be-db` + key `BE_DB_PASSWORD` cho Postgres BE. |
 | `redis-secret.yaml` | TEMPLATE placeholder — `REDIS_BE_PASSWORD` cho Redis BE. |
 | `keycloak-secret.yaml` | TEMPLATE placeholder — `KEYCLOAK_DB_PASSWORD` + `KEYCLOAK_ADMIN_PASSWORD`. |
 | `redis.yaml` | Redis BE: StatefulSet 1 replica (AOF, 512MB, noeviction, requirepass từ Secret) + Service ClusterIP `redis-be:6379` + PVC RWO 1Gi. |
 | `keycloak-db.yaml` | Postgres Keycloak: StatefulSet 1 replica + Service `keycloak-db:5432` + PVC RWO 2Gi. |
+| `be-db-schema.yaml` | ConfigMap `be-db-schema`: nội dung `db/awing_schema.sql` (GENERATED bằng script, không sửa tay) — mount vào initdb.d của be-db. |
+| `be-db.yaml` | Postgres BE (facts /v1): StatefulSet 1 replica + Service `be-db:5432` + PVC RWO 2Gi, mật khẩu từ `be-secret` (`BE_DB_PASSWORD`), schema init từ ConfigMap `be-db-schema` (chỉ chạy lần đầu khi PVC trống). |
 | `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.cloud`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.cloud` + TLS `keycloak-tls`. |
 | `ingress.yaml` | BE: host `api.awing.cloud`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
-| `job-seed.yaml` | Job seed dim 1 lần: `import_csv.py` (fact do pipeline). |
-| `kustomization.yaml` | Gộp 13 manifest để `kubectl apply -k k8s/`. |
+| `job-seed.yaml` | Job seed dim 1 lần: `import_csv.py` (chạy trên Postgres qua `DATABASE_URL`, image `ghcr.io/win95/awing-be:r2`; fact do pipeline). KHÔNG nằm trong `kustomization.yaml` — apply tay riêng (§4.4). |
+| `kustomization.yaml` | Gộp 14 manifest để `kubectl apply -k k8s/` (không kèm `job-seed.yaml`). |
 
 ### 5 mục mở đợt trước — đã giải quyết
 
