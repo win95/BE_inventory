@@ -248,10 +248,9 @@ nhưng BE sẽ trả 503 cho các thao tác tài khoản cho tới khi có đủ
 ### 4.3. Apply
 
 ```bash
-# Apply (KHÔNG kèm Job seed — xem bước 4.4)
-kubectl apply -k k8s/ --prune -l app=awing-be
-#    (bỏ job-seed.yaml khỏi kustomization.yaml trước khi apply -k,
-#    hoặc apply từng file trừ job-seed.yaml)
+# Apply 1 file duy nhất (KHÔNG kèm Job seed — xem bước 4.4)
+# (render trước nếu vừa sửa manifest gốc: python3 k8s/render.py)
+kubectl apply -f k8s/all.yaml
 ```
 
 ### 4.4. Seed dữ liệu mẫu — chạy Job RIÊNG 1 lần
@@ -297,7 +296,7 @@ curl http://localhost:8000/v1/meta
 | `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.cloud`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.cloud` + TLS `keycloak-tls`. |
 | `ingress.yaml` | BE: host `api.awing.cloud`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
 | `job-seed.yaml` | Job seed dim 1 lần: `import_csv.py` (chạy trên Postgres qua `DATABASE_URL`, image `ghcr.io/win95/awing-be:r2`; fact do pipeline). KHÔNG nằm trong `kustomization.yaml` — apply tay riêng (§4.4). |
-| `kustomization.yaml` | Gộp 14 manifest để `kubectl apply -k k8s/` (không kèm `job-seed.yaml`). |
+| `kustomization.yaml` | Gộp 14 manifest; `k8s/render.py` render ra `k8s/all.yaml` để `kubectl apply -f k8s/all.yaml` (không kèm `job-seed.yaml`). |
 
 ### 5 mục mở đợt trước — đã giải quyết
 

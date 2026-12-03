@@ -1,6 +1,12 @@
 # Kustomize — gộp toàn bộ manifest k8s của BE để apply 1 lệnh:
 #   kubectl apply -k k8s/
 #
+# Deploy bằng 1 FILE DUY NHẤT (tran: K8s chỉ hỗ trợ deployment 1 file):
+#   python3 k8s/render.py          # render k8s/all.yaml từ các manifest gốc
+#   kubectl apply -f k8s/all.yaml
+# all.yaml là bản GENERATED — không sửa tay (xem header file đó).
+# -k ở trên vẫn là phương án thay thế.
+#
 # Lưu ý:
 # - Đọc docs/docker-k8s.md §k8s TRƯỚC khi apply: build/push image
 #   GHCR, tạo Secret thật (secret.yaml, redis-secret.yaml,
