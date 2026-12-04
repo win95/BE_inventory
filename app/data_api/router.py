@@ -12,8 +12,10 @@ Thứ tự xử lý bắt buộc ở mọi endpoint (khung §0.2):
 {"error": {"code": "...", "message": "..."}}.
 """
 
+import logging
 from pathlib import Path
 
+import sqlalchemy.exc
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,13 +33,15 @@ from ..permissions.data import (
     check_hex_res_scope,
     check_metric,
 )
+from ..repositories import acm_read_repo
 from ..repositories import export_jobs as export_jobs_repo
-from ..repositories import facts_repo
 from ..schemas import ExportRequest
 from . import cache, exports, queries
 from . import params as v1_params
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 
 def _param_error(exc: v1_params.ParamValidationError) -> JSONResponse:
@@ -89,7 +93,24 @@ async def _cached_or_query(
     if cached is not None:
         await _log_access(identity, endpoint, params)
         return cached
-    result = await query_fn()
+    try:
+        result = await query_fn()
+    except (sqlalchemy.exc.DBAPIError, sqlalchemy.exc.TimeoutError) as exc:
+        # Stale-serving (Phase 1.5, quyết định 2026-12-03): DB mất kết nối
+        # thì trả bản cache cũ (kể cả hết TTL) thay vì 503; chỉ 503 khi
+        # kho stale cũng trống. Không thêm field vào body — chỉ header
+        # X-Awing-Stale + log server (ít phá contract nhất).
+        # Cơ chế này không biết session trỏ DB nào: hôm nay nó bắt lỗi
+        # DATABASE_URL, sau khi bind /v1 sang ACM (chờ danh sách function)
+        # nó bắt lỗi ACM mà không cần sửa lại.
+        stale = await cache.get_stale(key)
+        if stale is not None:
+            logger.warning(
+                "stale-serving %s (DB lỗi kết nối: %s)", endpoint, exc
+            )
+            await _log_access(identity, endpoint, params)
+            return JSONResponse(content=stale, headers={"X-Awing-Stale": "1"})
+        raise queries.NoDataError("DB không khả dụng và không có cache cũ") from exc
     await cache.set(key, result, identity.tier)
     await _log_access(identity, endpoint, params)
     return result
@@ -464,5 +485,12 @@ async def download_export(
 
 @router.get("/v1/etl/status")
 async def get_etl_status(session: AsyncSession = Depends(db.get_app_session)):
-    """Trạng thái dữ liệu (suy ra từ Postgres; BE không còn ETL/etl_runs)."""
-    return await facts_repo.etl_status_payload(session)
+    """Trạng thái dữ liệu (suy ra từ Postgres; BE không còn ETL/etl_runs).
+
+    Không có cache để stale-serving (endpoint này không qua
+    _cached_or_query) nên DB lỗi kết nối → 503 DATA_NOT_READY.
+    """
+    try:
+        return await acm_read_repo.etl_status_payload(session)
+    except (sqlalchemy.exc.DBAPIError, sqlalchemy.exc.TimeoutError) as exc:
+        return _error(503, "DATA_NOT_READY", f"DB không khả dụng: {exc}")

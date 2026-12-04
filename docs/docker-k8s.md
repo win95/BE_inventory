@@ -213,6 +213,8 @@ Cả 3 file Secret trong `k8s/` chỉ là template placeholder
 
 ```bash
 kubectl create secret generic be-secret -n awing \
+  --from-literal=DATABASE_URL="postgresql+asyncpg://awing:<mat-khau>@be-db.awing.svc.cluster.local:5432/awing" \
+  --from-literal=ACMBASE_URL="postgresql+asyncpg://<acm-user>:<mat-khau>@<acm-host>:5432/acm" \
   --from-literal=JWT_SECRET="$(openssl rand -base64 32)" \
   --from-literal=KEYCLOAK_CLIENT_SECRET="..." \
   --from-literal=KEYCLOAK_SERVICE_CLIENT_SECRET="..." \
@@ -228,7 +230,11 @@ kubectl create secret generic keycloak-secret -n awing \
 
 Lưu ý: `REDIS_BE_PASSWORD` trong `redis-secret` phải TRÙNG mật khẩu
 nhúng trong `REDIS_URL` của `be-secret` (ký tự URL-safe, không
-`@ : / # ?`). `KEYCLOAK_CLIENT_SECRET` /
+`@ : / # ?`). `ACMBASE_URL` là Postgres EXTERNAL ngoài cụm, CHỈ phục vụ
+API v1, CHỈ ĐỌC — **ACM không có bảng dữ liệu, chỉ có function gọi dữ
+liệu** (quyết định 2026-12-04); có thể bỏ dòng `ACMBASE_URL` khỏi lệnh
+trên (để trống → /v1 đọc fallback từ `DATABASE_URL`), nhưng `DATABASE_URL`
+là bắt buộc — BE không khởi động được nếu thiếu. `KEYCLOAK_CLIENT_SECRET` /
 `KEYCLOAK_SERVICE_CLIENT_SECRET` lấy trong Admin Console Keycloak
 (Clients → `awing-web` / `awing-be` → Credentials) sau khi Keycloak
 lên và import realm xong — tạo 2 secret này SAU bước 4.3 cũng được,

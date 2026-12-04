@@ -44,7 +44,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "")
 ACMBASE_URL = os.environ.get("ACMBASE_URL", "")
 DB_SCHEMA = os.environ.get("DB_SCHEMA", "awing")
 # Bump sau deploy đổi shape JSON / pipeline — prefix cache key (invalidate không SCAN).
-DATA_CACHE_VERSION = os.environ.get("DATA_CACHE_VERSION", "1")
+# Phase 1.5: /v1 đổi nguồn đọc sang bảng acm_* (đồng bộ từ ACM) -> bump 1 -> 2.
+DATA_CACHE_VERSION = os.environ.get("DATA_CACHE_VERSION", "2")
 PORT = int(os.environ.get("PORT", "8000"))
 
 # Biến env trước đây đọc lẻ ngoài config (wave 1A gom về đây, plan §2 D-7):
@@ -202,6 +203,19 @@ DATA_API_GUEST_CACHE_TTL_SECONDS = int(
 DATA_API_LEAD_CACHE_TTL_SECONDS = int(
     os.environ.get("DATA_API_LEAD_CACHE_TTL_SECONDS", "3600")
 )
+# TTL kho stale-serving (Phase 1.5): bản cache cũ giữ lại tối đa 7 ngày
+# để trả khi DB lỗi kết nối; hết 7 ngày thì stale cũng hết (→ 503).
+DATA_API_STALE_CACHE_TTL_SECONDS = int(
+    os.environ.get("DATA_API_STALE_CACHE_TTL_SECONDS", "604800")
+)
+# Đồng bộ ACM -> App DB (Phase 1.5, D-SYNC-01/02/04): AcmSyncWorker chạy
+# mỗi khoảng này, mỗi lần sync N ngày gần nhất; KPI + top partners sync
+# theo các cửa sổ (ngày) liệt kê ở đây.
+ACM_SYNC_INTERVAL_SECONDS = int(os.environ.get("ACM_SYNC_INTERVAL_SECONDS", "21600"))
+ACM_SYNC_DAYS = int(os.environ.get("ACM_SYNC_DAYS", "3"))
+ACM_SYNC_WINDOWS = tuple(
+    int(x) for x in os.environ.get("ACM_SYNC_WINDOWS", "30,90,365").split(",") if x
+)
 # Rate limit /v1/*: 60 req/phút theo danh tính (khách theo IP, lead theo
 # lead_id, tài khoản theo email) — theo mẫu rate_limit.py.
 DATA_API_RATE_LIMIT_PER_MINUTE = int(
@@ -218,6 +232,9 @@ EXPORT_DAILY_LIMIT_ACCOUNT = int(
 
 __all__ = [
     "ACMBASE_URL",
+    "ACM_SYNC_DAYS",
+    "ACM_SYNC_INTERVAL_SECONDS",
+    "ACM_SYNC_WINDOWS",
     "ACTIVATION_LINK_TTL_DAYS",
     "APP_ENV",
     "CONTACT_RATE_LIMIT_PER_MINUTE",
@@ -226,6 +243,7 @@ __all__ = [
     "DATA_API_GUEST_CACHE_TTL_SECONDS",
     "DATA_API_LEAD_CACHE_TTL_SECONDS",
     "DATA_API_RATE_LIMIT_PER_MINUTE",
+    "DATA_API_STALE_CACHE_TTL_SECONDS",
     "DATA_CACHE_VERSION",
     "DATA_STALE_DAYS",
     "DB_SCHEMA",

@@ -3,13 +3,15 @@
 - POST /v1/exports tạo job nền (background worker trong tiến trình — cùng
   mẫu CrmWorker, không BullMQ/Redis — D-R2-06).
 - Nội dung file LỌC THEO TẦNG Ở SERVER: worker chạy lại đúng hàm query
-  của /v1/* với identity của chủ job (không đọc thẳng fact).
+  của /v1/* với identity của chủ job (không đọc thẳng fact) — query nay
+  đọc bảng acm_* (Phase 1.5 rewire), cùng luật metric/chiều như endpoint
+  (metric/chiều không có nguồn -> file chỉ có header + note trong tiêu đề).
 - Hạn mức ngày kiểm tra ở server (ma trận §6.3: Lead 3/ngày, Tài khoản 5/ngày).
 - Link tải có chữ ký HMAC + hết hạn 7 ngày (BE 38 — dùng chung cho cả
   'data' lẫn 'report'). Email GIẢ LẬP như R1 (ghi log [FAKE EMAIL]).
 - Ghi job ở app DB (DATABASE_URL) — không bao giờ write vào ACM
-  (tran chốt 23:25); job `processing` ở app DB, query nội dung ở ACM
-  sau này (Phase 1.5) — wave này mọi thứ vẫn DATABASE_URL.
+  (tran chốt 23:25); job `processing` ở app DB, query nội dung đọc bảng
+  acm_* đã đồng bộ trong DATABASE_URL (Phase 1.5 rewire).
 """
 
 import asyncio
@@ -162,7 +164,10 @@ async def _rows_for_export(session: AsyncSession, identity: Identity, params: di
                 for p in data["points"]]
         columns = [("period", "Kỳ"), ("value", "Giá trị"),
                    ("prev_value", "Kỳ trước"), ("diff_pct", "Chênh lệch %")]
-        return rows, columns, f"Timeseries {metric} ({data['from']} – {data['to']})"
+        title = f"Timeseries {metric} ({data['from']} – {data['to']})"
+        if data.get("note"):
+            title += f" — {data['note']}"
+        return rows, columns, title
     data = await queries.breakdown(
         session, identity, metric, params.get("by", "venue_type"), params.get("split_by"),
         params.get("from"), params.get("to"), params.get("region"),
@@ -179,10 +184,13 @@ async def _rows_for_export(session: AsyncSession, identity: Identity, params: di
     columns = [("label", "Nhóm"), ("value", "Giá trị"), ("share_pct", "Tỷ trọng %")]
     if params.get("split_by"):
         columns.insert(1, ("split_label", "Chia theo"))
-    return rows, columns, (
+    title = (
         f"Breakdown {metric} theo {params.get('by', 'venue_type')} "
         f"({data['from']} – {data['to']})"
     )
+    if data.get("note"):
+        title += f" — {data['note']}"
+    return rows, columns, title
 
 
 def build_csv(rows: list[dict], columns: list[tuple[str, str]]) -> bytes:

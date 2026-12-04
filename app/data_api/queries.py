@@ -1,14 +1,35 @@
-"""Tầng truy vấn dữ liệu cho /v1/* (BE 31-35).
+"""Tầng truy vấn dữ liệu cho /v1/* (BE 31-35) — REWIRE Phase 1.5 sang bảng acm_*.
+
+Nguồn số liệu: bảng acm_* trong DATABASE_URL (đồng bộ từ ACM, xem
+app/repositories/acm_read_repo.py). Đường đọc cũ (fact_daily_metrics /
+agg_national_daily / fact_hex qua facts_repo) KHÔNG còn được gọi ở đây —
+facts_repo/dims_repo giữ lại làm code cũ, quyết xóa sau.
 
 - Mọi hàm nhận `identity` đã xác thực; kiểm tra quyền ĐÃ XONG ở router
   (permissions/data.py: check_*) TRƯỚC KHI gọi vào đây — hàm query chỉ áp giới hạn tầng
   (clamp cửa sổ, lọc region) chứ không tự quyết quyền.
-- Không endpoint nào trả tọa độ thô hay doanh thu: các hàm này chỉ SELECT
-  các cột trong METRIC_COLUMNS + khóa chiều; fact_hex không có lat/lng.
-- Chỉ số dẫn xuất (connections_per_venue, growth_pct, share_pct) tính từ
-  số cơ sở. "Mỗi phút" = lượt/ngày / 1440 (dẫn xuất, không realtime).
-- Truy vấn fact/dim qua repositories (facts_repo/dims_repo/labels) nhận
-  Session từ session; không còn SQL thô ở đây (wave 2B).
+- Không endpoint nào trả tọa độ thô hay doanh thu.
+- Identity/normalize/labels giữ app DB như cũ (resolve_identity,
+  normalize_*, labels_repo, dims_repo.province_region/provinces_in_region).
+
+CONTRACT views-centric (C1 chưa có đáp án tran — quyết định rewire, xem
+báo cáo Phase 1.5): 7 function ACM chỉ trả views/places/partners nên
+- snapshot: views + places + partners (distinct, chỉ có cho cửa sổ
+  30/90/365 đã sync) + provinces_covered; connections/venues KHÔNG còn
+  trả (không có nguồn — không bịa số).
+- timeseries/breakdown với metric connections/venues/partners/
+  connections_per_venue (kể cả metric MẶC ĐỊNH connections): trả rỗng +
+  note, KHÔNG 400 (tên metric vẫn hợp lệ — 400 INVALID_METRIC chỉ cho
+  tên không tồn tại, đã chặn ở params.normalize_metric).
+- breakdown rows: value/views/places thay cho value/connections/venues;
+  ngưỡng gộp "Khác" áp theo cặp tương đương (places >= 5 VÀ views >= 1000).
+- hexes: bong bóng tỉnh phục vụ được (views/places theo ngày); ô H3
+  res 7/8 trả rỗng + note (không có nguồn).
+- split_by (chiều thứ 2) và lọc joint tỉnh/miền×loại: trả rỗng + note
+  (bảng sync không có joint theo views).
+- by=venue_type <- business_category (C3 chưa chốt: map thẳng, giá trị
+  ACM có thể khác venue_types.csv); by=region <- mien (C4 chưa chốt:
+  group acm_province_daily theo mien).
 """
 
 import datetime
@@ -18,20 +39,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..core.exceptions import NoDataError, invalid_param
 from ..dependencies.auth import Identity
 from ..permissions import policy
-from ..repositories import dims_repo, facts_repo
+from ..repositories import acm_read_repo, dims_repo
 from ..repositories import labels as labels_repo
 from . import hexes as hexes_lib
 
 # Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
 __all__ = ["NoDataError"]
 
+# Metric đã biết tên nhưng KHÔNG có nguồn views từ bảng sync (xem docstring
+# module): endpoint trả rỗng + note thay vì 400.
+_NO_SOURCE_METRICS = frozenset(
+    {"connections", "venues", "partners", "connections_per_venue"}
+)
+_NO_SOURCE_NOTE = (
+    "Chỉ số '{metric}' chưa có nguồn từ ACM: 7 function ACM chỉ trả views "
+    "(lượt xem), places (địa điểm) và partners theo cửa sổ — dùng metric=views."
+)
+_NO_JOINT_NOTE = (
+    "Lọc đồng thời tỉnh/miền + loại địa điểm chưa có nguồn: bảng sync không "
+    "có joint tỉnh×loại theo views (acm_places_category_mien chỉ có places)."
+)
+_NO_SPLIT_NOTE = (
+    "Chưa hỗ trợ split_by '{split_by}': bảng sync không có joint 2 chiều theo views."
+)
+_NO_H3_NOTE = (
+    "Ô H3 res {res} chưa có nguồn từ ACM: 7 function ACM không trả dữ liệu H3."
+)
+_UNLABELLED = "Chưa có nhãn"
+
 
 async def _latest_date(session: AsyncSession) -> str | None:
-    return await facts_repo.latest_fact_date(session)
+    return await acm_read_repo.latest_date(session)
 
 
 async def asof(session: AsyncSession) -> dict:
-    return await facts_repo.asof_payload(session)
+    return await acm_read_repo.asof_payload(session)
 
 
 async def _require_data(session: AsyncSession) -> str:
@@ -106,20 +148,30 @@ def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
     return min(max(d, min_d), latest_d).isoformat()
 
 
-def _metric_value(row, metric: str):
-    value = row["v"]
-    if value is None:
-        return 0
-    if metric == "connections_per_venue":
-        return round(float(value), 2)
-    return int(value)
+async def _region_province_codes(
+    session: AsyncSession, region: str | None
+) -> list[str] | None:
+    """region (Bac/Trung/Nam) -> mã tỉnh theo app DB (dims_repo).
+
+    Lọc region trên số liệu ACM luôn resolve qua bảng provinces của app
+    (không giả định từ vựng region_name/mien của ACM).
+    """
+    if region is None:
+        return None
+    return await dims_repo.provinces_in_region(session, region)
 
 
 async def snapshot(session: AsyncSession, identity: Identity, days: int, include_views: bool = True) -> dict:
     """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32).
 
+    Nguồn ACM: views cộng theo ngày; places = tổng places cuối cửa sổ;
+    partners = distinct toàn cửa sổ, CHỈ CÓ khi dòng acm_kpi_window của
+    đúng (days, ngày mới nhất) đã sync (cửa sổ 30/90/365) — các cửa sổ
+    khác partners = null + note (không cộng partners từ bảng daily vì
+    workspace ở nhiều tỉnh sẽ bị đếm trùng).
+    growth_pct/per_day/per_minute tính trên views (không còn connections).
     `include_views=False` (router đã check_metric "views" thất bại):
-    ẩn views + nhãn views — khách vẫn xem connections/venues/partners.
+    ẩn views + nhãn views — khách vẫn xem places/partners.
     """
     latest = await _require_data(session)
     max_days = policy.max_days(identity.tier)
@@ -133,40 +185,61 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
     prev_end = start - datetime.timedelta(days=1)
     prev_start = prev_end - datetime.timedelta(days=days - 1)
 
-    async def _totals(a: str, b: str) -> dict:
-        return await facts_repo.national_totals(session, a, b)
-
-    cur = await _totals(start.isoformat(), end.isoformat())
-    prev = await _totals(prev_start.isoformat(), prev_end.isoformat())
-    cov_val = await facts_repo.provinces_covered_on(session, end.isoformat())
-    growth = None
-    if prev["connections"]:
-        growth = round((cur["connections"] - prev["connections"]) * 100.0 / prev["connections"], 2)
-    per_day = round(cur["connections"] / days, 2) if days else 0
+    kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
+    if kpi is not None:
+        cur_views = int(kpi["views"] or 0)
+        places = int(kpi["places"] or 0)
+        partners = int(kpi["partners"] or 0)
+        growth = kpi["views_change_pct"]
+        if growth is not None:
+            growth = round(float(growth), 2)
+        per_day = round(float(kpi["avg_views_per_day"] or 0), 2)
+        per_minute = round(float(kpi["views_per_minute"] or 0), 2)
+    else:
+        cur_views = await acm_read_repo.views_total(
+            session, start.isoformat(), end.isoformat()
+        )
+        prev_views = await acm_read_repo.views_total(
+            session, prev_start.isoformat(), prev_end.isoformat()
+        )
+        places = await acm_read_repo.places_on(session, end.isoformat())
+        partners = None
+        growth = None
+        if prev_views:
+            growth = round((cur_views - prev_views) * 100.0 / prev_views, 2)
+        per_day = round(cur_views / days, 2) if days else 0
+        per_minute = round(per_day / 1440, 2)
+    cov_val = await acm_read_repo.provinces_covered_on(session, end.isoformat())
+    labels = {
+        "places": await labels_repo.get_label(session, "metric", "places"),
+        "partners": await labels_repo.get_label(session, "metric", "partners"),
+    }
+    note = (
+        "Số liệu từ bảng ACM đã đồng bộ (views/places); connections/venues "
+        "không có nguồn từ ACM nên không còn trả. places = địa điểm đã tạo "
+        "tới cuối kỳ (kể cả không chạy QC), khác venues cũ. partners "
+        "(distinct toàn cửa sổ) chỉ có cho cửa sổ 30/90/365 đã đồng bộ."
+    )
     out = {
         "asOf": await asof(session),
         "window_days": days,
         "from": start.isoformat(),
         "to": end.isoformat(),
-        "connections": cur["connections"],
-        "venues": cur["venues"],
-        "partners": cur["partners"],
+        "places": places,
+        "partners": partners,
         "provinces_covered": cov_val,
         "growth_pct": growth,
         "per_day": per_day,
-        "per_minute": round(per_day / 1440, 2),
-        "labels": {
-            "connections": await labels_repo.get_label(session, "metric", "connections"),
-            "venues": await labels_repo.get_label(session, "metric", "venues"),
-            "partners": await labels_repo.get_label(session, "metric", "partners"),
-        },
+        "per_minute": per_minute,
+        "labels": labels,
+        "note": note,
     }
     if include_views:
-        out["views"] = cur["views"]
+        out["views"] = cur_views
         out["labels"]["views"] = await labels_repo.get_label(session, "metric", "views")
     if clamped:
         out["clamped"] = True
-        out["note"] = f"Cửa sổ cắt về tối đa {max_days} ngày của tầng {identity.tier}."
+        out["note"] = note + f" Cửa sổ cắt về tối đa {max_days} ngày của tầng {identity.tier}."
     return out
 
 
@@ -175,45 +248,58 @@ async def timeseries(
     from_s: str | None, to_s: str | None, region: str | None,
     province: str | None, venue_type: str | None, granularity: str,
 ) -> dict:
-    """Chuỗi theo ngày/tuần/tháng + kỳ trước + chênh lệch % (BE 33)."""
+    """Chuỗi theo ngày/tuần/tháng + kỳ trước + chênh lệch % (BE 33).
+
+    Chỉ metric=views có nguồn (acm_timeseries_daily /
+    acm_province_daily / acm_category_daily); metric khác trả points
+    rỗng + note. Lọc joint tỉnh/miền + loại địa điểm trả rỗng + note.
+    """
     latest = await _require_data(session)
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     if granularity not in ("day", "week", "month"):
         raise invalid_param("granularity chỉ nhận day|week|month.")
-    cur_rows = {
-        _period_key(r["period"]): _metric_value(r, metric)
-        for r in await facts_repo.timeseries_points(
-            session, metric, granularity, from_d, to_d, region, province, venue_type
-        )
-    }
-
-    # Kỳ trước: cửa sổ cùng độ dài ngay trước from_d. Căn theo THỨ TỰ
-    # (điểm thứ i của kỳ này so với điểm thứ i của kỳ trước) vì nhãn
-    # thời gian của 2 kỳ khác nhau.
-    n_days = (datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)).days + 1
-    prev_to = datetime.date.fromisoformat(from_d) - datetime.timedelta(days=1)
-    prev_from = prev_to - datetime.timedelta(days=n_days - 1)
-    prev_rows = {
-        _period_key(r["period"]): _metric_value(r, metric)
-        for r in await facts_repo.timeseries_points(
-            session, metric, granularity,
-            prev_from.isoformat(), prev_to.isoformat(), region, province, venue_type,
-        )
-    }
-    prev_sorted = sorted(prev_rows)
-    cur_sorted = sorted(cur_rows)
-    prev_values = [prev_rows[prev_sorted[i]] if i < len(prev_sorted) else None
-                   for i in range(len(cur_sorted))]
-
-    points = []
-    for i, period in enumerate(cur_sorted):
-        value = cur_rows[period]
-        prev_v = prev_values[i]
-        diff = None
-        if prev_v:
-            diff = round((value - prev_v) * 100.0 / prev_v, 2)
-        points.append({"period": period, "value": value,
-                       "prev_value": prev_v, "diff_pct": diff})
+    notes: list[str] = []
+    if metric in _NO_SOURCE_METRICS:
+        points: list[dict] = []
+        notes.append(_NO_SOURCE_NOTE.format(metric=metric))
+    else:
+        if venue_type is not None and (province is not None or region is not None):
+            points = []
+            notes.append(_NO_JOINT_NOTE)
+        else:
+            codes = await _region_province_codes(session, region)
+            cur_rows = {
+                _period_key(r["period"]): int(r["v"] or 0)
+                for r in await acm_read_repo.timeseries_views(
+                    session, granularity, from_d, to_d, codes, province, venue_type
+                )
+            }
+            # Kỳ trước: cửa sổ cùng độ dài ngay trước from_d. Căn theo THỨ TỰ
+            # (điểm thứ i của kỳ này so với điểm thứ i của kỳ trước) vì nhãn
+            # thời gian của 2 kỳ khác nhau.
+            n_days = (datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)).days + 1
+            prev_to = datetime.date.fromisoformat(from_d) - datetime.timedelta(days=1)
+            prev_from = prev_to - datetime.timedelta(days=n_days - 1)
+            prev_rows = {
+                _period_key(r["period"]): int(r["v"] or 0)
+                for r in await acm_read_repo.timeseries_views(
+                    session, granularity,
+                    prev_from.isoformat(), prev_to.isoformat(), codes, province, venue_type,
+                )
+            }
+            prev_sorted = sorted(prev_rows)
+            cur_sorted = sorted(cur_rows)
+            prev_values = [prev_rows[prev_sorted[i]] if i < len(prev_sorted) else None
+                           for i in range(len(cur_sorted))]
+            points = []
+            for i, period in enumerate(cur_sorted):
+                value = cur_rows[period]
+                prev_v = prev_values[i]
+                diff = None
+                if prev_v:
+                    diff = round((value - prev_v) * 100.0 / prev_v, 2)
+                points.append({"period": period, "value": value,
+                               "prev_value": prev_v, "diff_pct": diff})
     out = {
         "asOf": await asof(session),
         "metric": metric,
@@ -225,10 +311,12 @@ async def timeseries(
     }
     if clamped:
         out["clamped"] = True
-        out["note"] = (
+        notes.append(
             f"Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
             f"của tầng {identity.tier}."
         )
+    if notes:
+        out["note"] = " ".join(notes)
     return out
 
 
@@ -237,12 +325,15 @@ async def breakdown(
     split_by: str | None, from_s: str | None, to_s: str | None,
     region: str | None, province: str | None, venue_type: str | None,
 ) -> dict:
-    """Breakdown tổng quát: metric x chiều (+ lọc), suy từ fact_daily_metrics.
+    """Breakdown tổng quát: metric x chiều (+ lọc), suy từ bảng acm_*.
 
-    Hỗ trợ: partners theo venue_type / province; venue_type lọc theo 1 tỉnh;
-    rollup theo miền; ma trận miền x loại địa điểm (split_by).
-    Ngành/định dạng: ETL mô phỏng chưa cấp chiều này -> trả rỗng + note
-    (khung §5: không bịa số).
+    Chỉ metric=views có nguồn. by=province <- acm_province_daily,
+    by=venue_type <- acm_category_daily (business_category map thẳng,
+    C3 chưa chốt), by=region <- group acm_province_daily theo mien
+    (C4 chưa chốt). Ngành/định dạng, split_by, lọc joint và metric
+    không nguồn: trả rỗng + note (không bịa số).
+    Ngưỡng gộp "Khác" áp theo cặp tương đương ACM: places < 5 HOẶC
+    views < 1000 (hằng policy.THRESHOLD_* giữ nguyên tên).
     """
     latest = await _require_data(session)
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
@@ -250,28 +341,69 @@ async def breakdown(
         return {
             "asOf": await asof(session), "metric": metric, "by": by,
             "label": await labels_repo.get_label(session, "metric", metric),
-            "from": from_d, "to": to_d, "rows": [], "other": None,
-            "note": "Chưa có dữ liệu theo ngành/định dạng từ DWH "
-                    "(ETL mô phỏng R2 chưa cấp chiều này).",
+            "from": from_d, "to": to_d, "rows": [], "other": None, "total": 0,
+            "note": "Chưa có dữ liệu theo ngành/định dạng từ ACM "
+                    "(7 function không trả chiều này).",
         }
-    if split_by and (split_by not in facts_repo.BY_COLUMNS or split_by == by):
-        raise invalid_param(
-            "split_by phải là chiều khác 'by' (venue_type|province|region)."
-        )
+    if metric in _NO_SOURCE_METRICS:
+        out = {
+            "asOf": await asof(session), "metric": metric,
+            "label": await labels_repo.get_label(session, "metric", metric),
+            "by": by, "split_by": split_by, "from": from_d, "to": to_d,
+            "rows": [], "other": None, "total": 0,
+            "note": _NO_SOURCE_NOTE.format(metric=metric),
+        }
+        if clamped:
+            out["clamped"] = True
+            out["note"] += (
+                f" Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
+                f"của tầng {identity.tier}."
+            )
+        return out
+    if split_by:
+        if split_by not in acm_read_repo.BY_COLUMNS or split_by == by:
+            raise invalid_param(
+                "split_by phải là chiều khác 'by' (venue_type|province|region)."
+            )
+        return {
+            "asOf": await asof(session), "metric": metric,
+            "label": await labels_repo.get_label(session, "metric", metric),
+            "by": by, "split_by": split_by, "from": from_d, "to": to_d,
+            "rows": [], "other": None, "total": 0,
+            "note": _NO_SPLIT_NOTE.format(split_by=split_by),
+        }
+    # Lọc joint tỉnh/miền×loại cần bảng joint theo views — chưa có.
+    if venue_type is not None and by != "venue_type":
+        return {
+            "asOf": await asof(session), "metric": metric,
+            "label": await labels_repo.get_label(session, "metric", metric),
+            "by": by, "split_by": split_by, "from": from_d, "to": to_d,
+            "rows": [], "other": None, "total": 0, "note": _NO_JOINT_NOTE,
+        }
+    if (province is not None or region is not None) and by == "venue_type":
+        return {
+            "asOf": await asof(session), "metric": metric,
+            "label": await labels_repo.get_label(session, "metric", metric),
+            "by": by, "split_by": split_by, "from": from_d, "to": to_d,
+            "rows": [], "other": None, "total": 0, "note": _NO_JOINT_NOTE,
+        }
+    codes = await _region_province_codes(session, region)
+    business_category = venue_type if by == "venue_type" else None
     raw = []
-    for r in await facts_repo.breakdown_rows(
-        session, metric, by, split_by, from_d, to_d, region, province, venue_type
+    for r in await acm_read_repo.breakdown_views(
+        session, by, from_d, to_d, codes, province, business_category
     ):
+        key = r["k1"]
+        # Ngưỡng gộp đọc khóa "venues"/"connections" — đưa cặp tương
+        # đương ACM (places/views) vào đúng 2 khóa đó rồi đổi tên lại
+        # khi xuất response.
         row = {
-            "key": r["k1"],
-            "label": await labels_repo.get_label(session, by, r["k1"]),
-            "value": _metric_value(r, metric),
-            "connections": r["c"] or 0,
-            "venues": r["ven"] or 0,
+            "key": key,
+            "label": _UNLABELLED if key is None else await labels_repo.get_label(session, by, key),
+            "value": int(r["v"] or 0),
+            "connections": int(r["v"] or 0),
+            "venues": int(r["places"] or 0),
         }
-        if split_by:
-            row["split_key"] = r["k2"]
-            row["split_label"] = await labels_repo.get_label(session, split_by, r["k2"])
         raw.append(row)
     kept, other = hexes_lib.apply_threshold(
         raw, policy.THRESHOLD_MIN_VENUES, policy.THRESHOLD_MIN_CONNECTIONS
@@ -279,13 +411,19 @@ async def breakdown(
     total = sum(r["value"] for r in raw)
     for r in kept:
         r["share_pct"] = round(r["value"] * 100.0 / total, 2) if total else 0
+    kept_out = [
+        {"key": r["key"], "label": r["label"], "value": r["value"],
+         "views": r["connections"], "places": r["venues"],
+         "share_pct": r["share_pct"]}
+        for r in kept
+    ]
     other_out = None
     if other["grouped"]:
         other_value = total - sum(r["value"] for r in kept)
         other_out = {
             "key": "other", "label": "Khác",
             "value": other_value,
-            "connections": other["connections"], "venues": other["venues"],
+            "views": other["connections"], "places": other["venues"],
             "grouped": other["grouped"],
             "share_pct": round(other_value * 100.0 / total, 2) if total else 0,
         }
@@ -297,7 +435,7 @@ async def breakdown(
         "split_by": split_by,
         "from": from_d,
         "to": to_d,
-        "rows": kept,
+        "rows": kept_out,
         "other": other_out,
         "total": total,
     }
@@ -315,15 +453,16 @@ async def hexes(
     bbox: tuple[float, float, float, float] | None, province: str | None,
     region: str | None, date_s: str | None,
 ) -> dict:
-    """Heatmap (BE 35): Khách -> bong bóng theo tỉnh; Lead -> ô H3 res 7/8.
+    """Heatmap (BE 35): Khách -> bong bóng theo tỉnh (views/places 1 ngày
+    từ acm_province_daily); Lead -> ô H3 res 7/8 (KHÔNG có nguồn -> rỗng
+    + note).
 
-    Không bao giờ trả tọa độ: ô H3 chỉ có h3_index + số liệu; tỉnh chỉ có
-    province code + số liệu.
+    Không bao giờ trả tọa độ: tỉnh chỉ có province code + số liệu.
     """
     latest = await _require_data(session)
     date = clamp_date(identity, latest, date_s)
     if identity.tier == "guest" or res is None:
-        rows = await facts_repo.province_bubbles(session, date)
+        rows = await acm_read_repo.province_bubbles(session, date)
         raw = []
         for r in rows:
             if region:
@@ -335,63 +474,71 @@ async def hexes(
             raw.append({
                 "province": r["province"],
                 "label": await labels_repo.get_label(session, "province", r["province"]),
-                "connections": r["c"] or 0,
-                "venues": r["ven"] or 0,
+                "connections": int(r["views"] or 0),
+                "venues": int(r["places"] or 0),
             })
         kept, other = hexes_lib.apply_threshold(
             raw, policy.THRESHOLD_MIN_VENUES, policy.THRESHOLD_MIN_CONNECTIONS
         )
         total = sum(r["connections"] for r in raw)
+        cells = []
         for r in kept:
-            r["share_pct"] = round(r["connections"] * 100.0 / total, 2) if total else 0
+            cells.append({
+                "province": r["province"],
+                "label": r["label"],
+                "views": r["connections"],
+                "places": r["venues"],
+                "share_pct": round(r["connections"] * 100.0 / total, 2) if total else 0,
+            })
         return {
             "asOf": await asof(session), "res": "province", "date": date,
-            "cells": kept,
-            "other": {"connections": other["connections"], "venues": other["venues"],
+            "cells": cells,
+            "other": {"views": other["connections"], "places": other["venues"],
                       "grouped": other["grouped"]} if other["grouped"] else None,
         }
-    # H3: quyền res đã kiểm tra ở router; lọc ở tầng query (khung §0.2).
-    provinces = None
-    if identity.tier == "lead" and identity.is_lead_region and res == 8:
-        provinces = identity.regions
-    elif region:
-        provinces = await dims_repo.provinces_in_region(session, region)
-        if not provinces:
-            return {"asOf": await asof(session), "res": res, "date": date, "cells": [], "other": None}
-    rows = await facts_repo.hex_cells(session, date, res, provinces=provinces, province=province)
-    raw = []
-    for r in rows:
-        if bbox and not hexes_lib.cell_center_in_bbox(r["h3_index"], bbox):
-            continue
-        raw.append({
-            "h3": r["h3_index"], "province": r["province"],
-            "connections": r["connections"] or 0, "venues": r["venues"] or 0,
-        })
-    kept, other = hexes_lib.apply_threshold(
-        raw, policy.THRESHOLD_MIN_VENUES, policy.THRESHOLD_MIN_CONNECTIONS
-    )
+    # H3: quyền res đã kiểm tra ở router; không có nguồn từ ACM.
     return {
-        "asOf": await asof(session), "res": res, "date": date, "cells": kept,
-        "other": {"connections": other["connections"], "venues": other["venues"],
-                  "grouped": other["grouped"]} if other["grouped"] else None,
+        "asOf": await asof(session), "res": res, "date": date, "cells": [],
+        "other": None,
+        "note": _NO_H3_NOTE.format(res=res),
     }
 
 
 async def meta(session: AsyncSession, locale: str = "vi") -> dict:
-    """Danh sách chiều + nhãn (đọc từ BẢNG, không hardcode trong code)."""
-    venue_types = [
-        {"code": r[0], "label": await labels_repo.get_label(session, "venue_type", r[0], locale), "count": r[1]}
-        for r in await dims_repo.list_venue_types(session)
-    ]
-    provinces = [
-        {
-            "code": r[0],
-            "label": await labels_repo.get_label(session, "province", r[0], locale),
-            "region": r[1],
-            "venues": r[2],
+    """Danh sách chiều + nhãn.
+
+    Tỉnh + loại địa điểm lấy từ bảng sync ngày mới nhất (places ngày đó
+    làm count); ngành/định dạng giữ bảng app DB seed như cũ; metric list
+    + ngưỡng giữ hằng số policy.py. Không raise NoDataError khi chưa
+    sync (như cũ): tỉnh/loại trả rỗng, asOf status "empty".
+    """
+    latest = await _latest_date(session)
+    if latest is None:
+        venue_types: list[dict] = []
+        provinces: list[dict] = []
+    else:
+        venue_types = [
+            {"code": r["business_category"],
+             "label": await labels_repo.get_label(
+                 session, "venue_type", r["business_category"], locale),
+             "count": int(r["places"] or 0)}
+            for r in await acm_read_repo.meta_categories(session, latest)
+            if r["business_category"] is not None
+        ]
+        region_by_province = {
+            r[0]: r[1] for r in await dims_repo.list_provinces(session)
         }
-        for r in await dims_repo.list_provinces(session)
-    ]
+        provinces = [
+            {
+                "code": r["province_code"],
+                "label": await labels_repo.get_label(
+                    session, "province", r["province_code"], locale),
+                "region": region_by_province.get(
+                    r["province_code"], r["region_name"] or r["mien"]),
+                "places": int(r["places"] or 0),
+            }
+            for r in await acm_read_repo.meta_provinces(session, latest)
+        ]
     industries = [{"code": name, "label": name} for name in await dims_repo.list_industries(session)]
     formats = [{"code": name, "label": name} for name in await dims_repo.list_ad_formats(session)]
     metrics = [

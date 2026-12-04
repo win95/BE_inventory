@@ -7,6 +7,14 @@ from .account_data import (
 from .base import Base
 from .crm import CrmJob, CrmOutbox
 from .data import (
+    AcmCategoryDaily,
+    AcmKpiWindow,
+    AcmMienDaily,
+    AcmPlacesCategoryMien,
+    AcmProvinceDaily,
+    AcmSyncRun,
+    AcmTimeseriesDaily,
+    AcmTopPartnersWindow,
     AdFormat,
     AggNationalDaily,
     DataLabel,
@@ -35,6 +43,14 @@ from .me_data import (
 
 __all__ = [
     "AccountActivationToken",
+    "AcmCategoryDaily",
+    "AcmKpiWindow",
+    "AcmMienDaily",
+    "AcmPlacesCategoryMien",
+    "AcmProvinceDaily",
+    "AcmSyncRun",
+    "AcmTimeseriesDaily",
+    "AcmTopPartnersWindow",
     "AdFormat",
     "AggNationalDaily",
     "Base",

@@ -305,3 +305,109 @@ CREATE TABLE IF NOT EXISTS export_jobs (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     done_at TIMESTAMPTZ
 );
+-- === ACM sync (Phase 1.5) — bảng đồng bộ từ ACMBASE_URL ===
+-- API /v1 chỉ đọc DATABASE_URL; AcmSyncWorker kéo dữ liệu từ 7 function
+-- reporting.* trên ACM về các bảng này (xem docs: dong-bo-acm-ve-app-db.md).
+-- DB đã tồn tại: chạy tay 1 lần `psql "$DATABASE_URL" -f db/awing_schema.sql`
+-- (toàn bộ CREATE TABLE IF NOT EXISTS nên chạy lại an toàn).
+-- business_category / mien NULL phía function (= "chưa có nhãn" /
+-- "chưa xác định tỉnh") được sync ghi '' vì khóa chính không chứa NULL;
+-- API map '' lại thành NULL khi trả về.
+
+CREATE TABLE IF NOT EXISTS acm_timeseries_daily (
+    period_date DATE PRIMARY KEY,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS acm_province_daily (
+    day DATE NOT NULL,
+    province_code TEXT NOT NULL,
+    province_name TEXT NOT NULL,
+    region_name TEXT,
+    mien TEXT,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    top_categories TEXT,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, province_code)
+);
+CREATE INDEX IF NOT EXISTS idx_acm_province_daily_province_day
+    ON acm_province_daily (province_code, day);
+
+CREATE TABLE IF NOT EXISTS acm_category_daily (
+    day DATE NOT NULL,
+    business_category TEXT NOT NULL DEFAULT '',
+    places BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    views_share_pct DOUBLE PRECISION,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, business_category)
+);
+
+CREATE TABLE IF NOT EXISTS acm_mien_daily (
+    day DATE NOT NULL,
+    mien TEXT NOT NULL DEFAULT '',
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    provinces INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, mien)
+);
+
+CREATE TABLE IF NOT EXISTS acm_places_category_mien (
+    day DATE NOT NULL,
+    business_category TEXT NOT NULL DEFAULT '',
+    mien TEXT NOT NULL DEFAULT '',
+    places BIGINT NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, business_category, mien)
+);
+
+CREATE TABLE IF NOT EXISTS acm_kpi_window (
+    window_days INTEGER NOT NULL,
+    as_of DATE NOT NULL,
+    views BIGINT NOT NULL DEFAULT 0,
+    views_prev BIGINT NOT NULL DEFAULT 0,
+    views_change_pct DOUBLE PRECISION,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    views_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    places_prev BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    partners_prev BIGINT NOT NULL DEFAULT 0,
+    provinces INTEGER NOT NULL DEFAULT 0,
+    provinces_total INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (window_days, as_of)
+);
+
+CREATE TABLE IF NOT EXISTS acm_top_partners_window (
+    window_days INTEGER NOT NULL,
+    as_of DATE NOT NULL,
+    workspace_id BIGINT NOT NULL,
+    rank BIGINT NOT NULL,
+    workspace_name TEXT,
+    workspace_class TEXT,
+    business_category TEXT,
+    views BIGINT NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (window_days, as_of, workspace_id)
+);
+
+CREATE TABLE IF NOT EXISTS acm_sync_runs (
+    id SERIAL PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL,
+    functions_called INTEGER NOT NULL DEFAULT 0,
+    rows_written INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+);

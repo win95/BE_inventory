@@ -31,6 +31,7 @@ from .routers import (
     search,
     webhooks,
 )
+from .services import acm_sync as acm_sync_mod
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("awing.backend")
@@ -46,10 +47,12 @@ async def lifespan(app: FastAPI):
         )
     crm.crm_worker.start()
     data_exports.export_worker.start()
+    acm_sync_mod.acm_sync_worker.start()
     logger.info("AWING backend ready — Postgres (DATA_API read-only)")
     yield
     await crm.crm_worker.stop()
     await data_exports.export_worker.stop()
+    await acm_sync_mod.acm_sync_worker.stop()
 
 
 app = FastAPI(title="AWING Backend", version="0.1.0", lifespan=lifespan)
