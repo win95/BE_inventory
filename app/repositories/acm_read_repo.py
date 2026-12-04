@@ -33,8 +33,11 @@ from ..data_api.vn_tz import VN_TZ
 from ..models import (
     AcmCategoryDaily,
     AcmKpiWindow,
+    AcmMienDaily,
+    AcmPlacesCategoryMien,
     AcmProvinceDaily,
     AcmTimeseriesDaily,
+    AcmTopPartnersWindow,
 )
 from ._common import get_dict
 
@@ -203,13 +206,69 @@ async def breakdown_views(
       nhóm có views nhưng không có dòng places ngày cuối thì places = 0.
     - by=province -> acm_province_daily (group province_code);
       by=venue_type -> acm_category_daily (group business_category);
-      by=region -> acm_province_daily group theo mien (cột mien có sẵn
-      theo từng tỉnh, nên lọc region/province resolve qua mã tỉnh app DB
-      mà không cần giả định từ vựng mien của ACM — C4 chưa chốt; bảng
-      acm_mien_daily tổng hợp sẵn cùng số này nên không cần đọc riêng).
+      by=region -> acm_mien_daily (B1: bảng tổng hợp sẵn theo mien;
+      trả thêm provinces = số tỉnh có số liệu ở ngày cuối).
     - k1 '' -> None (NULL phía function).
     """
     start_d, end_d = _as_date(start), _as_date(end)
+    if by == "region":
+        # B1: by=region đọc bảng tổng hợp sẵn acm_mien_daily (đồng bộ từ
+        # fn_reach_by_mien) thay vì group acm_province_daily theo mien —
+        # cùng số (views cộng theo ngày, places/provinces ở ngày cuối),
+        # không còn phụ thuộc giả định mien của từng tỉnh.
+        # Lọc tỉnh/miền (nếu có) resolve sang tập mien qua
+        # acm_province_daily — mien của một tỉnh là ổn định.
+        allowed_miens: list[str] | None = None
+        if province is not None or province_codes is not None:
+            stmt = select(AcmProvinceDaily.mien).distinct().where(
+                AcmProvinceDaily.day == end_d
+            )
+            if province is not None:
+                stmt = stmt.where(AcmProvinceDaily.province_code == province)
+            if province_codes is not None:
+                stmt = stmt.where(
+                    AcmProvinceDaily.province_code.in_(province_codes)
+                )
+            allowed_miens = [
+                r[0] for r in (await session.execute(stmt)).all() if r[0]
+            ]
+            if not allowed_miens:
+                return []
+        views_stmt = (
+            select(AcmMienDaily.mien.label("k1"), func.sum(AcmMienDaily.views).label("v"))
+            .where(AcmMienDaily.day.between(start_d, end_d))
+            .group_by(AcmMienDaily.mien)
+        )
+        places_stmt = (
+            select(
+                AcmMienDaily.mien.label("k1"),
+                func.sum(AcmMienDaily.places).label("places"),
+                func.sum(AcmMienDaily.provinces).label("provinces"),
+            )
+            .where(AcmMienDaily.day == end_d)
+            .group_by(AcmMienDaily.mien)
+        )
+        if allowed_miens is not None:
+            views_stmt = views_stmt.where(AcmMienDaily.mien.in_(allowed_miens))
+            places_stmt = places_stmt.where(AcmMienDaily.mien.in_(allowed_miens))
+        views_rows = {
+            _empty_to_none(r["k1"]): int(r["v"] or 0)
+            for r in (await session.execute(views_stmt)).mappings().all()
+        }
+        end_rows = {
+            _empty_to_none(r["k1"]): {
+                "places": int(r["places"] or 0),
+                "provinces": int(r["provinces"] or 0),
+            }
+            for r in (await session.execute(places_stmt)).mappings().all()
+        }
+        out = [
+            {"k1": k1, "v": v, "places": end_rows.get(k1, {}).get("places", 0),
+             "provinces": end_rows.get(k1, {}).get("provinces", 0)}
+            for k1, v in views_rows.items()
+        ]
+        out.sort(key=lambda r: r["v"], reverse=True)
+        return out
     if by == "venue_type":
         table, date_col, key_col = (
             AcmCategoryDaily, AcmCategoryDaily.day, AcmCategoryDaily.business_category,
@@ -217,15 +276,6 @@ async def breakdown_views(
         extra = []
         if business_category is not None:
             extra.append(AcmCategoryDaily.business_category == business_category)
-    elif by == "region":
-        table, date_col, key_col = (
-            AcmProvinceDaily, AcmProvinceDaily.day, AcmProvinceDaily.mien,
-        )
-        extra = []
-        if province is not None:
-            extra.append(AcmProvinceDaily.province_code == province)
-        if province_codes is not None:
-            extra.append(AcmProvinceDaily.province_code.in_(province_codes))
     elif by == "province":
         table, date_col, key_col = (
             AcmProvinceDaily, AcmProvinceDaily.day, AcmProvinceDaily.province_code,
@@ -309,3 +359,141 @@ async def meta_categories(session: AsyncSession, day: str) -> list[dict]:
          "places": int(r["places"] or 0)}
         for r in (await session.execute(stmt)).mappings().all()
     ]
+
+
+# --- Phần B (2026-12-04): 3 bảng đã sync nhưng /v1 chưa đọc -----------
+
+async def latest_places_category_mien_date(session: AsyncSession) -> str | None:
+    """Ngày mới nhất có số liệu trong acm_places_category_mien."""
+    value = await session.scalar(select(func.max(AcmPlacesCategoryMien.day)))
+    return value.isoformat() if isinstance(value, datetime.date) else (
+        str(value) if value is not None else None)
+
+
+async def places_by_category_mien(session: AsyncSession, day: str) -> list[dict]:
+    """Ma trận loại × miền 1 ngày: {business_category, mien, places}.
+
+    '' -> None (NULL phía function) ở cả 2 khóa, như breakdown/meta.
+    """
+    stmt = (
+        select(
+            AcmPlacesCategoryMien.business_category,
+            AcmPlacesCategoryMien.mien,
+            AcmPlacesCategoryMien.places,
+        )
+        .where(AcmPlacesCategoryMien.day == _as_date(day))
+        .order_by(
+            AcmPlacesCategoryMien.business_category,
+            AcmPlacesCategoryMien.mien,
+        )
+    )
+    return [
+        {"business_category": _empty_to_none(r["business_category"]),
+         "mien": _empty_to_none(r["mien"]),
+         "places": int(r["places"] or 0)}
+        for r in (await session.execute(stmt)).mappings().all()
+    ]
+
+
+async def latest_top_partners_asof(
+    session: AsyncSession, window_days: int
+) -> str | None:
+    """as_of mới nhất đã sync của acm_top_partners_window cho 1 cửa sổ."""
+    value = await session.scalar(
+        select(func.max(AcmTopPartnersWindow.as_of)).where(
+            AcmTopPartnersWindow.window_days == window_days
+        )
+    )
+    return value.isoformat() if isinstance(value, datetime.date) else (
+        str(value) if value is not None else None)
+
+
+async def top_partners(
+    session: AsyncSession, window_days: int, as_of: str
+) -> list[dict]:
+    """Top đối tác 1 cửa sổ: xếp theo rank đã sync (không tính lại)."""
+    stmt = (
+        select(AcmTopPartnersWindow)
+        .where(
+            AcmTopPartnersWindow.window_days == window_days,
+            AcmTopPartnersWindow.as_of == _as_date(as_of),
+        )
+        .order_by(AcmTopPartnersWindow.rank)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [
+        {
+            "rank": int(r.rank),
+            "workspace_id": int(r.workspace_id),
+            "workspace_name": r.workspace_name,
+            "workspace_class": r.workspace_class,
+            "business_category": _empty_to_none(r.business_category),
+            "views": int(r.views or 0),
+            "places": int(r.places or 0),
+        }
+        for r in rows
+    ]
+
+
+async def latest_province_daily_date(session: AsyncSession) -> str | None:
+    """Ngày mới nhất có số liệu trong acm_province_daily."""
+    value = await session.scalar(select(func.max(AcmProvinceDaily.day)))
+    return value.isoformat() if isinstance(value, datetime.date) else (
+        str(value) if value is not None else None)
+
+
+async def top_provinces_window(
+    session: AsyncSession, start: str, end: str, limit: int
+) -> list[dict]:
+    """Top tỉnh trong 1 CỬA SỔ (B4 theo bảng chuẩn tran 2026-12-04 15:32,
+    mục 7): rank tính lại từ TỔNG views cửa sổ, KHÔNG lấy rank ngày lẻ.
+
+    - views = tổng views trong [start, end] (cộng theo ngày).
+    - places/partners/top_categories = giá trị ở NGÀY CUỐI cửa sổ
+      (quy ước số tồn như breakdown: places không cộng theo ngày;
+      partners distinct cũng không cộng — workspace ở nhiều ngày sẽ
+      trùng; top_categories là chuỗi nối ' · ' phía function, BE
+      không parse — A6).
+    - rank 1 = views cửa sổ cao nhất; tỉnh không có dòng views trong
+      cửa sổ không vào danh sách.
+    """
+    start_d, end_d = _as_date(start), _as_date(end)
+    views_rows = {
+        r["province_code"]: int(r["v"] or 0)
+        for r in (
+            await session.execute(
+                select(
+                    AcmProvinceDaily.province_code,
+                    func.sum(AcmProvinceDaily.views).label("v"),
+                )
+                .where(AcmProvinceDaily.day.between(start_d, end_d))
+                .group_by(AcmProvinceDaily.province_code)
+            )
+        ).mappings().all()
+    }
+    if not views_rows:
+        return []
+    end_rows = {
+        r.province_code: r
+        for r in (
+            await session.execute(
+                select(AcmProvinceDaily).where(AcmProvinceDaily.day == end_d)
+            )
+        ).scalars().all()
+    }
+    ranked = sorted(views_rows.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    out = []
+    for i, (code, views) in enumerate(ranked):
+        end_row = end_rows.get(code)
+        out.append({
+            "rank": i + 1,
+            "province_code": code,
+            "province_name": end_row.province_name if end_row else code,
+            "region_name": end_row.region_name if end_row else None,
+            "mien": _empty_to_none(end_row.mien) if end_row else None,
+            "views": views,
+            "places": int(end_row.places or 0) if end_row else 0,
+            "partners": int(end_row.partners or 0) if end_row else 0,
+            "top_categories": end_row.top_categories if end_row else None,
+        })
+    return out

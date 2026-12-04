@@ -176,6 +176,15 @@ def bbox_cache_string(bbox: tuple[float, float, float, float] | None) -> str | N
     return ",".join(f"{x:.6f}" for x in bbox)
 
 
+def normalize_window_days(window_days: int) -> int:
+    """Cửa sổ top đối tác (B3): chỉ 3 cửa sổ đã sync 30/90/365."""
+    if window_days not in (30, 90, 365):
+        raise ParamValidationError(
+            "INVALID_PARAM", "window_days chỉ nhận 30|90|365."
+        )
+    return window_days
+
+
 def normalize_snapshot_days(days: int) -> int:
     if days < 1:
         raise ParamValidationError("INVALID_PARAM", "days phải >= 1.")

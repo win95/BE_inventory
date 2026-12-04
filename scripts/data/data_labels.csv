@@ -2,6 +2,7 @@ dim,code,label_vi,label_en
 metric,connections,Lượt tiếp cận,Reach
 metric,views,Lượt xem,Views
 metric,venues,Địa điểm,Venues
+metric,places,Địa điểm,Places
 metric,partners,Đối tác,Partners
 metric,connections_per_venue,Lượt tiếp cận / địa điểm,Reach per venue
 metric,growth_pct,Tăng trưởng,Growth

@@ -172,6 +172,12 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
     growth_pct/per_day/per_minute tính trên views (không còn connections).
     `include_views=False` (router đã check_metric "views" thất bại):
     ẩn views + nhãn views — khách vẫn xem places/partners.
+    Bảng chuẩn tran 2026-12-04 15:32 (mục 1–5): views + growth_pct (1),
+    per_day + per_minute (2), places + places_prev (3), partners +
+    partners_prev (4), provinces_covered + provinces_total (5).
+    places_prev/partners_prev/provinces_total lấy từ dòng KPI khi có;
+    đường daily: places_prev = places cuối kỳ trước, partners_prev =
+    null (không có nguồn), provinces_total = số tỉnh chuẩn app DB (34).
     """
     latest = await _require_data(session)
     max_days = policy.max_days(identity.tier)
@@ -189,7 +195,10 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
     if kpi is not None:
         cur_views = int(kpi["views"] or 0)
         places = int(kpi["places"] or 0)
+        places_prev = int(kpi["places_prev"] or 0)
         partners = int(kpi["partners"] or 0)
+        partners_prev = int(kpi["partners_prev"] or 0)
+        provinces_total = int(kpi["provinces_total"] or 0)
         growth = kpi["views_change_pct"]
         if growth is not None:
             growth = round(float(growth), 2)
@@ -203,7 +212,10 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
             session, prev_start.isoformat(), prev_end.isoformat()
         )
         places = await acm_read_repo.places_on(session, end.isoformat())
+        places_prev = await acm_read_repo.places_on(session, prev_end.isoformat())
         partners = None
+        partners_prev = None
+        provinces_total = len(await dims_repo.list_provinces(session))
         growth = None
         if prev_views:
             growth = round((cur_views - prev_views) * 100.0 / prev_views, 2)
@@ -226,8 +238,11 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
         "from": start.isoformat(),
         "to": end.isoformat(),
         "places": places,
+        "places_prev": places_prev,
         "partners": partners,
+        "partners_prev": partners_prev,
         "provinces_covered": cov_val,
+        "provinces_total": provinces_total,
         "growth_pct": growth,
         "per_day": per_day,
         "per_minute": per_minute,
@@ -329,8 +344,8 @@ async def breakdown(
 
     Chỉ metric=views có nguồn. by=province <- acm_province_daily,
     by=venue_type <- acm_category_daily (business_category map thẳng,
-    C3 chưa chốt), by=region <- group acm_province_daily theo mien
-    (C4 chưa chốt). Ngành/định dạng, split_by, lọc joint và metric
+    C3 chưa chốt), by=region <- acm_mien_daily (B1: bảng tổng hợp sẵn,
+    trả thêm provinces). Ngành/định dạng, split_by, lọc joint và metric
     không nguồn: trả rỗng + note (không bịa số).
     Ngưỡng gộp "Khác" áp theo cặp tương đương ACM: places < 5 HOẶC
     views < 1000 (hằng policy.THRESHOLD_* giữ nguyên tên).
@@ -403,6 +418,8 @@ async def breakdown(
             "value": int(r["v"] or 0),
             "connections": int(r["v"] or 0),
             "venues": int(r["places"] or 0),
+            # B1: chỉ by=region có (từ acm_mien_daily); các chiều khác = 0.
+            "provinces": int(r.get("provinces") or 0),
         }
         raw.append(row)
     kept, other = hexes_lib.apply_threshold(
@@ -411,12 +428,15 @@ async def breakdown(
     total = sum(r["value"] for r in raw)
     for r in kept:
         r["share_pct"] = round(r["value"] * 100.0 / total, 2) if total else 0
-    kept_out = [
-        {"key": r["key"], "label": r["label"], "value": r["value"],
-         "views": r["connections"], "places": r["venues"],
-         "share_pct": r["share_pct"]}
-        for r in kept
-    ]
+    kept_out = []
+    for r in kept:
+        row_out = {"key": r["key"], "label": r["label"], "value": r["value"],
+                   "views": r["connections"], "places": r["venues"],
+                   "share_pct": r["share_pct"]}
+        if by == "region":
+            # B1: số tỉnh có số liệu của miền (từ acm_mien_daily).
+            row_out["provinces"] = int(r.get("provinces") or 0)
+        kept_out.append(row_out)
     other_out = None
     if other["grouped"]:
         other_value = total - sum(r["value"] for r in kept)
@@ -427,6 +447,11 @@ async def breakdown(
             "grouped": other["grouped"],
             "share_pct": round(other_value * 100.0 / total, 2) if total else 0,
         }
+        if by == "region":
+            other_out["provinces"] = (
+                sum(int(r.get("provinces") or 0) for r in raw)
+                - sum(int(r.get("provinces") or 0) for r in kept)
+            )
     out = {
         "asOf": await asof(session),
         "metric": metric,
@@ -502,6 +527,88 @@ async def hexes(
         "other": None,
         "note": _NO_H3_NOTE.format(res=res),
     }
+
+
+async def places_by_category_mien(
+    session: AsyncSession, identity: Identity, date_s: str | None,
+) -> dict:
+    """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien).
+
+    Tier: guest được xem — dữ liệu tổng hợp (số địa điểm theo loại/miền),
+    không nhạy cảm, theo đúng tier guest của snapshot (places công khai).
+    Ngày mặc định = ngày mới nhất của chính bảng này; ngày yêu cầu kẹp
+    vào cửa sổ tầng như hexes (clamp_date).
+    """
+    latest = await acm_read_repo.latest_places_category_mien_date(session)
+    if latest is None:
+        raise NoDataError("Chưa có dữ liệu địa điểm theo loại × miền trong DB.")
+    date = clamp_date(identity, latest, date_s)
+    rows = await acm_read_repo.places_by_category_mien(session, date)
+    return {
+        "asOf": await asof(session),
+        "date": date,
+        "rows": rows,
+    }
+
+
+async def top_partners(
+    session: AsyncSession, identity: Identity, window_days: int,
+) -> dict:
+    """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync
+    (acm_top_partners_window).
+
+    Tier: guest được xem — top đối tác công khai (tên + views + số địa
+    điểm), theo quyết định phần B. window_days chỉ nhận 30/90/365
+    (đúng 3 cửa sổ sync); as_of = ngày sync mới nhất của cửa sổ đó.
+    """
+    if window_days not in (30, 90, 365):
+        raise invalid_param("window_days chỉ nhận 30|90|365.")
+    as_of = await acm_read_repo.latest_top_partners_asof(session, window_days)
+    if as_of is None:
+        raise NoDataError(
+            f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
+        )
+    partners = await acm_read_repo.top_partners(session, window_days, as_of)
+    return {
+        "asOf": await asof(session),
+        "window_days": window_days,
+        "as_of": as_of,
+        "partners": partners,
+    }
+
+
+async def top_provinces(
+    session: AsyncSession, identity: Identity, from_s: str | None,
+    to_s: str | None, limit: int,
+) -> dict:
+    """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (acm_province_daily).
+
+    Bảng chuẩn tran 2026-12-04 15:32 (mục 7): rank tính lại từ tổng
+    views cửa sổ (rank 1 = views cao nhất), KHÔNG lấy rank ngày lẻ.
+    Cửa sổ mặc định 30 ngày gần nhất (như breakdown), kẹp theo tầng.
+    Tier: guest được xem — dữ liệu tổng hợp theo tỉnh (như bong bóng
+    tỉnh của hexes guest). limit đã clamp 1..34 ở router (34 tỉnh).
+    """
+    latest = await acm_read_repo.latest_province_daily_date(session)
+    if latest is None:
+        raise NoDataError("Chưa có dữ liệu tỉnh trong DB.")
+    from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
+    provinces = await acm_read_repo.top_provinces_window(
+        session, from_d, to_d, limit
+    )
+    out = {
+        "asOf": await asof(session),
+        "from": from_d,
+        "to": to_d,
+        "provinces": provinces,
+    }
+    if clamped:
+        out["clamped"] = True
+        out["note"] = (
+            f"Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
+            f"của tầng {identity.tier}."
+        )
+    return out
 
 
 async def meta(session: AsyncSession, locale: str = "vi") -> dict:
