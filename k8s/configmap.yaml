@@ -22,13 +22,13 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: be-config
-  namespace: awing
+  namespace: pmo
   labels:
     app: awing-be
 data:
   KEYCLOAK_URL: "https://auth.awing.cloud"
   # Admin API đi nội bộ (xem header). Để trống = dùng KEYCLOAK_URL.
-  KEYCLOAK_ADMIN_URL: "http://keycloak.awing.svc.cluster.local:8080"
+  KEYCLOAK_ADMIN_URL: "http://keycloak.pmo.svc.cluster.local:8080"
   KEYCLOAK_REALM: "awing"
   KEYCLOAK_CLIENT_ID: "awing-web"
   KEYCLOAK_SERVICE_CLIENT_ID: "awing-be"
@@ -37,8 +37,8 @@ data:
   FRONTEND_ORIGIN: "https://awing.cloud"
   # FE (revalidate) + Strapi (tìm kiếm) trong cluster — đổi theo tên
   # service thật khi FE/Strapi lên k8s.
-  FRONTEND_URL: "http://frontend.awing.svc.cluster.local:3000"
-  STRAPI_URL: "http://strapi.awing.svc.cluster.local:1337"
+  FRONTEND_URL: "http://frontend.pmo.svc.cluster.local:3000"
+  STRAPI_URL: "http://strapi.pmo.svc.cluster.local:1337"
   DATA_CACHE_VERSION: "1"
   EMAIL_PROVIDER: "fake"
   EMAIL_FROM: "no-reply@awing.cloud"

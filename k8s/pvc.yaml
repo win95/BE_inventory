@@ -1,20 +1,20 @@
 # PVC cho exports + uploads (DB nằm ở Postgres platform, không SQLite).
 # - ReadWriteOnce: chỉ 1 pod mount được — khớp replicas: 1 hiện tại.
-# - storageClassName để trống = dùng StorageClass mặc định của cluster.
-#   Đặt tên cụ thể nếu cluster không có default (vd: longhorn, gp3).
+# - storageClassName: csi-cephfs-sc (StorageClass của cluster).
+#   (Mở rộng PVC cần StorageClass cho phép expansion.)
 # - 1Gi đủ cho DB mẫu hiện tại (~1MB) + exports/uploads; tăng khi dữ
 #   liệu lớn lên (mở rộng PVC cần StorageClass cho phép expansion).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: be-data
-  namespace: awing
+  namespace: pmo
   labels:
     app: awing-be
 spec:
   accessModes:
     - ReadWriteOnce
-  storageClassName: ""
+  storageClassName: csi-cephfs-sc
   resources:
     requests:
       storage: 1Gi

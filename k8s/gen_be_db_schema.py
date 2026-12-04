@@ -4,7 +4,7 @@
 Chạy từ repo root:
     python3 k8s/gen_be_db_schema.py
 Sau đó render lại bundle:
-    python3 k8s/render.py        # k8s/all.yaml
+    python3 k8s/render.py        # k8s/all-prod.yaml / all-staging.yaml
 
 Logic (giữ từ script cũ trong /tmp của VM làm việc — script đó đã mất,
 viết lại và lưu vào repo để lần sau không phụ thuộc /tmp): đọc
@@ -38,7 +38,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: be-db-schema
-  namespace: awing
+  namespace: pmo
   labels:
     app: be-db
 data:

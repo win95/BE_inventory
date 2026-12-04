@@ -15,7 +15,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: redis-be
-  namespace: awing
+  namespace: pmo
   labels:
     app: redis-be
 spec:
@@ -84,6 +84,7 @@ spec:
           app: redis-be
       spec:
         accessModes: ["ReadWriteOnce"]
+        storageClassName: csi-cephfs-sc
         resources:
           requests:
             storage: 1Gi
@@ -92,7 +93,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redis-be
-  namespace: awing
+  namespace: pmo
   labels:
     app: redis-be
 spec:

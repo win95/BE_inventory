@@ -6,9 +6,9 @@
 #   Dữ liệu facts/dim nằm đây — backup volume này cùng với be-data
 #   (xem docs/docker-k8s.md).
 # - Service name BẮT BUỘC `be-db` (khớp tên service trong compose):
-#   trong cùng namespace awing, FE sẽ dùng tên `postgres` cho DB Strapi
+#   trong cùng namespace pmo, FE sẽ dùng tên `postgres` cho DB Strapi
 #   nên KHÔNG được đặt tên service này là `postgres` — DATABASE_URL
-#   trong k8s/secret.yaml trỏ be-db.awing.svc.cluster.local.
+#   trong k8s/secret.yaml trỏ be-db.pmo.svc.cluster.local.
 # - POSTGRES_DB/POSTGRES_USER = awing; mật khẩu từ Secret `be-secret`
 #   key BE_DB_PASSWORD — PHẢI TRÙNG mật khẩu nhúng trong DATABASE_URL
 #   của Secret đó (BE đăng nhập bằng user/pass trong URL).
@@ -18,7 +18,7 @@
 #   ./db/awing_schema.sql:/docker-entrypoint-initdb.d/01-awing_schema.sql:ro.
 #   Script init của postgres CHỈ chạy lần đầu khi PVC còn trống; đổi
 #   schema sau đó KHÔNG tự áp — chạy tay bằng psql vào pod be-db-0
-#   (vd: kubectl -n awing exec -it statefulset/be-db -- psql -U awing
+#   (vd: kubectl -n pmo exec -it statefulset/be-db -- psql -U awing
 #   -d awing -f <file-schema-mới>), rồi restart Deployment be.
 # - 1 replica, PVC RWO 2Gi. Postgres 1 node, không replication ở đây
 #   (muốn HA thì dùng operator/CloudNativePG — việc khác).
@@ -29,7 +29,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: be-db
-  namespace: awing
+  namespace: pmo
   labels:
     app: be-db
 spec:
@@ -108,6 +108,7 @@ spec:
           app: be-db
       spec:
         accessModes: ["ReadWriteOnce"]
+        storageClassName: csi-cephfs-sc
         resources:
           requests:
             storage: 2Gi
@@ -116,7 +117,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: be-db
-  namespace: awing
+  namespace: pmo
   labels:
     app: be-db
 spec:

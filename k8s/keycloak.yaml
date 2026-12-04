@@ -3,8 +3,9 @@
 # - Bản COPY của ~/workspace/new-project/keycloak/realm-awing.json
 #   (FE repo là nguồn thật). Nội dung embed dưới đây PHẢI khớp file
 #   gốc (kiểm chứng bằng so sánh JSON parse, xem docs). Khi sửa realm
-#   thì sửa file gốc ở FE repo rồi regenerate lại ConfigMap này —
-#   KHÔNG sửa tay từng dòng trong block scalar.
+#   thì sửa file gốc ở FE repo rồi regenerate lại ConfigMap này bằng:
+#   python3 k8s/gen_keycloak_realm.py — KHÔNG sửa tay từng dòng
+#   trong block scalar.
 # - Mount vào /opt/keycloak/data/import (readOnly); Keycloak chạy với
 #   --import-realm sẽ import file này khi DB keycloak-db còn trống
 #   (realm đã tồn tại thì bỏ qua — sửa realm sau đó làm trong Admin
@@ -13,7 +14,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: keycloak-realm
-  namespace: awing
+  namespace: pmo
   labels:
     app: keycloak
 data:
@@ -30,7 +31,7 @@ data:
             "email",
             "roles"
           ],
-          "description": "Website AWING — đăng nhập qua BE (BFF): BE dùng direct grant (Resource Owner Password Credentials) đổi username/password lấy token rồi phát JWT 24h của mình. Direct grant đã deprecated ở OAuth 2.1, chọn mẫu này để giữ nguyên form đăng nhập của FE; phương án thay thế là Authorization Code flow với redirect (redirect URI vẫn đăng ký sẵn bên dưới, xem SETUP.md §6.19). Client secret KHÔNG có trong file này: Keycloak tự sinh khi import, lấy trong Admin Console (Clients → awing-web → Credentials) rồi đặt vào BE_inventory/.env làm KEYCLOAK_CLIENT_SECRET.",
+          "description": "Website AWING — đăng nhập qua BE (BFF, direct grant). Client secret tự sinh khi import: lấy trong Admin Console (Clients → awing-web → Credentials) rồi đặt KEYCLOAK_CLIENT_SECRET trong BE_inventory/.env (xem SETUP.md §6.19).",
           "directAccessGrantsEnabled": true,
           "enabled": true,
           "implicitFlowEnabled": false,
@@ -47,7 +48,8 @@ data:
             "http://127.0.0.1:3000/api/backend/api/auth/keycloak/callback",
             "http://localhost:3100/api/backend/api/auth/keycloak/callback",
             "http://127.0.0.1:3100/api/backend/api/auth/keycloak/callback",
-            "https://awing.cloud/api/backend/api/auth/keycloak/callback"
+            "https://awing.cloud/api/backend/api/auth/keycloak/callback",
+            "https://home.awifi.vn/api/backend/api/auth/keycloak/callback"
           ],
           "rootUrl": "http://localhost:3000",
           "serviceAccountsEnabled": false,
@@ -57,12 +59,13 @@ data:
             "http://127.0.0.1:3000",
             "http://localhost:3100",
             "http://127.0.0.1:3100",
-            "https://awing.cloud"
+            "https://awing.cloud",
+            "https://home.awifi.vn"
           ]
         },
         {
           "clientId": "awing-be",
-          "description": "Backend BE_inventory — gọi Keycloak Admin API bằng client credentials (service account) để tạo/tìm/đọc user. KHÔNG dùng cho đăng nhập người dùng (standard flow + direct grant đều TẮT). Client secret KHÔNG có trong file này: Keycloak tự sinh khi import, lấy trong Admin Console (Clients → awing-be → Credentials) rồi đặt vào BE_inventory/.env làm KEYCLOAK_SERVICE_CLIENT_SECRET (xem SETUP.md §6.19). Service account service-account-awing-be được gán quyền realm-management manage-users/view-users/query-users (khai ở mục users cuối file).",
+          "description": "Backend BE_inventory — service account gọi Admin API (không dùng đăng nhập user). Secret tự sinh khi import: Admin Console (Clients → awing-be → Credentials) rồi đặt KEYCLOAK_SERVICE_CLIENT_SECRET (xem SETUP.md §6.19).",
           "directAccessGrantsEnabled": false,
           "enabled": true,
           "implicitFlowEnabled": false,
@@ -159,7 +162,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: keycloak
-  namespace: awing
+  namespace: pmo
   labels:
     app: keycloak
 spec:
@@ -266,7 +269,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: keycloak
-  namespace: awing
+  namespace: pmo
   labels:
     app: keycloak
 spec:
@@ -284,7 +287,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: keycloak
-  namespace: awing
+  namespace: pmo
   labels:
     app: keycloak
   annotations:

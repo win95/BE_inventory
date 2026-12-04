@@ -2,9 +2,10 @@
 #   kubectl apply -k k8s/
 #
 # Deploy bằng 1 FILE DUY NHẤT (tran: K8s chỉ hỗ trợ deployment 1 file):
-#   python3 k8s/render.py          # render k8s/all.yaml từ các manifest gốc
-#   kubectl apply -f k8s/all.yaml
-# all.yaml là bản GENERATED — không sửa tay (xem header file đó).
+#   python3 k8s/render.py          # render k8s/all-prod.yaml + all-staging.yaml
+#   kubectl apply -f k8s/all-prod.yaml      # production
+#   kubectl apply -f k8s/all-staging.yaml   # staging
+# all-prod.yaml / all-staging.yaml là bản GENERATED — không sửa tay (xem header file đó).
 # -k ở trên vẫn là phương án thay thế.
 #
 # Lưu ý:
@@ -12,15 +13,15 @@
 #   lên registry.awing.vn (tag $BUILD_NUMBER; CI thay số thật sau
 #   render.py), tạo Secret thật (secret.yaml, redis-secret.yaml,
 #   keycloak-secret.yaml chỉ là template placeholder), kiểm tra
-#   StorageClass mặc định + Ingress host/TLS + cert-manager đã cài.
+#   StorageClass csi-cephfs-sc + Ingress host/TLS + cert-manager đã cài.
 # - Secret `registry-dev-secret` (docker-registry, server
-#   registry.awing.vn) tạo tay trong namespace awing TRƯỚC khi apply —
+#   registry.awing.vn) tạo tay trong namespace pmo TRƯỚC khi apply —
 #   pod BE kéo image qua imagePullSecrets này.
 # - be-db-schema.yaml là ConfigMap schema Postgres BE, GENERATED từ
 #   db/awing_schema.sql (xem header file đó) — không sửa tay.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: awing
+namespace: pmo
 resources:
   - namespace.yaml
   - configmap.yaml
