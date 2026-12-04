@@ -44,15 +44,22 @@ async def seed_label(
     )).first()
 
 
-async def get_label(
+async def get_label_or_none(
     session: AsyncSession, dim: str, code: str, locale: str = "vi"
-) -> str:
-    """Nhãn hiển thị của (dim, code); không có thì trả chính code."""
-    value = await session.scalar(
+) -> str | None:
+    """Nhãn hiển thị của (dim, code); None khi chưa có nhãn seed."""
+    return await session.scalar(
         select(_label_column(locale)).where(
             DataLabel.dim == dim, DataLabel.code == code
         )
     )
+
+
+async def get_label(
+    session: AsyncSession, dim: str, code: str, locale: str = "vi"
+) -> str:
+    """Nhãn hiển thị của (dim, code); không có thì trả chính code."""
+    value = await get_label_or_none(session, dim, code, locale)
     return value if value else code
 
 

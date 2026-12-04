@@ -640,8 +640,17 @@ async def meta(session: AsyncSession, locale: str = "vi") -> dict:
         provinces = [
             {
                 "code": r["province_code"],
-                "label": await labels_repo.get_label(
-                    session, "province", r["province_code"], locale),
+                # Nhãn tỉnh: data_labels thắng (override của admin); chưa có
+                # nhãn seed cho mã tỉnh v2 (vd "100000") thì dùng tên tỉnh
+                # đã sync từ ACM, cuối cùng mới trả chính mã — filter URL
+                # vẫn lọc theo province_code, chỉ hiển thị là tên.
+                "label": (
+                    await labels_repo.get_label_or_none(
+                        session, "province", r["province_code"], locale
+                    )
+                    or r["province_name"]
+                    or r["province_code"]
+                ),
                 "region": region_by_province.get(
                     r["province_code"], r["region_name"] or r["mien"]),
                 "places": int(r["places"] or 0),

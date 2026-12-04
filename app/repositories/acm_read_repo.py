@@ -330,10 +330,11 @@ async def province_bubbles(session: AsyncSession, day: str) -> list[dict]:
 
 
 async def meta_provinces(session: AsyncSession, day: str) -> list[dict]:
-    """Tỉnh ngày mới nhất: {province_code, region_name, mien, places}."""
+    """Tỉnh ngày mới nhất: {province_code, province_name, region_name, mien, places}."""
     stmt = (
         select(
             AcmProvinceDaily.province_code,
+            AcmProvinceDaily.province_name,
             AcmProvinceDaily.region_name,
             AcmProvinceDaily.mien,
             AcmProvinceDaily.places,
