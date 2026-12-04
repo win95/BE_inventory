@@ -318,7 +318,8 @@ async def get_places_by_category_mien(
     date: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B2 — ma trận địa điểm theo loại × miền (guest được xem)."""
+    """B2 — ma trận địa điểm theo loại × miền (views = lead: guest 403,
+    quyết định 2026-12-04 — khóa B2/B3/B4 cho guest)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -330,6 +331,10 @@ async def get_places_by_category_mien(
         date_n = v1_params.normalize_date(date)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
+    try:
+        check_metric(identity, "views")
+    except ForbiddenError as exc:
+        return _error(403, "FORBIDDEN", exc.message)
     try:
         return await _cached_or_query(
             identity, "places_by_category_mien",
@@ -350,7 +355,8 @@ async def get_partners_top(
     window_days: int = Query(30),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B3 — top đối tác hạ tầng theo lượt xem (guest được xem)."""
+    """B3 — top đối tác hạ tầng theo lượt xem (views = lead: guest 403,
+    quyết định 2026-12-04 — khóa B2/B3/B4 cho guest)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -362,6 +368,10 @@ async def get_partners_top(
         window_n = v1_params.normalize_window_days(window_days)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
+    try:
+        check_metric(identity, "views")
+    except ForbiddenError as exc:
+        return _error(403, "FORBIDDEN", exc.message)
     try:
         return await _cached_or_query(
             identity, "partners_top",
@@ -384,8 +394,9 @@ async def get_provinces_top(
     limit: int = Query(10, ge=1, le=34),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (guest được
-    xem). Rank tính lại từ tổng views cửa sổ (mục 7 bảng chuẩn tran)."""
+    """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views = lead:
+    guest 403, quyết định 2026-12-04 — khóa B2/B3/B4 cho guest). Rank tính
+    lại từ tổng views cửa sổ (mục 7 bảng chuẩn tran)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -401,6 +412,10 @@ async def get_provinces_top(
     cache_p = v1_params.cache_params(to=to_n, limit=limit)
     if from_n is not None:
         cache_p["from"] = from_n
+    try:
+        check_metric(identity, "views")
+    except ForbiddenError as exc:
+        return _error(403, "FORBIDDEN", exc.message)
     try:
         return await _cached_or_query(
             identity, "provinces_top", cache_p,

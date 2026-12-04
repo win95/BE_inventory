@@ -534,8 +534,8 @@ async def places_by_category_mien(
 ) -> dict:
     """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien).
 
-    Tier: guest được xem — dữ liệu tổng hợp (số địa điểm theo loại/miền),
-    không nhạy cảm, theo đúng tier guest của snapshot (places công khai).
+    Tier: views = lead (quyết định 2026-12-04 — khóa B2/B3/B4 cho guest):
+    guest 403 ở router (check_metric "views", cùng pattern B1 breakdown).
     Ngày mặc định = ngày mới nhất của chính bảng này; ngày yêu cầu kẹp
     vào cửa sổ tầng như hexes (clamp_date).
     """
@@ -557,8 +557,9 @@ async def top_partners(
     """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync
     (acm_top_partners_window).
 
-    Tier: guest được xem — top đối tác công khai (tên + views + số địa
-    điểm), theo quyết định phần B. window_days chỉ nhận 30/90/365
+    Tier: views = lead (quyết định 2026-12-04 — khóa B2/B3/B4 cho guest):
+    guest 403 ở router (check_metric "views", cùng pattern B1 breakdown).
+    window_days chỉ nhận 30/90/365
     (đúng 3 cửa sổ sync); as_of = ngày sync mới nhất của cửa sổ đó.
     """
     if window_days not in (30, 90, 365):
@@ -586,8 +587,9 @@ async def top_provinces(
     Bảng chuẩn tran 2026-12-04 15:32 (mục 7): rank tính lại từ tổng
     views cửa sổ (rank 1 = views cao nhất), KHÔNG lấy rank ngày lẻ.
     Cửa sổ mặc định 30 ngày gần nhất (như breakdown), kẹp theo tầng.
-    Tier: guest được xem — dữ liệu tổng hợp theo tỉnh (như bong bóng
-    tỉnh của hexes guest). limit đã clamp 1..34 ở router (34 tỉnh).
+    Tier: views = lead (quyết định 2026-12-04 — khóa B2/B3/B4 cho guest):
+    guest 403 ở router (check_metric "views", cùng pattern B1 breakdown).
+    limit đã clamp 1..34 ở router (34 tỉnh).
     """
     latest = await acm_read_repo.latest_province_daily_date(session)
     if latest is None:
