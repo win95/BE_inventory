@@ -19,27 +19,27 @@ Câu SQL gốc:
 from __future__ import annotations
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Consent, LeadConsent
 from ._common import list_column_dicts
 
 
-def insert_lead_consent(
-    session: Session, lead_id: int, purpose: str, granted: bool
+async def insert_lead_consent(
+    session: AsyncSession, lead_id: int, purpose: str, granted: bool
 ) -> int:
     obj = LeadConsent(
         lead_id=lead_id, purpose=purpose, granted=1 if granted else 0
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def latest_by_lead(session: Session, lead_id: int) -> list[dict]:
+async def latest_by_lead(session: AsyncSession, lead_id: int) -> list[dict]:
     """Mọi (purpose, granted) của lead, mới nhất trước (caller dedup
     theo purpose để lấy trạng thái mới nhất mỗi mục đích)."""
-    return list_column_dicts(
+    return await list_column_dicts(
         session,
         select(LeadConsent.purpose, LeadConsent.granted)
         .where(LeadConsent.lead_id == lead_id)
@@ -47,8 +47,8 @@ def latest_by_lead(session: Session, lead_id: int) -> list[dict]:
     )
 
 
-def insert(
-    session: Session,
+async def insert(
+    session: AsyncSession,
     email: str,
     purpose: str,
     granted: bool,
@@ -61,12 +61,12 @@ def insert(
         source=source,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def list_by_email(session: Session, email: str, limit: int) -> list[dict]:
-    return list_column_dicts(
+async def list_by_email(session: AsyncSession, email: str, limit: int) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(
             Consent.purpose,
@@ -80,8 +80,8 @@ def list_by_email(session: Session, email: str, limit: int) -> list[dict]:
     )
 
 
-def anonymize_email(session: Session, anon_email: str, email: str) -> int:
-    result = session.execute(
+async def anonymize_email(session: AsyncSession, anon_email: str, email: str) -> int:
+    result = await session.execute(
         update(Consent).where(Consent.email == email).values(email=anon_email)
     )
     return result.rowcount

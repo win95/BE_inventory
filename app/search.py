@@ -13,11 +13,10 @@ Khớp không dấu: gấp dấu tiếng Việt rồi so
 khớp mọi token của từ khóa trong tiêu đề + tóm tắt + tên.
 """
 
-import json
 import logging
 import time
-import urllib.error
-import urllib.request
+
+import httpx
 
 from .core import config
 from .core.constants import STRAPI_SEARCH_PAGE_SIZE, URLLIB_TIMEOUT_SECONDS
@@ -89,7 +88,9 @@ for _slug, _name, _product in _FALLBACK_SOLUTIONS:
 _cache: dict = {"at": 0.0, "items": [], "source": "fallback"}
 
 
-def _fetch_collection(collection: str, locale: str) -> list[dict]:
+async def _fetch_collection(
+    client: httpx.AsyncClient, collection: str, locale: str
+) -> list[dict]:
     items: list[dict] = []
     page = 1
     while True:
@@ -99,11 +100,11 @@ def _fetch_collection(collection: str, locale: str) -> list[dict]:
         )
         if collection == "solutions":
             url += "&populate=product"
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=URLLIB_TIMEOUT_SECONDS) as res:
-                body = json.loads(res.read().decode())
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            resp = await client.get(url, headers={"Accept": "application/json"})
+            resp.raise_for_status()
+            body = resp.json()
+        except (httpx.HTTPError, ValueError) as e:
             logger.warning("search: không đọc được %s (%s): %s", collection, locale, e)
             return []
         data = body.get("data") or []
@@ -115,33 +116,34 @@ def _fetch_collection(collection: str, locale: str) -> list[dict]:
     return items
 
 
-def _build_index() -> tuple[list[dict], str]:
+async def _build_index() -> tuple[list[dict], str]:
     if not config.STRAPI_URL:
         return _fallback_items(), "fallback"
     items: list[dict] = []
-    for collection, (kind, url_tpl, title_field, summary_field) in _COLLECTIONS.items():
-        for locale in ("vi", "en"):
-            for entry in _fetch_collection(collection, locale):
-                title = entry.get(title_field) or ""
-                summary = entry.get(summary_field) if summary_field else ""
-                slug = entry.get("slug") or ""
-                if not title or not slug:
-                    continue
-                url = url_tpl.format(
-                    slug=slug,
-                    product=((entry.get("product") or {}).get("slug") or ""),
-                )
-                items.append({
-                    "type": kind,
-                    "slug": slug,
-                    "title": title,
-                    "summary": summary or "",
-                    "url": url,
-                    "locale": locale,
-                    "market": entry.get("market") or "vn",
-                    "date": entry.get("publishedDate") or entry.get("startDate"),
-                    "_folded": _fold(f"{title} {summary} {slug}"),
-                })
+    async with httpx.AsyncClient(timeout=URLLIB_TIMEOUT_SECONDS, trust_env=False) as client:
+        for collection, (kind, url_tpl, title_field, summary_field) in _COLLECTIONS.items():
+            for locale in ("vi", "en"):
+                for entry in await _fetch_collection(client, collection, locale):
+                    title = entry.get(title_field) or ""
+                    summary = entry.get(summary_field) if summary_field else ""
+                    slug = entry.get("slug") or ""
+                    if not title or not slug:
+                        continue
+                    url = url_tpl.format(
+                        slug=slug,
+                        product=((entry.get("product") or {}).get("slug") or ""),
+                    )
+                    items.append({
+                        "type": kind,
+                        "slug": slug,
+                        "title": title,
+                        "summary": summary or "",
+                        "url": url,
+                        "locale": locale,
+                        "market": entry.get("market") or "vn",
+                        "date": entry.get("publishedDate") or entry.get("startDate"),
+                        "_folded": _fold(f"{title} {summary} {slug}"),
+                    })
     if not items:
         logger.warning("search: Strapi không trả nội dung nào — dùng chỉ mục dự phòng")
         return _fallback_items(), "fallback"
@@ -178,17 +180,17 @@ def _fallback_items() -> list[dict]:
     return items
 
 
-def _get_index() -> tuple[list[dict], str]:
+async def _get_index() -> tuple[list[dict], str]:
     now = time.monotonic()
     if now - _cache["at"] > config.SEARCH_CACHE_TTL_SECONDS or not _cache["items"]:
-        items, source = _build_index()
+        items, source = await _build_index()
         _cache["at"] = now
         _cache["items"] = items
         _cache["source"] = source
     return _cache["items"], _cache["source"]
 
 
-def search(
+async def search(
     q: str,
     *,
     locale: str = "vi",
@@ -197,7 +199,7 @@ def search(
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
-    items, source = _get_index()
+    items, source = await _get_index()
     tokens = [t for t in _fold(q).split() if t]
     wanted = set(types) if types else set(TYPES)
     # Lọc theo locale: mặc định locale đang xem; locale=all thì gộp cả 2

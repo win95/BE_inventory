@@ -31,6 +31,7 @@ import urllib.parse
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kc_cache, keycloak_admin, rate_limit
 from ..accounts_service import is_email_deleted
@@ -38,7 +39,6 @@ from ..core import config
 from ..core.errors import error_response as _error
 from ..dependencies.auth import get_session
 from ..dependencies.rate_limit import check_rate_limit
-from ..pg_conn import PgConnection
 from ..schemas import ErrorResponse  # noqa: F401  (giữ response_model như auth.py cũ)
 from ..tokens import issue_user_token
 
@@ -92,7 +92,7 @@ def _not_configured():
     )
 
 
-def _get_http_client() -> httpx.Client:
+def _get_http_client() -> httpx.AsyncClient:
     """Factory để test monkeypatch được (httpx MockTransport).
 
     trust_env=False: bỏ qua biến proxy của host. Biến no_proxy mặc định
@@ -100,39 +100,39 @@ def _get_http_client() -> httpx.Client:
     `InvalidURL: Invalid port: ':1]'` khi gọi Keycloak local — BE gọi
     thẳng Keycloak, không cần proxy.
     """
-    return httpx.Client(timeout=15.0, trust_env=False)
+    return httpx.AsyncClient(timeout=15.0, trust_env=False)
 
 
-def get_discovery(client: httpx.Client) -> dict:
+async def get_discovery(client: httpx.AsyncClient) -> dict:
     """Discovery document của realm (cache Redis 1h + fallback bộ nhớ)."""
-    cached = kc_cache.get_discovery()
+    cached = await kc_cache.get_discovery()
     if cached is not None:
         return cached
     url = f"{_issuer()}/.well-known/openid-configuration"
-    resp = client.get(url)
+    resp = await client.get(url)
     resp.raise_for_status()
     doc = resp.json()
     for key in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint"):
         if not doc.get(key):
             raise ValueError(f"Discovery thiếu {key}.")
-    kc_cache.set_discovery(doc)
+    await kc_cache.set_discovery(doc)
     return doc
 
 
 @router.get("/api/auth/keycloak")
-def auth_keycloak(request: Request):
+async def auth_keycloak(request: Request):
     if not _keycloak_configured():
         return _not_configured()
     # Chưa có email ở bước này (chưa qua IdP) nên giới hạn theo IP.
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "keycloak-login:" + rate_limit.ip_key(request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Đăng nhập quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        with _get_http_client() as client:
-            discovery = get_discovery(client)
+        async with _get_http_client() as client:
+            discovery = await get_discovery(client)
     except Exception:
         logger.exception("Keycloak discovery thất bại")
         return _error(502, "OAUTH_DISCOVERY_FAILED", "Không kết nối được Keycloak.")
@@ -164,12 +164,12 @@ def auth_keycloak(request: Request):
 
 
 @router.get("/api/auth/keycloak/callback")
-def auth_keycloak_callback(
+async def auth_keycloak_callback(
     request: Request,
     code: str = "",
     error: str = "",
     state: str = "",
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     if error:
         return _error(400, "OAUTH_DENIED", "Keycloak từ chối đăng nhập.")
@@ -180,16 +180,16 @@ def auth_keycloak_callback(
         return _error(400, "OAUTH_NO_CODE", "Thiếu mã xác thực từ Keycloak.")
     if not _keycloak_configured():
         return _not_configured()
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "keycloak-login:" + rate_limit.ip_key(request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Đăng nhập quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        with _get_http_client() as client:
-            discovery = get_discovery(client)
-            token_resp = client.post(
+        async with _get_http_client() as client:
+            discovery = await get_discovery(client)
+            token_resp = await client.post(
                 discovery["token_endpoint"],
                 auth=(config.KEYCLOAK_CLIENT_ID, config.KEYCLOAK_CLIENT_SECRET),
                 data={
@@ -203,7 +203,7 @@ def auth_keycloak_callback(
             access_token = token.get("access_token")
             if not access_token:
                 return _error(502, "OAUTH_TOKEN_FAILED", "Keycloak không trả access token.")
-            info_resp = client.get(
+            info_resp = await client.get(
                 discovery["userinfo_endpoint"],
                 headers={"Authorization": f"Bearer {access_token}"},
             )
@@ -225,13 +225,13 @@ def auth_keycloak_callback(
     # kích hoạt (quyết định tran 30/11/2026). Email đã OTP-xác thực lúc
     # tạo lead; chặn ở đây chỉ làm OIDC login của chính user đó fail.
     # BE 40c: tài khoản đã xoá thì không tự hồi sinh bằng OIDC.
-    if is_email_deleted(conn, email):
+    if await is_email_deleted(session, email):
         return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
     # Nạp profile vào cache (best-effort): user vừa đăng nhập xong thì
     # GET /v1/me ngay sau đó ăn cache, không gọi Keycloak nữa. Đọc Admin
     # API lỗi thì chỉ log — không được làm hỏng đăng nhập.
     try:
-        keycloak_admin.get_user(sub)
+        await keycloak_admin.get_user(sub)
     except Exception:  # noqa: BLE001 - cache warm-up best-effort
         logger.warning("Callback OIDC: không nạp được profile %s vào cache", sub)
     account_type = keycloak_admin.account_type_from_userinfo(userinfo)

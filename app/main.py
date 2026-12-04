@@ -38,7 +38,7 @@ logger = logging.getLogger("awing.backend")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db.init_db()
+    await db.init_db()
     if not config.STRAPI_WEBHOOK_SECRET:
         logger.warning(
             "STRAPI_WEBHOOK_SECRET trống — webhook Strapi chấp nhận mọi POST "
@@ -79,7 +79,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 @app.get("/")
-def health():
+async def health():
     return {"status": "ok", "service": "awing-backend"}
 
 

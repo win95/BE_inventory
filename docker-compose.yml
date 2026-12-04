@@ -5,7 +5,7 @@
 #        #   127.0.0.1 keycloak
 #        docker compose up --build
 # Dừng:  docker compose down
-# Seed dim: docker compose exec be python scripts/import_csv.py
+# Seed dim: tự chạy lúc BE boot (init_db -> services/seed.ensure_seed, đọc CSV scripts/data/)
 # Fact/MV: pipeline ngoài BE — xem docs/docker-k8s.md
 #
 # ĐÂY LÀ COMPOSE CHỦ SỞ HỮU redis-be + Keycloak từ giờ. FE compose

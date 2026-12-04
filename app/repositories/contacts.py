@@ -11,13 +11,13 @@ Câu SQL gốc:
 from __future__ import annotations
 
 from sqlalchemy import update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ContactMessage
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     *,
     type: str,
     name: str,
@@ -29,12 +29,12 @@ def create(
         type=type, name=name, email=email, phone=phone, message=message
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def anonymize_email(session: Session, anon_email: str, email: str) -> int:
-    result = session.execute(
+async def anonymize_email(session: AsyncSession, anon_email: str, email: str) -> int:
+    result = await session.execute(
         update(ContactMessage)
         .where(ContactMessage.email == email)
         .values(email=anon_email, name="[Đã xoá]", phone="", message="")

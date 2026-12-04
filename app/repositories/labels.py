@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import DataLabel
 from ._common import list_column_dicts
@@ -32,23 +32,23 @@ def _label_column(locale: str):
     return getattr(DataLabel, _LABEL_COLUMNS.get(locale, "label_vi"))
 
 
-def seed_label(
-    session: Session, dim: str, code: str, label_vi: str, label_en: str
+async def seed_label(
+    session: AsyncSession, dim: str, code: str, label_vi: str, label_en: str
 ) -> tuple[str, str] | None:
     """Seed 1 nhãn; trả (dim, code) khi chèn mới, None khi đã có."""
-    return session.execute(
+    return (await session.execute(
         pg_insert(DataLabel)
         .values(dim=dim, code=code, label_vi=label_vi, label_en=label_en)
         .on_conflict_do_nothing(index_elements=["dim", "code"])
         .returning(DataLabel.dim, DataLabel.code)
-    ).first()
+    )).first()
 
 
-def get_label(
-    session: Session, dim: str, code: str, locale: str = "vi"
+async def get_label(
+    session: AsyncSession, dim: str, code: str, locale: str = "vi"
 ) -> str:
     """Nhãn hiển thị của (dim, code); không có thì trả chính code."""
-    value = session.scalar(
+    value = await session.scalar(
         select(_label_column(locale)).where(
             DataLabel.dim == dim, DataLabel.code == code
         )
@@ -56,11 +56,11 @@ def get_label(
     return value if value else code
 
 
-def list_for_dim(
-    session: Session, dim: str, locale: str = "vi"
+async def list_for_dim(
+    session: AsyncSession, dim: str, locale: str = "vi"
 ) -> list[dict]:
     """Toàn bộ (code, label) của một chiều — nguồn cho /v1/meta."""
-    return list_column_dicts(
+    return await list_column_dicts(
         session,
         select(DataLabel.code, _label_column(locale).label("label"))
         .where(DataLabel.dim == dim)
@@ -68,8 +68,8 @@ def list_for_dim(
     )
 
 
-def list_province_labels(session: Session) -> list[dict]:
-    return list_column_dicts(
+async def list_province_labels(session: AsyncSession) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(DataLabel.code, DataLabel.label_vi).where(
             DataLabel.dim == "province"

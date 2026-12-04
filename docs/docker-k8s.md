@@ -63,12 +63,9 @@ Nhờ mạng chung: service `be` gọi Strapi/FE bằng tên service
 với FE compose, và BE compose định nghĩa dạng named nên `down` giữ
 lại); muốn xoá hẳn: `docker network rm awing` khi cả 2 compose đều dừng.
 
-Seed dữ liệu mẫu (chạy 1 lần, trên volume mới):
-
-```bash
-docker compose exec be python scripts/import_csv.py
-# Fact/MV: pipeline ngoài BE — smoke: curl localhost:8000/v1/meta
-```
+Seed dữ liệu mẫu: tự chạy lúc BE khởi động (`init_db` → `services/seed.ensure_seed`,
+đọc CSV trong `scripts/data/`; fact/MV do pipeline ngoài BE) — không còn script
+import riêng. Smoke: curl localhost:8000/v1/meta
 
 Kiểm tra:
 
@@ -161,6 +158,8 @@ Ingress `auth.awing.cloud` + TLS) — xem §5 (OIDC trên k8s).
 
 BE dùng Postgres (`DATABASE_URL`, schema `awing`) + 2 worker nền chạy trong
 tiến trình (`crm_worker`, `export_worker` — xem `app/main.py: lifespan`).
+Phase 2A: driver async — cả `DATABASE_URL` và `ACMBASE_URL` dùng scheme
+`postgresql+asyncpg://` (Secret thật còn `+psycopg` phải đổi khi deploy).
 Không còn ETL scheduler nào trên BE (ETL ở ngoài, pipeline/DWH). Hệ quả:
 
 - Compose: chỉ 1 container `be`. Không `docker compose up --scale be=2`.
@@ -186,36 +185,26 @@ Không còn ETL scheduler nào trên BE (ETL ở ngoài, pipeline/DWH). Hệ qu�
 - [ ] StorageClass mặc định có sẵn (`k8s/pvc.yaml` và 3
       volumeClaimTemplates để `storageClassName: ""` = default).
 
-### 4.1. Build + push image lên GHCR
+### 4.1. Build + push image lên registry riêng
 
-Dự án đã ở GitHub `win95` nên dùng **GitHub Container Registry**
-(không dựng thêm registry). Chưa có CI nên build/push tay:
+Image BE build/push lên registry riêng của dự án
+(`registry.awing.vn/awing-dev/pmo-web-be`), tag = số build CI
+(`$BUILD_NUMBER`). Manifest ghi sẵn tag `$BUILD_NUMBER` — CI thay
+bằng số thật sau `render.py` (sed trên `k8s/all.yaml`) rồi mới apply.
 
 ```bash
-# 1. Tạo PAT (GitHub → Settings → Developer settings → Personal access
-#    tokens → Tokens (classic)) với quyền `write:packages` (+ `read:packages`),
-#    rồi login 1 lần trên máy build:
-echo <PAT> | docker login ghcr.io -u win95 --password-stdin
+# 1. Login 1 lần trên máy build/CI:
+echo <password> | docker login registry.awing.vn -u <username> --password-stdin
 
-# 2. Build + push, tag theo commit (không dùng :latest cho production):
+# 2. Build + push, tag = số build (không dùng :latest cho production):
 cd BE_inventory
-SHA=$(git rev-parse --short HEAD)
-docker build -t ghcr.io/win95/awing-be:$SHA .
-docker push ghcr.io/win95/awing-be:$SHA
-
-# 3. Tag `r2` (dev/staging) trỏ cùng image — deployment.yaml mặc định
-#    dùng tag này, khỏi sửa file mỗi lần build:
-docker tag ghcr.io/win95/awing-be:$SHA ghcr.io/win95/awing-be:r2
-docker push ghcr.io/win95/awing-be:r2
-
-# 4. Production: PIN SHA trong k8s/deployment.yaml (sửa image thành
-#    ghcr.io/win95/awing-be:<SHA>) rồi mới apply — tag `r2` là tag
-#    động, deploy sau có thể kéo nhầm image khác.
+docker build -t registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER .
+docker push registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
 ```
 
-Repo/package `ghcr.io/win95/awing-be` phải để **public** (hoặc tạo
-`imagePullSecrets` cho namespace `awing` nếu để private — chưa làm
-ở đây; mặc định kubelet kéo image public không cần secret).
+Pod kéo image bằng `imagePullSecrets: registry-dev-secret` (Secret
+`docker-registry`, server `registry.awing.vn`, tạo tay trong namespace
+`awing` trước khi apply — xem `k8s/deployment.yaml`).
 
 ### 4.2. Tạo Secret THẬT (3 Secret)
 
@@ -248,25 +237,12 @@ nhưng BE sẽ trả 503 cho các thao tác tài khoản cho tới khi có đủ
 ### 4.3. Apply
 
 ```bash
-# Apply 1 file duy nhất (KHÔNG kèm Job seed — xem bước 4.4)
+# Apply 1 file duy nhất
 # (render trước nếu vừa sửa manifest gốc: python3 k8s/render.py)
 kubectl apply -f k8s/all.yaml
 ```
 
-### 4.4. Seed dữ liệu mẫu — chạy Job RIÊNG 1 lần
-
-PVC là RWO nên Job và Deployment không mount cùng lúc được: chạy Job
-TRƯỚC khi Deployment lên, hoặc scale Deployment về 0 lúc seed:
-
-```bash
-kubectl scale deployment/be -n awing --replicas=0
-kubectl apply -f k8s/job-seed.yaml
-kubectl wait --for=condition=complete job/be-seed -n awing --timeout=300s
-kubectl delete job be-seed -n awing
-kubectl scale deployment/be -n awing --replicas=1
-```
-
-### 4.5. Kiểm tra
+### 4.4. Kiểm tra
 
 ```bash
 kubectl -n awing get pods,svc,pvc,ingress
@@ -282,7 +258,7 @@ curl http://localhost:8000/v1/meta
 | File | Nội dung |
 |---|---|
 | `namespace.yaml` | Namespace `awing`. |
-| `deployment.yaml` | BE: replicas 1, Recreate, image `ghcr.io/win95/awing-be:r2` (production pin SHA), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
+| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName "" (= default). |
 | `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.cloud` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
@@ -295,22 +271,21 @@ curl http://localhost:8000/v1/meta
 | `be-db.yaml` | Postgres BE (facts /v1): StatefulSet 1 replica + Service `be-db:5432` + PVC RWO 2Gi, mật khẩu từ `be-secret` (`BE_DB_PASSWORD`), schema init từ ConfigMap `be-db-schema` (chỉ chạy lần đầu khi PVC trống). |
 | `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.cloud`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.cloud` + TLS `keycloak-tls`. |
 | `ingress.yaml` | BE: host `api.awing.cloud`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
-| `job-seed.yaml` | Job seed dim 1 lần: `import_csv.py` (chạy trên Postgres qua `DATABASE_URL`, image `ghcr.io/win95/awing-be:r2`; fact do pipeline). KHÔNG nằm trong `kustomization.yaml` — apply tay riêng (§4.4). |
-| `kustomization.yaml` | Gộp 14 manifest; `k8s/render.py` render ra `k8s/all.yaml` để `kubectl apply -f k8s/all.yaml` (không kèm `job-seed.yaml`). |
+| `kustomization.yaml` | Gộp 14 manifest; `k8s/render.py` render ra `k8s/all.yaml` để `kubectl apply -f k8s/all.yaml`. |
 
 ### 5 mục mở đợt trước — đã giải quyết
 
 | # | Việc | Giải pháp |
 |---|---|---|
 | 1 | Shared network với FE compose | Network `awing`: BE compose định nghĩa, FE compose join dạng external; `be` ↔ `strapi`/`frontend` gọi nhau bằng tên service, không còn `host.docker.internal` (xem §1). |
-| 2 | Registry + tag ảnh k8s | GHCR `ghcr.io/win95/awing-be`, tag mặc định `r2` (theo nhánh), production pin SHA (§4.1). Chưa có CI — build/push tay bằng PAT. |
+| 2 | Registry + tag ảnh k8s | Registry riêng `registry.awing.vn/awing-dev/pmo-web-be`, tag `$BUILD_NUMBER` (số build CI, §4.1). Image pull bằng Secret `registry-dev-secret`. |
 | 3 | Host Ingress + TLS | BE: `api.awing.cloud` + TLS `be-tls`; Keycloak: `auth.awing.cloud` + TLS `keycloak-tls`; cùng ClusterIssuer `letsencrypt-prod` (§4.0). |
 | 4 | Keycloak/Redis trên k8s | Đã có manifest: `redis.yaml`, `keycloak-db.yaml`, `keycloak.yaml` + 2 Secret template (§4.3). |
 | 5 | OIDC trên k8s | Hairpin qua Ingress (mặc định) + fallback `hostAliases` (§5 dưới). |
 
 **Còn cần tran chốt trước khi lên k8s thật:**
 - cert-manager đã cài trên cluster chưa (chưa thì TLS không cấp được).
-- PAT GHCR đã tạo chưa + repo/package `ghcr.io/win95/awing-be` để public hay private.
+- Tài khoản registry.awing.vn đã có chưa + Secret `registry-dev-secret` đã tạo trong namespace awing chưa (pod kéo image qua imagePullSecrets này).
 - DNS `api.awing.cloud` + `auth.awing.cloud` đã trỏ về Ingress controller chưa.
 - FE/Strapi đã có manifest k8s (`FE_inventory/k8s/`, 2026-12-03) với đúng
   tên service `frontend`/`strapi.awing.svc.cluster.local` nên

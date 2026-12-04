@@ -9,12 +9,13 @@
 #
 # Lưu ý:
 # - Đọc docs/docker-k8s.md §k8s TRƯỚC khi apply: build/push image
-#   GHCR, tạo Secret thật (secret.yaml, redis-secret.yaml,
+#   lên registry.awing.vn (tag $BUILD_NUMBER; CI thay số thật sau
+#   render.py), tạo Secret thật (secret.yaml, redis-secret.yaml,
 #   keycloak-secret.yaml chỉ là template placeholder), kiểm tra
 #   StorageClass mặc định + Ingress host/TLS + cert-manager đã cài.
-# - Job seed (job-seed.yaml) KHÔNG có trong danh sách dưới: apply
-#   RIÊNG 1 lần (xem file đó + docs/docker-k8s.md §4.4), không nên để
-#   nó chạy tự động mỗi lần apply -k.
+# - Secret `registry-dev-secret` (docker-registry, server
+#   registry.awing.vn) tạo tay trong namespace awing TRƯỚC khi apply —
+#   pod BE kéo image qua imagePullSecrets này.
 # - be-db-schema.yaml là ConfigMap schema Postgres BE, GENERATED từ
 #   db/awing_schema.sql (xem header file đó) — không sửa tay.
 apiVersion: kustomize.config.k8s.io/v1beta1

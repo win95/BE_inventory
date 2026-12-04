@@ -1,6 +1,6 @@
 """Repository — leads.
 
-Câu SQL gốc (raw qua PgConnection, xem phase0 §3.5):
+Câu SQL gốc (raw qua lớp kết nối cũ, xem phase0 §3.5):
 - get_by_id: `SELECT * FROM leads WHERE id = ?` (D7, 5 call sites:
   routers/leads.py:104, routers/accounts.py:129, data_api/tiers.py:142,
   data_api/exports.py:126, accounts_service.py:329).
@@ -27,7 +27,7 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Lead
 from ._common import get_dict, utcnow
@@ -40,22 +40,22 @@ PATCHABLE_COLUMNS = frozenset(
 )
 
 
-def get_by_id(session: Session, lead_id: int) -> dict | None:
-    return get_dict(session, select(Lead).where(Lead.id == lead_id))
+async def get_by_id(session: AsyncSession, lead_id: int) -> dict | None:
+    return await get_dict(session, select(Lead).where(Lead.id == lead_id))
 
 
-def get_by_converted_sub(session: Session, keycloak_sub: str) -> dict | None:
-    return get_dict(
+async def get_by_converted_sub(session: AsyncSession, keycloak_sub: str) -> dict | None:
+    return await get_dict(
         session, select(Lead).where(Lead.converted_keycloak_sub == keycloak_sub)
     )
 
 
-def get_recent_unverified_by_email(
-    session: Session, email: str, within_minutes: int = 10
+async def get_recent_unverified_by_email(
+    session: AsyncSession, email: str, within_minutes: int = 10
 ) -> dict | None:
     """Lead chưa xác thực, tạo trong `within_minutes` phút gần nhất."""
     since = utcnow() - datetime.timedelta(minutes=within_minutes)
-    return get_dict(
+    return await get_dict(
         session,
         select(Lead)
         .where(
@@ -68,8 +68,8 @@ def get_recent_unverified_by_email(
     )
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     *,
     name: str,
     email: str,
@@ -107,12 +107,12 @@ def create(
         turnstile_checked=1 if turnstile_checked else 0,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def update_duplicate(
-    session: Session,
+async def update_duplicate(
+    session: AsyncSession,
     lead_id: int,
     *,
     name: str,
@@ -132,7 +132,7 @@ def update_duplicate(
     turnstile_checked: bool,
 ) -> int:
     """Ghi đè thông tin lead cũ khi chống trùng (cùng 15 cột như INSERT)."""
-    result = session.execute(
+    result = await session.execute(
         update(Lead)
         .where(Lead.id == lead_id)
         .values(
@@ -156,7 +156,7 @@ def update_duplicate(
     return result.rowcount
 
 
-def patch(session: Session, lead_id: int, updates: dict) -> int:
+async def patch(session: AsyncSession, lead_id: int, updates: dict) -> int:
     """PATCH động: chỉ cột trong PATCHABLE_COLUMNS được cập nhật.
 
     Key lạ (không trong whitelist) bị bỏ qua lặng — tương đương code cũ
@@ -165,14 +165,14 @@ def patch(session: Session, lead_id: int, updates: dict) -> int:
     values = {k: v for k, v in updates.items() if k in PATCHABLE_COLUMNS}
     if not values:
         return 0
-    result = session.execute(
+    result = await session.execute(
         update(Lead).where(Lead.id == lead_id).values(**values)
     )
     return result.rowcount
 
 
-def mark_verified(session: Session, lead_id: int) -> int:
-    result = session.execute(
+async def mark_verified(session: AsyncSession, lead_id: int) -> int:
+    result = await session.execute(
         update(Lead)
         .where(Lead.id == lead_id)
         .values(verified=1, verified_at=utcnow())
@@ -180,8 +180,8 @@ def mark_verified(session: Session, lead_id: int) -> int:
     return result.rowcount
 
 
-def mark_converted(session: Session, lead_id: int, keycloak_sub: str) -> int:
-    result = session.execute(
+async def mark_converted(session: AsyncSession, lead_id: int, keycloak_sub: str) -> int:
+    result = await session.execute(
         update(Lead)
         .where(Lead.id == lead_id)
         .values(converted_keycloak_sub=keycloak_sub, converted_at=utcnow())
@@ -189,8 +189,8 @@ def mark_converted(session: Session, lead_id: int, keycloak_sub: str) -> int:
     return result.rowcount
 
 
-def set_consent_marketing(session: Session, lead_id: int, granted: bool) -> int:
-    result = session.execute(
+async def set_consent_marketing(session: AsyncSession, lead_id: int, granted: bool) -> int:
+    result = await session.execute(
         update(Lead)
         .where(Lead.id == lead_id)
         .values(consent_marketing=1 if granted else 0)
@@ -198,15 +198,15 @@ def set_consent_marketing(session: Session, lead_id: int, granted: bool) -> int:
     return result.rowcount
 
 
-def anonymize_for_delete(
-    session: Session, anon_email: str, email: str, keycloak_sub: str
+async def anonymize_for_delete(
+    session: AsyncSession, anon_email: str, email: str, keycloak_sub: str
 ) -> int:
     """Ẩn danh TẤT CẢ lead row theo email + row đã convert theo sub.
 
     message = '' (không NULL): comment gốc ở me.py — DB tạo từ schema
     cũ có leads.message NOT NULL; giữ nguyên giá trị cũ.
     """
-    result = session.execute(
+    result = await session.execute(
         update(Lead)
         .where(
             (Lead.email == email) | (Lead.converted_keycloak_sub == keycloak_sub)

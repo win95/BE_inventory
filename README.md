@@ -135,12 +135,7 @@ Bước triển khai (chưa làm — cần quyết định khi lên production):
 `venue_types`, `ad_formats`, `industry_stats` (và các file lookup cho
 Data API /v1). Tổng venues `provinces` / `venue_types` nhất quán (vd. 10.953).
 
-Nhập vào Postgres:
-
-```bash
-python scripts/import_csv.py
-```
-
-Chạy lại nhiều lần đều an toàn (ghi đè theo khóa chính; các bảng
-`provinces`, `industry_stats`, `ad_formats` nhập là thay toàn bộ). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
-các file CSV rồi chạy lại, hoặc thao tác trực tiếp bằng `psql` với `DATABASE_URL`.
+Seed tự chạy lúc BE khởi động (`app/db.py` `init_db` → `services/seed.ensure_seed`,
+đọc CSV trong `scripts/data/`, idempotent — chạy lại an toàn). Không còn
+script import riêng (`scripts/import_csv.py` đã bỏ). Muốn thay bằng dữ liệu thật thì sửa trực tiếp
+các file CSV rồi restart BE, hoặc thao tác trực tiếp bằng `psql` với `DATABASE_URL`.

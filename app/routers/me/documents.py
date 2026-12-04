@@ -5,6 +5,7 @@ Luôn rỗng trong thực tế vì `document_views` không bao giờ được gh
 """
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ... import db
 from ...dependencies.auth import require_account
@@ -15,20 +16,19 @@ router = APIRouter()
 
 
 @router.get("/v1/me/documents")
-def list_documents(
+async def list_documents(
     request: Request,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
-    identity, err = require_account(request, conn)
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
     email_norm = (identity.email or "").strip().lower()
-    session = conn.session
-    rows = documents_repo.list_by_email(session, email_norm, limit, offset)
-    total = documents_repo.count_by_email(session, email_norm)
+    rows = await documents_repo.list_by_email(session, email_norm, limit, offset)
+    total = await documents_repo.count_by_email(session, email_norm)
     return {
         "documents": [
             {

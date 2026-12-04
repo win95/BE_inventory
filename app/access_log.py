@@ -19,7 +19,7 @@ from .repositories import documents as documents_repo
 logger = logging.getLogger("awing.access_log")
 
 
-def log_data_access(
+async def log_data_access(
     email: str | None,
     lead_id: int | None,
     endpoint: str,
@@ -33,23 +33,23 @@ def log_data_access(
     if not email:
         return
     try:
-        conn = db.connect()
+        session = db.connect()
         try:
-            access_log_repo.insert(
-                conn.session,
+            await access_log_repo.insert(
+                session,
                 email.strip().lower(),
                 lead_id,
                 endpoint,
                 json.dumps(filters or {}, ensure_ascii=False),
             )
-            conn.commit()
+            await session.commit()
         finally:
-            conn.close()
+            await session.close()
     except Exception:
         logger.warning("Không ghi được data_access_log", exc_info=True)
 
 
-def log_document_view(
+async def log_document_view(
     email: str | None,
     lead_id: int | None,
     resource_type: str | None,
@@ -58,34 +58,34 @@ def log_document_view(
     if not email:
         return
     try:
-        conn = db.connect()
+        session = db.connect()
         try:
-            documents_repo.insert(
-                conn.session,
+            await documents_repo.insert(
+                session,
                 email.strip().lower(),
                 lead_id,
                 resource_type,
                 resource_slug,
             )
-            conn.commit()
+            await session.commit()
         finally:
-            conn.close()
+            await session.close()
     except Exception:
         logger.warning("Không ghi được document_views", exc_info=True)
 
 
-def log_identity_audit(actor_email: str, action: str, detail: dict | None = None) -> None:
+async def log_identity_audit(actor_email: str, action: str, detail: dict | None = None) -> None:
     try:
-        conn = db.connect()
+        session = db.connect()
         try:
-            access_log_repo.insert_audit(
-                conn.session,
+            await access_log_repo.insert_audit(
+                session,
                 actor_email.strip().lower(),
                 action,
                 json.dumps(detail or {}, ensure_ascii=False),
             )
-            conn.commit()
+            await session.commit()
         finally:
-            conn.close()
+            await session.close()
     except Exception:
         logger.warning("Không ghi được identity_audit", exc_info=True)

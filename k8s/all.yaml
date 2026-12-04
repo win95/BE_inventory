@@ -14,12 +14,15 @@
 #        kubectl create secret generic redis-secret -n awing ...
 #        kubectl create secret generic keycloak-secret -n awing ...
 #      (chi tiet: docs/docker-k8s.md §4.2)
-#   2. Job seed apply RIENG 1 lan, khong nam trong file nay:
-#        kubectl apply -f k8s/job-seed.yaml   (xem docs/docker-k8s.md §4.4)
-#   3. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
+#   2. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
 #      (Ingress TLS dung letsencrypt-prod).
-#   4. Image GHCR phai ton tai (vd ghcr.io/win95/awing-be:r2 — build/push
-#      truoc, xem docs/docker-k8s.md §4.1).
+#   3. Image registry.awing.vn phai ton tai
+#      (vd registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER — build/push
+#      truoc, CI thay $BUILD_NUMBER bang so that sau khi render;
+#      xem docs/docker-k8s.md §4.1).
+#   4. Secret `registry-dev-secret` (docker-registry, server
+#      registry.awing.vn) tao tay trong namespace awing truoc khi apply —
+#      pod BE keo image qua imagePullSecrets nay.
 # ======================================================================
 apiVersion: v1
 kind: Namespace
@@ -722,9 +725,8 @@ metadata:
     app: keycloak
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    nginx.ingress.kubernetes.io/proxy-body-size: 10m
 spec:
-  ingressClassName: nginx
+  ingressClassName: haproxy
   tls:
   - hosts:
     - auth.awing.cloud
@@ -764,9 +766,11 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      imagePullSecrets:
+      - name: registry-dev-secret
       containers:
       - name: be
-        image: ghcr.io/win95/awing-be:r2
+        image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8000
@@ -845,9 +849,8 @@ metadata:
     app: awing-be
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
-    nginx.ingress.kubernetes.io/proxy-body-size: 10m
 spec:
-  ingressClassName: nginx
+  ingressClassName: haproxy
   tls:
   - hosts:
     - api.awing.cloud

@@ -20,17 +20,17 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import EventRegistration
 from ._common import get_dict, list_column_dicts, utcnow
 
 
-def find_recent(
-    session: Session, event_slug: str, email: str, within_days: int = 1
+async def find_recent(
+    session: AsyncSession, event_slug: str, email: str, within_days: int = 1
 ) -> dict | None:
     since = utcnow() - datetime.timedelta(days=within_days)
-    return get_dict(
+    return await get_dict(
         session,
         select(EventRegistration)
         .where(
@@ -43,8 +43,8 @@ def find_recent(
     )
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     *,
     event_slug: str,
     event_title: str | None,
@@ -68,14 +68,14 @@ def create(
         end_date=end_date,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def list_by_email(
-    session: Session, email: str, limit: int, offset: int
+async def list_by_email(
+    session: AsyncSession, email: str, limit: int, offset: int
 ) -> list[dict]:
-    return list_column_dicts(
+    return await list_column_dicts(
         session,
         select(
             EventRegistration.id,
@@ -92,8 +92,8 @@ def list_by_email(
     )
 
 
-def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
-    return list_column_dicts(
+async def list_for_export(session: AsyncSession, email: str, limit: int) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(
             EventRegistration.event_slug,
@@ -105,8 +105,8 @@ def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
     )
 
 
-def anonymize_email(session: Session, anon_email: str, email: str) -> int:
-    result = session.execute(
+async def anonymize_email(session: AsyncSession, anon_email: str, email: str) -> int:
+    result = await session.execute(
         update(EventRegistration)
         .where(EventRegistration.email == email)
         .values(email=anon_email, name="[Đã xoá]", phone=None)

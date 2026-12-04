@@ -15,7 +15,7 @@ DDL contract: `db/awing_schema.sql` (dev `be-db` init; prod do platform apply).
 ```bash
 cp .env.example .env   # BE_DB_PASSWORD, JWT_SECRET, ...
 docker compose up --build
-docker compose exec be python scripts/import_csv.py
+# Seed dim tự chạy lúc BE boot (init_db -> services/seed.ensure_seed).
 # Sau pipeline/SQL có fact:
 curl localhost:8000/v1/meta
 ```
@@ -30,4 +30,5 @@ curl localhost:8000/v1/meta
 ## Prod
 
 - `DATABASE_URL` trong Secret — user **SELECT** trên object đọc + quyền ghi bảng nghiệp vụ.
+- Phase 2A: cả 2 URL (`DATABASE_URL`, `ACMBASE_URL`) dùng scheme `postgresql+asyncpg://` (driver async) — Secret thật còn `+psycopg` phải đổi scheme khi deploy (xem `k8s/secret.yaml`).
 - PVC `be-data` chỉ exports/uploads, không SQLite.

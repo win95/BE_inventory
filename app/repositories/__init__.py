@@ -1,4 +1,4 @@
-"""Repositories — module functions + Session (D-1), theo mẫu facts_repo/dims_repo.
+"""Repositories — module functions + AsyncSession (D-1), theo mẫu facts_repo/dims_repo.
 
 Quy ước chung (xem _common.py): đọc -> dict | None / list[dict],
 tạo mới -> id (int, None khi ON CONFLICT DO NOTHING bỏ qua),

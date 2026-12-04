@@ -28,6 +28,7 @@ nên giới hạn theo IP — chống đoán token; khác login giới hạn the
 import logging
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import keycloak_admin, rate_limit
 from ..accounts_service import (
@@ -42,7 +43,6 @@ from ..core.errors import error_response as _error
 from ..dependencies.auth import get_session
 from ..dependencies.rate_limit import check_rate_limit
 from ..keycloak_admin import KeycloakUnavailable, KeycloakValidationError
-from ..pg_conn import PgConnection
 from ..schemas import ActivatePayload, EmailOnlyPayload
 
 logger = logging.getLogger("awing.backend.activation")
@@ -51,38 +51,38 @@ router = APIRouter()
 
 
 @router.get("/v1/auth/activate")
-def check_activation_token(
+async def check_activation_token(
     request: Request,
     token: str = "",
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "activate:" + rate_limit.ip_key(request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Thử quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        _row, email, _sub = lookup_activation_token(conn, token)
+        _row, email, _sub = await lookup_activation_token(session, token)
     except ActivationTokenError as exc:
         return _error(exc.status, exc.code, exc.message)
     return {"email": email}
 
 
 @router.post("/v1/auth/activate")
-def activate_account(
+async def activate_account(
     payload: ActivatePayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "activate:" + rate_limit.ip_key(request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Thử quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        token_row, email, keycloak_sub = lookup_activation_token(conn, payload.token)
+        token_row, email, keycloak_sub = await lookup_activation_token(session, payload.token)
     except ActivationTokenError as exc:
         return _error(exc.status, exc.code, exc.message)
     if not keycloak_sub:
@@ -92,8 +92,8 @@ def activate_account(
     try:
         # Đặt mật khẩu Keycloak TRƯỚC rồi mới đánh dấu token đã dùng:
         # Keycloak lỗi thì token vẫn còn, user thử lại được.
-        keycloak_admin.set_password(keycloak_sub, payload.new_password)
-        keycloak_admin.set_email_verified(keycloak_sub, True)
+        await keycloak_admin.set_password(keycloak_sub, payload.new_password)
+        await keycloak_admin.set_email_verified(keycloak_sub, True)
     except KeycloakValidationError as exc:
         # Minor 7: mật khẩu vi phạm passwordPolicy của realm (vd ngắn
         # hơn policy) → 400 rõ ràng, không phải 503.
@@ -104,16 +104,16 @@ def activate_account(
             "KEYCLOAK_UNAVAILABLE",
             "Dịch vụ kích hoạt chưa sẵn sàng, thử lại sau.",
         )
-    consume_activation_token(conn, token_row)
+    await consume_activation_token(session, token_row)
     logger.info("Tài khoản %s kích hoạt qua link email", email)
     return {"activated": True, "email": email}
 
 
 @router.post("/v1/auth/resend-activation")
-def resend_activation_email(
+async def resend_activation_email(
     payload: EmailOnlyPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     """Gửi lại email kích hoạt (M4).
 
@@ -123,14 +123,14 @@ def resend_activation_email(
     không gửi gì (không lộ user có tồn tại không).
     """
     email_norm = payload.email.strip().lower()
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "resend-activation:" + rate_limit.email_key(email_norm),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Thử quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        kc_user = keycloak_admin.get_user_by_email(email_norm)
+        kc_user = await keycloak_admin.get_user_by_email(email_norm)
     except KeycloakUnavailable:
         return _error(
             503,
@@ -140,7 +140,7 @@ def resend_activation_email(
     if kc_user is None or kc_user.get("emailVerified"):
         return {"ok": True}
     try:
-        resend_activation(conn, email_norm, kc_user["id"])
+        await resend_activation(session, email_norm, kc_user["id"])
     except KeycloakValidationError as exc:
         return _error(400, "KEYCLOAK_VALIDATION", str(exc))
     except KeycloakUnavailable:
@@ -153,10 +153,10 @@ def resend_activation_email(
 
 
 @router.post("/v1/auth/forgot-password")
-def forgot_password(
+async def forgot_password(
     payload: EmailOnlyPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     """Quên mật khẩu (M4).
 
@@ -166,14 +166,14 @@ def forgot_password(
     Không tồn tại → vẫn 200 generic {ok: true}, không gửi gì.
     """
     email_norm = payload.email.strip().lower()
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "forgot-password:" + rate_limit.email_key(email_norm),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Thử quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        kc_user = keycloak_admin.get_user_by_email(email_norm)
+        kc_user = await keycloak_admin.get_user_by_email(email_norm)
     except KeycloakUnavailable:
         return _error(
             503,
@@ -183,7 +183,7 @@ def forgot_password(
     if kc_user is None:
         return {"ok": True}
     try:
-        reset_password(conn, email_norm, kc_user["id"])
+        await reset_password(session, email_norm, kc_user["id"])
     except KeycloakValidationError as exc:
         return _error(400, "KEYCLOAK_VALIDATION", str(exc))
     except KeycloakUnavailable:

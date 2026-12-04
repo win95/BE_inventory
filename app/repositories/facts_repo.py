@@ -5,15 +5,15 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import Date, desc, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import config
 from ..data_api.vn_tz import VN_TZ
 from ..models import AggNationalDaily, FactDailyMetrics, FactHex, Province
 
 
-def latest_fact_date(session: Session) -> str | None:
-    value = session.scalar(select(func.max(FactDailyMetrics.date)))
+async def latest_fact_date(session: AsyncSession) -> str | None:
+    value = await session.scalar(select(func.max(FactDailyMetrics.date)))
     if value is None:
         return None
     if isinstance(value, datetime.date):
@@ -25,7 +25,7 @@ def _stale_days() -> int:
     return config.DATA_STALE_DAYS
 
 
-def asof_payload(session: Session) -> dict:
+async def asof_payload(session: AsyncSession) -> dict:
     """asOf suy ra từ chính dữ liệu trong Postgres (BE không còn ETL/etl_runs).
 
     - date: ngày fact mới nhất (max fact_daily_metrics.date).
@@ -35,7 +35,7 @@ def asof_payload(session: Session) -> dict:
       2) ngày so với hôm nay (giờ VN), "stale" khi cũ hơn, "empty" khi chưa
       có dữ liệu. Không còn "reconcile_failed" (đối soát thuộc pipeline).
     """
-    latest = latest_fact_date(session)
+    latest = await latest_fact_date(session)
     if latest is None:
         return {"date": None, "updated_at": None, "status": "empty"}
     today = datetime.datetime.now(VN_TZ).date()
@@ -47,9 +47,9 @@ def asof_payload(session: Session) -> dict:
     }
 
 
-def etl_status_payload(session: Session) -> dict:
+async def etl_status_payload(session: AsyncSession) -> dict:
     """Thay /v1/etl/status cũ: trạng thái dữ liệu từ asOf (không có lịch sử run)."""
-    info = asof_payload(session)
+    info = await asof_payload(session)
     return {
         "latest_fact_date": info["date"],
         "status": info["status"],
@@ -63,22 +63,22 @@ def _as_date(value) -> datetime.date:
     return value if isinstance(value, datetime.date) else datetime.date.fromisoformat(str(value))
 
 
-def national_totals(session: Session, start: str, end: str) -> dict:
+async def national_totals(session: AsyncSession, start: str, end: str) -> dict:
     # Cột DATE: truyền date thật (chuỗi bị bind thành varchar -> "date >= varchar").
     start, end = _as_date(start), _as_date(end)
-    row = session.execute(
+    row = (await session.execute(
         select(
             func.coalesce(func.sum(AggNationalDaily.connections), 0),
             func.coalesce(func.sum(AggNationalDaily.views), 0),
             func.coalesce(func.sum(AggNationalDaily.venues), 0),
             func.coalesce(func.sum(AggNationalDaily.partners), 0),
         ).where(AggNationalDaily.date.between(start, end))
-    ).one()
+    )).one()
     return {"connections": row[0], "views": row[1], "venues": row[2], "partners": row[3]}
 
 
-def provinces_covered_on(session: Session, day: str) -> int:
-    row = session.scalar(
+async def provinces_covered_on(session: AsyncSession, day: str) -> int:
+    row = await session.scalar(
         select(AggNationalDaily.provinces_covered).where(AggNationalDaily.date == _as_date(day))
     )
     return int(row or 0)
@@ -145,8 +145,8 @@ def _fact_join(stmt):
     )
 
 
-def timeseries_points(
-    session: Session, metric: str, granularity: str,
+async def timeseries_points(
+    session: AsyncSession, metric: str, granularity: str,
     start: str, end: str,
     region: str | None = None, province: str | None = None,
     venue_type: str | None = None,
@@ -161,11 +161,11 @@ def timeseries_points(
     stmt = _fact_join(stmt)
     stmt = _fact_filters(stmt, start, end, region, province, venue_type)
     stmt = stmt.group_by(bucket).order_by(bucket)
-    return [dict(row) for row in session.execute(stmt).mappings().all()]
+    return [dict(row) for row in (await session.execute(stmt)).mappings().all()]
 
 
-def breakdown_rows(
-    session: Session, metric: str, by: str, split_by: str | None,
+async def breakdown_rows(
+    session: AsyncSession, metric: str, by: str, split_by: str | None,
     start: str, end: str,
     region: str | None = None, province: str | None = None,
     venue_type: str | None = None,
@@ -188,10 +188,10 @@ def breakdown_rows(
     stmt = _fact_join(stmt)
     stmt = _fact_filters(stmt, start, end, region, province, venue_type)
     stmt = stmt.group_by(*groups).order_by(desc(value))
-    return [dict(row) for row in session.execute(stmt).mappings().all()]
+    return [dict(row) for row in (await session.execute(stmt)).mappings().all()]
 
 
-def province_bubbles(session: Session, day: str) -> list[dict]:
+async def province_bubbles(session: AsyncSession, day: str) -> list[dict]:
     """Bong bóng tỉnh 1 ngày: {province, c, ven} ORDER BY c DESC (hexes guest)."""
     connections = func.sum(FactDailyMetrics.connections).label("c")
     stmt = (
@@ -204,11 +204,11 @@ def province_bubbles(session: Session, day: str) -> list[dict]:
         .group_by(FactDailyMetrics.province)
         .order_by(desc(connections))
     )
-    return [dict(row) for row in session.execute(stmt).mappings().all()]
+    return [dict(row) for row in (await session.execute(stmt)).mappings().all()]
 
 
-def hex_cells(
-    session: Session, day: str, res: int,
+async def hex_cells(
+    session: AsyncSession, day: str, res: int,
     provinces: list[str] | None = None, province: str | None = None,
 ) -> list[dict]:
     """Ô H3 1 ngày: {h3_index, province, connections, venues} ORDER BY connections DESC."""
@@ -223,4 +223,4 @@ def hex_cells(
     if province is not None:
         stmt = stmt.where(FactHex.province == province)
     stmt = stmt.order_by(FactHex.connections.desc())
-    return [dict(row) for row in session.execute(stmt).mappings().all()]
+    return [dict(row) for row in (await session.execute(stmt)).mappings().all()]

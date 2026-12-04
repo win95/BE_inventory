@@ -8,18 +8,18 @@ Câu SQL gốc (routers/webhooks.py:52-53, 1 site):
 
 from __future__ import annotations
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import WebhookEvent
 
 
-def insert(
-    session: Session,
+async def insert(
+    session: AsyncSession,
     event: str,
     content_type: str | None,
     payload: str | None,
 ) -> int:
     obj = WebhookEvent(event=event, content_type=content_type, payload=payload)
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id

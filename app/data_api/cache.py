@@ -65,7 +65,7 @@ def _dict_clear() -> int:
         return n
 
 
-def get(key: str):
+async def get(key: str):
     """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ.
 
     Chưa stale-serving (Phase 1.5, sau khi bind ACM): khi ACM mất kết
@@ -73,7 +73,7 @@ def get(key: str):
     (đọc lại entry đã hết hạn thay vì trả None) khi đó.
     """
     try:
-        ok, raw = redis_client.rget_status(_DATA_PREFIX + key)
+        ok, raw = await redis_client.rget_status(_DATA_PREFIX + key)
     except Exception:  # noqa: BLE001 - fail-open, đọc dict
         ok, raw = False, None
     if not ok:
@@ -88,26 +88,26 @@ def get(key: str):
         return None
 
 
-def set(key: str, value: object, tier: str) -> None:
+async def set(key: str, value: object, tier: str) -> None:
     """Ghi cache: dual-write Redis + dict (dict là fallback khi Redis chết)."""
     try:
         raw = json.dumps(value, ensure_ascii=False, default=str)
     except (ValueError, TypeError):
         raw = None
     if raw is not None:
-        redis_client.rset(_DATA_PREFIX + key, raw, ttl=_ttl_seconds(tier))
+        await redis_client.rset(_DATA_PREFIX + key, raw, ttl=_ttl_seconds(tier))
     _dict_set(key, value, tier)
 
 
-def clear() -> int:
+async def clear() -> int:
     """Xóa toàn bộ cache Data API (ops / pipeline). Trả số mục đã xóa."""
-    n = redis_client.delete_by_prefix(_DATA_PREFIX)
+    n = await redis_client.delete_by_prefix(_DATA_PREFIX)
     n += _dict_clear()
     return n
 
 
-def size() -> int:
+async def size() -> int:
     """Số mục cache (dict + Redis, best-effort)."""
     with _lock:
         n = len(_store)
-    return n + redis_client.count_by_prefix(_DATA_PREFIX)
+    return n + await redis_client.count_by_prefix(_DATA_PREFIX)

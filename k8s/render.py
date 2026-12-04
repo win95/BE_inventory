@@ -11,8 +11,6 @@ Doc doc:
     keycloak-secret.yaml): chi la placeholder CHANGE_ME_* — Secret that
     (`be-secret`, `redis-secret`, `keycloak-secret`) phai tao rieng bang
     `kubectl create secret` TRUOC khi apply (xem docs/docker-k8s.md §4.2).
-  - BO QUA job-seed.yaml (neu gap): Job seed chi apply RIENG 1 lan
-    (`kubectl apply -f k8s/job-seed.yaml`, xem docs/docker-k8s.md §4.4).
   - Namespace luon dung dau output (no da dung dau trong kustomization —
     giu thu tu goc, chi dam bao Namespace dau tien).
   - Moi document co kind khac `Namespace`, neu thieu `metadata.namespace`
@@ -23,7 +21,8 @@ KHONG sua tay k8s/all.yaml — sua manifest goc roi chay lai script nay.
 Yeu cau truoc khi apply all.yaml:
   - cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
     (Ingress dung TLS letsencrypt-prod).
-  - Image GHCR phai ton tai (vd `ghcr.io/win95/awing-be:r2` — build/push
+  - Image registry.awing.vn phai ton tai
+    (vd `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` — build/push
     truoc, xem docs/docker-k8s.md §4.1).
 
 Chi dung python stdlib + pyyaml. Idempotent: chay lai cho ra file giong het.
@@ -38,8 +37,7 @@ import yaml
 
 # File Secret TEMPLATE — placeholder, khong bao gio render vao all.yaml.
 SECRET_TEMPLATES = {"secret.yaml", "redis-secret.yaml", "keycloak-secret.yaml"}
-# Job seed — apply rieng 1 lan, khong nam trong file gop.
-EXCLUDED = SECRET_TEMPLATES | {"job-seed.yaml"}
+EXCLUDED = SECRET_TEMPLATES
 
 HEADER = """# ======================================================================
 # GENERATED — KHONG SUA TAY.
@@ -57,12 +55,15 @@ HEADER = """# ==================================================================
 #        kubectl create secret generic redis-secret -n awing ...
 #        kubectl create secret generic keycloak-secret -n awing ...
 #      (chi tiet: docs/docker-k8s.md §4.2)
-#   2. Job seed apply RIENG 1 lan, khong nam trong file nay:
-#        kubectl apply -f k8s/job-seed.yaml   (xem docs/docker-k8s.md §4.4)
-#   3. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
+#   2. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
 #      (Ingress TLS dung letsencrypt-prod).
-#   4. Image GHCR phai ton tai (vd ghcr.io/win95/awing-be:r2 — build/push
-#      truoc, xem docs/docker-k8s.md §4.1).
+#   3. Image registry.awing.vn phai ton tai
+#      (vd registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER — build/push
+#      truoc, CI thay $BUILD_NUMBER bang so that sau khi render;
+#      xem docs/docker-k8s.md §4.1).
+#   4. Secret `registry-dev-secret` (docker-registry, server
+#      registry.awing.vn) tao tay trong namespace awing truoc khi apply —
+#      pod BE keo image qua imagePullSecrets nay.
 # ======================================================================
 """
 

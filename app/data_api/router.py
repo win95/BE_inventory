@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import access_log, db, rate_limit
 from ..core import config
@@ -43,29 +44,29 @@ def _param_error(exc: v1_params.ParamValidationError) -> JSONResponse:
     return _error(400, exc.code, exc.message)
 
 
-def _identity(request: Request, conn: db.PgConnection) -> Identity:
+async def _identity(request: Request, session: AsyncSession) -> Identity:
     try:
-        return resolve_identity(request, conn)
+        return await resolve_identity(request, session)
     except InvalidTokenError as exc:
         raise _Unauthorized(str(exc)) from exc
 
 
-def _rate_limit(request: Request, identity: Identity) -> JSONResponse | None:
+async def _rate_limit(request: Request, identity: Identity) -> JSONResponse | None:
     if identity.tier == "guest":
         key = "v1:ip:" + rate_limit.client_ip(request)
     else:
         key = "v1:" + identity.rate_key
-    return check_rate_limit(key, config.DATA_API_RATE_LIMIT_PER_MINUTE)
+    return await check_rate_limit(key, config.DATA_API_RATE_LIMIT_PER_MINUTE)
 
 
-def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
+async def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
     """Ghi lịch sử truy cập Data API (BE 41) — chỉ lead/user có email.
     Endpoint lưu dạng đường dẫn (/v1/snapshot) cho lịch sử đọc được;
     tên nội bộ ("snapshot") chỉ dùng làm cache key, không đổi.
     Best-effort: lỗi ghi log không được làm hỏng response."""
     if identity.tier in ("lead", "account") and identity.email:
         path = endpoint if endpoint.startswith("/") else f"/v1/{endpoint}"
-        access_log.log_data_access(
+        await access_log.log_data_access(
             identity.email, identity.lead_id, path, params
         )
 
@@ -80,31 +81,31 @@ def _cache_scope(identity: Identity) -> str:
     return f"lead[r={regions};i={identity.industry or ''}]"
 
 
-def _cached_or_query(
+async def _cached_or_query(
     identity: Identity, endpoint: str, params: dict, query_fn,
 ):
     key = cache.make_key(_cache_scope(identity), endpoint, params)
-    cached = cache.get(key)
+    cached = await cache.get(key)
     if cached is not None:
-        _log_access(identity, endpoint, params)
+        await _log_access(identity, endpoint, params)
         return cached
-    result = query_fn()
-    cache.set(key, result, identity.tier)
-    _log_access(identity, endpoint, params)
+    result = await query_fn()
+    await cache.set(key, result, identity.tier)
+    await _log_access(identity, endpoint, params)
     return result
 
 
 @router.get("/v1/meta")
-def get_meta(
+async def get_meta(
     request: Request,
     locale: str = Query("vi"),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
-    limited = _rate_limit(request, identity)
+    limited = await _rate_limit(request, identity)
     if limited is not None:
         return limited
     try:
@@ -112,27 +113,27 @@ def get_meta(
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
-        return _cached_or_query(
+        return await _cached_or_query(
             identity,
             "meta",
             v1_params.cache_params(locale=locale_n),
-            lambda: queries.meta(conn, locale_n),
+            lambda: queries.meta(session, locale_n),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
 
 
 @router.get("/v1/snapshot")
-def get_snapshot(
+async def get_snapshot(
     request: Request,
     days: int = Query(7, ge=1, le=366),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
-    limited = _rate_limit(request, identity)
+    limited = await _rate_limit(request, identity)
     if limited is not None:
         return limited
     try:
@@ -145,21 +146,21 @@ def get_snapshot(
     # guest là request thường, ghi [DATA_API_DENY] mỗi lần sẽ ồn log.
     show_views = policy.metric_allowed(identity.tier, "views")
     try:
-        return _cached_or_query(
+        return await _cached_or_query(
             identity,
             "snapshot",
             v1_params.cache_params(days=days_n),
             # show_views chỉ phụ thuộc tầng; cache scope đã tách theo
             # tầng (guest / lead[...] / account) nên bản cache không
             # lẫn views giữa các tầng.
-            lambda: queries.snapshot(conn, identity, days_n, include_views=show_views),
+            lambda: queries.snapshot(session, identity, days_n, include_views=show_views),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
 
 
 @router.get("/v1/timeseries")
-def get_timeseries(
+async def get_timeseries(
     request: Request,
     metric: str = Query("connections"),
     from_: str | None = Query(None, alias="from"),
@@ -168,13 +169,13 @@ def get_timeseries(
     province: str | None = Query(None),
     venue_type: str | None = Query(None),
     granularity: str = Query("day"),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
-    limited = _rate_limit(request, identity)
+    limited = await _rate_limit(request, identity)
     if limited is not None:
         return limited
     try:
@@ -183,8 +184,8 @@ def get_timeseries(
         region_n = v1_params.normalize_region(region)
         from_n = v1_params.normalize_date(from_)
         to_n = v1_params.normalize_date(to)
-        province_n = v1_params.normalize_province(conn, province)
-        venue_type_n = v1_params.normalize_venue_type(conn, venue_type)
+        province_n = await v1_params.normalize_province(session, province)
+        venue_type_n = await v1_params.normalize_venue_type(session, venue_type)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -206,10 +207,10 @@ def get_timeseries(
     if from_n is not None:
         cache_p["from"] = from_n
     try:
-        return _cached_or_query(
+        return await _cached_or_query(
             identity, "timeseries", cache_p,
             lambda: queries.timeseries(
-                conn, identity, metric_n, from_n, to_n, region_n,
+                session, identity, metric_n, from_n, to_n, region_n,
                 province_n, venue_type_n, granularity_n,
             ),
         )
@@ -224,7 +225,7 @@ def get_timeseries(
 
 
 @router.get("/v1/breakdown")
-def get_breakdown(
+async def get_breakdown(
     request: Request,
     metric: str = Query("connections"),
     by: str = Query("venue_type"),
@@ -234,13 +235,13 @@ def get_breakdown(
     region: str | None = Query(None),
     province: str | None = Query(None),
     venue_type: str | None = Query(None),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
-    limited = _rate_limit(request, identity)
+    limited = await _rate_limit(request, identity)
     if limited is not None:
         return limited
     try:
@@ -250,8 +251,8 @@ def get_breakdown(
         region_n = v1_params.normalize_region(region)
         from_n = v1_params.normalize_date(from_)
         to_n = v1_params.normalize_date(to)
-        province_n = v1_params.normalize_province(conn, province)
-        venue_type_n = v1_params.normalize_venue_type(conn, venue_type)
+        province_n = await v1_params.normalize_province(session, province)
+        venue_type_n = await v1_params.normalize_venue_type(session, venue_type)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -275,10 +276,10 @@ def get_breakdown(
     if from_n is not None:
         cache_p["from"] = from_n
     try:
-        return _cached_or_query(
+        return await _cached_or_query(
             identity, "breakdown", cache_p,
             lambda: queries.breakdown(
-                conn, identity, metric_n, by_n, split_by_n, from_n, to_n,
+                session, identity, metric_n, by_n, split_by_n, from_n, to_n,
                 region_n, province_n, venue_type_n,
             ),
         )
@@ -291,27 +292,27 @@ def get_breakdown(
 
 
 @router.get("/v1/hexes")
-def get_hexes(
+async def get_hexes(
     request: Request,
     res: int | None = Query(None),
     bbox: str | None = Query(None),
     province: str | None = Query(None),
     region: str | None = Query(None),
     date: str | None = Query(None),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
-    limited = _rate_limit(request, identity)
+    limited = await _rate_limit(request, identity)
     if limited is not None:
         return limited
     try:
         res_n = v1_params.normalize_res(res)
         region_n = v1_params.normalize_region(region)
         date_n = v1_params.normalize_date(date)
-        province_n = v1_params.normalize_province(conn, province)
+        province_n = await v1_params.normalize_province(session, province)
         bbox_tuple = v1_params.parse_bbox(bbox)
         bbox_key = v1_params.bbox_cache_string(bbox_tuple)
     except v1_params.ParamValidationError as exc:
@@ -335,10 +336,10 @@ def get_hexes(
         date=date_n,
     )
     try:
-        return _cached_or_query(
+        return await _cached_or_query(
             identity, "hexes", cache_p,
             lambda: queries.hexes(
-                conn, identity, res_n, bbox_tuple, province_n, region_n, date_n,
+                session, identity, res_n, bbox_tuple, province_n, region_n, date_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -350,19 +351,19 @@ def get_hexes(
 
 
 @router.post("/v1/exports", status_code=201)
-def post_export(
+async def post_export(
     payload: ExportRequest,
     request: Request,
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
     if identity.tier == "guest":
         deny("export_guest", tier="guest")
         return _error(403, "FORBIDDEN", "Khách không được xuất file — cần xác thực lead.")
-    limited = _rate_limit(request, identity)
+    limited = await _rate_limit(request, identity)
     if limited is not None:
         return limited
     try:
@@ -375,8 +376,8 @@ def post_export(
         region_n = v1_params.normalize_region(payload.region)
         from_n = v1_params.normalize_date(payload.from_)
         to_n = v1_params.normalize_date(payload.to)
-        province_n = v1_params.normalize_province(conn, payload.province)
-        venue_type_n = v1_params.normalize_venue_type(conn, payload.venue_type)
+        province_n = await v1_params.normalize_province(session, payload.province)
+        venue_type_n = await v1_params.normalize_venue_type(session, payload.venue_type)
         granularity_n = v1_params.normalize_granularity(payload.granularity)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
@@ -400,32 +401,32 @@ def post_export(
         # Email nhận file: client gửi thì dùng, không gửi thì dùng email
         # của chính identity (lead/user đã xác thực) — nếu không job xong
         # sẽ không có email nào được gửi dù response hứa "gửi qua email".
-        job_id = exports.create_job(
-            conn, identity, kind_n, fmt_n, params,
+        job_id = await exports.create_job(
+            session, identity, kind_n, fmt_n, params,
             payload.email or identity.email,
         )
     except exports.QuotaError as exc:
         return _error(429, "EXPORT_QUOTA", str(exc))
-    _log_access(identity, "POST /v1/exports", {**params, "kind": kind_n})
+    await _log_access(identity, "POST /v1/exports", {**params, "kind": kind_n})
     return {"job_id": job_id, "status": "pending",
             "message": "Job đã nhận — file sẽ gửi qua email khi xong."}
 
 
 @router.get("/v1/exports/{job_id}")
-def get_export_job(
+async def get_export_job(
     job_id: int,
     request: Request,
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
-        identity = _identity(request, conn)
+        identity = await _identity(request, session)
     except _Unauthorized as exc:
         return _error(401, "INVALID_TOKEN", exc.message)
     try:
         job_id = v1_params.normalize_job_id(job_id)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
-    row = export_jobs_repo.get_by_id(conn.session, job_id)
+    row = await export_jobs_repo.get_by_id(session, job_id)
     if row is None or row["owner_key"] != identity.owner_key:
         # 404 thay vì 403 để không lộ job của người khác có tồn tại không.
         return _error(404, "EXPORT_NOT_FOUND", "Không tìm thấy job xuất file này.")
@@ -433,7 +434,7 @@ def get_export_job(
 
 
 @router.get("/v1/exports/{job_id}/download")
-def download_export(
+async def download_export(
     job_id: int,
     token: str = Query("", max_length=v1_params.MAX_DOWNLOAD_TOKEN_LEN),
 ):
@@ -445,9 +446,9 @@ def download_export(
     verified = exports.verify_token(token)
     if verified != job_id:
         return _error(403, "FORBIDDEN", "Link tải không hợp lệ hoặc đã hết hạn.")
-    conn = db.connect()
+    session = db.connect()
     try:
-        row = export_jobs_repo.get_done_by_id(conn.session, job_id)
+        row = await export_jobs_repo.get_done_by_id(session, job_id)
         if row is None or not row["file_path"]:
             return _error(404, "EXPORT_NOT_FOUND", "File chưa sẵn sàng hoặc không tồn tại.")
         path = (Path(config.EXPORTS_DIR) / row["file_path"]).resolve()
@@ -458,10 +459,10 @@ def download_export(
             return _error(404, "EXPORT_NOT_FOUND", "File không còn trên đĩa.")
         return FileResponse(path, filename=row["file_name"] or path.name)
     finally:
-        conn.close()
+        await session.close()
 
 
 @router.get("/v1/etl/status")
-def get_etl_status(conn: db.PgConnection = Depends(db.get_conn)):
+async def get_etl_status(session: AsyncSession = Depends(db.get_app_session)):
     """Trạng thái dữ liệu (suy ra từ Postgres; BE không còn ETL/etl_runs)."""
-    return facts_repo.etl_status_payload(conn.session)
+    return await facts_repo.etl_status_payload(session)

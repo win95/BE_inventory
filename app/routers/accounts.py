@@ -40,6 +40,7 @@ import time
 
 import httpx
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import access_log, kc_cache, keycloak_admin, rate_limit
 from ..accounts_service import ConversionError, convert_lead, is_email_deleted
@@ -49,7 +50,6 @@ from ..core.exceptions import InvalidTokenError
 from ..dependencies.auth import get_session, resolve_identity
 from ..dependencies.rate_limit import check_rate_limit
 from ..keycloak_admin import KeycloakUnavailable, KeycloakValidationError
-from ..pg_conn import PgConnection
 from ..repositories import leads as leads_repo
 from ..schemas import AccountCreatePayload, LoginPayload
 from ..tokens import issue_user_token
@@ -67,28 +67,28 @@ def _kc_unavailable():
     )
 
 
-def _get_http_client() -> httpx.Client:
+def _get_http_client() -> httpx.AsyncClient:
     """Factory để test monkeypatch được (httpx MockTransport).
 
     trust_env=False: bỏ qua biến proxy của host (xem keycloak_admin).
     """
-    return httpx.Client(timeout=15.0, trust_env=False)
+    return httpx.AsyncClient(timeout=15.0, trust_env=False)
 
 
-def _lead_id_for_sub(conn: PgConnection, keycloak_sub: str) -> int | None:
+async def _lead_id_for_sub(session: AsyncSession, keycloak_sub: str) -> int | None:
     """Lead đã link với Keycloak sub này (để trả leadId cho FE)."""
-    row = leads_repo.get_by_converted_sub(conn.session, keycloak_sub)
+    row = await leads_repo.get_by_converted_sub(session, keycloak_sub)
     return row["id"] if row is not None else None
 
 
-def _account_type_for_sub(keycloak_sub: str) -> str:
+async def _account_type_for_sub(keycloak_sub: str) -> str:
     """account_type từ role realm của user (có `customer` → customer).
 
     BE 40c fix (Minor 2): roles đọc lỗi thì FAIL-CLOSED — để
     KeycloakUnavailable lan ra cho caller trả 503, KHÔNG đoán mò
     "prospect" rồi phát JWT với account_type sai (quyền dữ liệu theo
     account_type sẽ sai theo)."""
-    roles = keycloak_admin.get_roles(keycloak_sub)
+    roles = await keycloak_admin.get_roles(keycloak_sub)
     return keycloak_admin.account_type_from_roles(roles)
 
 
@@ -104,24 +104,24 @@ def _user_body(kc_user: dict, account_type: str, lead_id: int | None) -> dict:
 
 
 @router.post("/v1/accounts", status_code=201)
-def post_account(
+async def post_account(
     payload: AccountCreatePayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         "register:" + rate_limit.ip_key(request),
         config.REGISTER_RATE_LIMIT_PER_MINUTE,
         message="Đăng ký quá nhanh, thử lại sau 1 phút.",
     ):
         return resp
     try:
-        identity = resolve_identity(request, conn)
+        identity = await resolve_identity(request, session)
     except InvalidTokenError as exc:
         return _error(401, "INVALID_TOKEN", str(exc))
     if identity.tier != "lead" or identity.lead_id is None:
         return _error(401, "LEAD_TOKEN_INVALID", "Cần token lead hợp lệ (sau OTP).")
-    lead = leads_repo.get_by_id(conn.session, identity.lead_id)
+    lead = await leads_repo.get_by_id(session, identity.lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     if not lead["verified"]:
@@ -129,7 +129,7 @@ def post_account(
         # mới) nhưng KHÔNG tự chuyển đổi — OTP mới chứng minh sở hữu email.
         return _error(403, "LEAD_NOT_VERIFIED", "Lead chưa xác thực OTP, không thể tạo tài khoản.")
     lead_email = (lead["email"] or "").strip().lower()
-    if is_email_deleted(conn, lead_email):
+    if await is_email_deleted(session, lead_email):
         return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
     # Email muốn đăng ký (FE điền sẵn từ lead). Khác email của lead:
     # - email đó đã có tài khoản Keycloak → 409 ACCOUNT_EXISTS (token
@@ -142,7 +142,7 @@ def post_account(
         want_email = payload.email.strip().lower()
         if want_email != lead_email:
             try:
-                other = keycloak_admin.get_user_by_email(want_email)
+                other = await keycloak_admin.get_user_by_email(want_email)
             except KeycloakUnavailable:
                 return _kc_unavailable()
             if other is not None:
@@ -154,7 +154,7 @@ def post_account(
         # trùng; /signup sau verify cần đường này để đặt mật khẩu). Kèm
         # password thì đặt lại mật khẩu Keycloak.
         try:
-            kc_user = keycloak_admin.get_user(lead["converted_keycloak_sub"])
+            kc_user = await keycloak_admin.get_user(lead["converted_keycloak_sub"])
         except KeycloakUnavailable:
             return _kc_unavailable()
         if kc_user is None:
@@ -163,14 +163,14 @@ def post_account(
             return _error(403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ.")
         if payload.password:
             try:
-                keycloak_admin.set_password(kc_user["id"], payload.password)
+                await keycloak_admin.set_password(kc_user["id"], payload.password)
             except KeycloakValidationError as exc:
                 # Minor 7: mật khẩu vi phạm passwordPolicy → 400.
                 return _error(400, "KEYCLOAK_VALIDATION", str(exc))
             except KeycloakUnavailable:
                 return _kc_unavailable()
         try:
-            account_type = _account_type_for_sub(kc_user["id"])
+            account_type = await _account_type_for_sub(kc_user["id"])
         except KeycloakUnavailable:
             # Minor 2: roles đọc lỗi → fail-closed 503 (không đoán prospect).
             return _kc_unavailable()
@@ -184,8 +184,8 @@ def post_account(
         # Chuyển đổi thủ công: email_verified=True (lead token đã chứng
         # minh sở hữu email qua OTP); khác pipeline BE 40b (tạo xong vẫn
         # chờ click link kích hoạt mới thành True).
-        kc_user, created = convert_lead(
-            conn, lead, password=payload.password, email_verified=True
+        kc_user, created = await convert_lead(
+            session, lead, password=payload.password, email_verified=True
         )
     except ConversionError as exc:
         return _error(exc.status, exc.code, exc.message)
@@ -197,13 +197,13 @@ def post_account(
     except Exception:
         logger.exception("POST /v1/accounts lead #%s thất bại", lead["id"])
         return _error(500, "INTERNAL_ERROR", "Lỗi hệ thống, thử lại sau.")
-    access_log.log_identity_audit(
+    await access_log.log_identity_audit(
         lead_email,
         "account_created" if created else "account_linked",
         {"lead_id": lead["id"], "keycloak_sub": kc_user["id"]},
     )
     try:
-        account_type = _account_type_for_sub(kc_user["id"])
+        account_type = await _account_type_for_sub(kc_user["id"])
     except KeycloakUnavailable:
         # Minor 2: roles đọc lỗi → fail-closed 503 (không đoán prospect).
         return _kc_unavailable()
@@ -216,10 +216,10 @@ def post_account(
 
 
 @router.post("/v1/auth/login")
-def post_login(
+async def post_login(
     payload: LoginPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     """Đăng nhập bằng mật khẩu (BE 39; BE 40c: direct grant Keycloak).
 
@@ -242,7 +242,7 @@ def post_login(
     # ngẫu nhiên). Email-only cũ cho phép attacker biết 1 email thử 5
     # mật khẩu/phút mãi mãi và spray nhiều tài khoản song song không
     # chạm trần IP — key email+IP chặn cả hai.
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         rate_limit.login_key(payload.email, request),
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Đăng nhập quá nhanh, thử lại sau 1 phút.",
@@ -260,8 +260,8 @@ def post_login(
         "/protocol/openid-connect/userinfo"
     )
     try:
-        with _get_http_client() as client:
-            token_resp = client.post(
+        async with _get_http_client() as client:
+            token_resp = await client.post(
                 token_url,
                 data={
                     "grant_type": "password",
@@ -281,7 +281,7 @@ def post_login(
             access_token = token.get("access_token")
             if not access_token:
                 return _kc_unavailable()
-            info_resp = client.get(
+            info_resp = await client.get(
                 userinfo_url,
                 headers={"Authorization": f"Bearer {access_token}"},
             )
@@ -302,7 +302,7 @@ def post_login(
     # Nạp profile vào cache (best-effort): GET /v1/me ngay sau login ăn
     # cache, không gọi Keycloak nữa. Lỗi Admin API thì chỉ log.
     try:
-        keycloak_admin.get_user(sub)
+        await keycloak_admin.get_user(sub)
     except Exception:  # noqa: BLE001 - cache warm-up best-effort
         logger.warning("Login: không nạp được profile %s vào cache", sub)
     account_type = keycloak_admin.account_type_from_userinfo(userinfo)
@@ -314,16 +314,16 @@ def post_login(
             "name": userinfo.get("name"),
             "accountType": account_type,
             "authProvider": "keycloak",
-            "leadId": _lead_id_for_sub(conn, sub),
+            "leadId": await _lead_id_for_sub(session, sub),
         },
         "token": token_jwt,
     }
 
 
 @router.post("/v1/auth/logout")
-def post_logout(
+async def post_logout(
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     """Đăng xuất: thu hồi BE JWT hiện tại (Redis `redis-be`, 01/12/2026).
 
@@ -339,8 +339,8 @@ def post_logout(
     worker này; đa worker bắt buộc Redis — xem docs/r2-3-auth.md §Redis).
     """
     try:
-        identity = resolve_identity(
-            request, conn, check_tombstone=False, check_revoked=False
+        identity = await resolve_identity(
+            request, session, check_tombstone=False, check_revoked=False
         )
     except InvalidTokenError as exc:
         return _error(401, "INVALID_TOKEN", str(exc))
@@ -352,5 +352,5 @@ def post_logout(
     if identity.exp:
         ttl = max(0, int(identity.exp - time.time()))
     if ttl > 0:
-        kc_cache.revoke_jti(identity.jti, ttl)
+        await kc_cache.revoke_jti(identity.jti, ttl)
     return {"loggedOut": True}

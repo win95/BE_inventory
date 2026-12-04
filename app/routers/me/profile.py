@@ -10,6 +10,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ... import db, keycloak_admin
 from ...core import config
@@ -34,11 +35,11 @@ router = APIRouter()
 
 
 @router.get("/v1/me")
-def get_me(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
-    identity, err = require_account(request, conn)
+async def get_me(request: Request, session: AsyncSession = Depends(db.get_app_session)):
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
-    profile = _profile(conn, identity, _account_type_from_request(request))
+    profile = await _profile(session, identity, _account_type_from_request(request))
     if profile["status"] == "deleted":
         # User bị disable trên Keycloak (không qua DELETE /v1/me) — token
         # hết hiệu lực ngay khi KC đọc được.
@@ -47,15 +48,15 @@ def get_me(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
 
 
 @router.patch("/v1/me")
-def patch_me(
+async def patch_me(
     payload: MePatchPayload,
     request: Request,
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
-    identity, err = require_account(request, conn)
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         f"me-patch:user:{identity.keycloak_sub}",
         config.ME_PATCH_RATE_LIMIT_PER_MINUTE,
         message="Sửa hồ sơ quá nhanh, thử lại sau 1 phút.",
@@ -77,7 +78,7 @@ def patch_me(
         updates["regions"] = json.dumps(payload.regions, ensure_ascii=False)
     if payload.notes is not None:
         updates["notes"] = payload.notes
-    lead = _lead_for_identity(conn, identity)
+    lead = await _lead_for_identity(session, identity)
     lead_id = lead["id"] if lead else None
     # 1. Keycloak attributes là nguồn thật — cập nhật TRƯỚC (lỗi thì 503,
     #    không ghi DB nửa vời).
@@ -89,7 +90,7 @@ def patch_me(
         if "regions" in updates:
             kc_attrs["regions"] = list(payload.regions or [])
         try:
-            keycloak_admin.update_user_attributes(
+            await keycloak_admin.update_user_attributes(
                 identity.keycloak_sub,
                 kc_attrs,
                 name=payload.name,
@@ -101,7 +102,6 @@ def patch_me(
                 "Dịch vụ hồ sơ chưa sẵn sàng, thử lại sau.",
             )
     # 2. Mirror sang lead đã link + consents + grants + CRM (1 transaction).
-    session = conn.session
     try:
         if lead_id:
             # Mirror sang lead đã link: cùng các cột hồ sơ (trừ name —
@@ -109,14 +109,14 @@ def patch_me(
             # không ghi đè tên lead gốc; các cột còn lại mirror như cũ).
             mirror = {k: v for k, v in updates.items() if k != "name"}
             if mirror:
-                leads_repo.patch(session, lead_id, mirror)
+                await leads_repo.patch(session, lead_id, mirror)
             if payload.consentMarketing is not None:
-                leads_repo.set_consent_marketing(
+                await leads_repo.set_consent_marketing(
                     session, lead_id, bool(payload.consentMarketing)
                 )
         if payload.consentMarketing is not None:
             # Consent là của NGƯỜI (key email), không tách lead/user.
-            consents_repo.insert(
+            await consents_repo.insert(
                 session,
                 email_norm,
                 "marketing",
@@ -126,20 +126,20 @@ def patch_me(
         # Quyền CHỈ TÍCH LUỸ (bản đề xuất chờ duyệt — xem accounts_service.seed_grants):
         # thêm ngành/khu vực mới thì seed grant mới, không thu hồi grant cũ.
         if payload.industry is not None:
-            grants_repo.seed_grant(
+            await grants_repo.seed_grant(
                 session, email_norm, "industry", payload.industry,
                 "profile_patch", lead_id,
             )
         if payload.regions is not None:
             for region in payload.regions:
-                grants_repo.seed_grant(
+                await grants_repo.seed_grant(
                     session, email_norm, "region", str(region),
                     "profile_patch", lead_id,
                 )
         if lead_id:
             # Queue CRM TRONG CÙNG transaction (INSERT trực tiếp — xem
             # accounts.py: crm.queue_outbox commit ngay, phá tính nguyên tử).
-            crm_repo.queue_outbox(
+            await crm_repo.queue_outbox(
                 session,
                 "lead_profile_updated",
                 lead_id,
@@ -158,9 +158,9 @@ def patch_me(
         # Commit ở đây là có chủ đích (ngoại lệ D-3): kết thúc transaction
         # mirror lead + consents + grants + CRM outbox (bước 2); không
         # service nào sở hữu handler này.
-        session.commit()
+        await session.commit()
     except Exception:
-        session.rollback()
+        await session.rollback()
         logger.exception("PATCH /v1/me %s thất bại", identity.keycloak_sub)
         return _error(500, "INTERNAL_ERROR", "Lỗi hệ thống, thử lại sau.")
-    return _profile(conn, identity, _account_type_from_request(request))
+    return await _profile(session, identity, _account_type_from_request(request))

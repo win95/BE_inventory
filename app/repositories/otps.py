@@ -24,14 +24,14 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import LeadOtp
 from ._common import get_dict
 
 
-def invalidate_unused(session: Session, lead_id: int) -> int:
-    result = session.execute(
+async def invalidate_unused(session: AsyncSession, lead_id: int) -> int:
+    result = await session.execute(
         update(LeadOtp)
         .where(LeadOtp.lead_id == lead_id, LeadOtp.used == 0)
         .values(used=1)
@@ -39,17 +39,17 @@ def invalidate_unused(session: Session, lead_id: int) -> int:
     return result.rowcount
 
 
-def create(
-    session: Session, lead_id: int, code_hash: str, expires_at: datetime.datetime
+async def create(
+    session: AsyncSession, lead_id: int, code_hash: str, expires_at: datetime.datetime
 ) -> int:
     obj = LeadOtp(lead_id=lead_id, code_hash=code_hash, expires_at=expires_at)
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def latest_unused(session: Session, lead_id: int) -> dict | None:
-    return get_dict(
+async def latest_unused(session: AsyncSession, lead_id: int) -> dict | None:
+    return await get_dict(
         session,
         select(LeadOtp)
         .where(LeadOtp.lead_id == lead_id, LeadOtp.used == 0)
@@ -58,22 +58,22 @@ def latest_unused(session: Session, lead_id: int) -> dict | None:
     )
 
 
-def bump_attempts(session: Session, otp_id: int, attempts: int) -> int:
-    result = session.execute(
+async def bump_attempts(session: AsyncSession, otp_id: int, attempts: int) -> int:
+    result = await session.execute(
         update(LeadOtp).where(LeadOtp.id == otp_id).values(attempts=attempts)
     )
     return result.rowcount
 
 
-def mark_used(session: Session, otp_id: int) -> int:
-    result = session.execute(
+async def mark_used(session: AsyncSession, otp_id: int) -> int:
+    result = await session.execute(
         update(LeadOtp).where(LeadOtp.id == otp_id).values(used=1)
     )
     return result.rowcount
 
 
-def last_created_at(session: Session, lead_id: int) -> datetime.datetime | None:
-    return session.scalar(
+async def last_created_at(session: AsyncSession, lead_id: int) -> datetime.datetime | None:
+    return await session.scalar(
         select(LeadOtp.created_at)
         .where(LeadOtp.lead_id == lead_id)
         .order_by(LeadOtp.id.desc())
@@ -81,10 +81,10 @@ def last_created_at(session: Session, lead_id: int) -> datetime.datetime | None:
     )
 
 
-def count_today(session: Session, lead_id: int) -> int:
+async def count_today(session: AsyncSession, lead_id: int) -> int:
     """Số mã tạo trong ngày hiện tại (UTC, khớp date('now') sau adapt)."""
     return int(
-        session.scalar(
+        await session.scalar(
             select(func.count())
             .select_from(LeadOtp)
             .where(

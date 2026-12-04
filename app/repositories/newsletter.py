@@ -28,21 +28,21 @@ from __future__ import annotations
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import NewsletterSubscriber
 from ._common import get_dict, utcnow
 
 
-def get_by_email(session: Session, email: str) -> dict | None:
-    return get_dict(
+async def get_by_email(session: AsyncSession, email: str) -> dict | None:
+    return await get_dict(
         session,
         select(NewsletterSubscriber).where(NewsletterSubscriber.email == email),
     )
 
 
-def get_by_token_hash(session: Session, token_hash: str) -> dict | None:
-    return get_dict(
+async def get_by_token_hash(session: AsyncSession, token_hash: str) -> dict | None:
+    return await get_dict(
         session,
         select(NewsletterSubscriber).where(
             NewsletterSubscriber.confirm_token_hash == token_hash
@@ -50,11 +50,11 @@ def get_by_token_hash(session: Session, token_hash: str) -> dict | None:
     )
 
 
-def create_pending(
-    session: Session, email: str, locale: str, token_hash: str
+async def create_pending(
+    session: AsyncSession, email: str, locale: str, token_hash: str
 ) -> int | None:
     """Tạo subscriber pending; trả None nếu email đã tồn tại (DO NOTHING)."""
-    return session.execute(
+    return (await session.execute(
         pg_insert(NewsletterSubscriber)
         .values(
             email=email,
@@ -65,13 +65,13 @@ def create_pending(
         )
         .on_conflict_do_nothing(index_elements=["email"])
         .returning(NewsletterSubscriber.id)
-    ).scalar_one_or_none()
+    )).scalar_one_or_none()
 
 
-def refresh_token(
-    session: Session, subscriber_id: int, locale: str, token_hash: str
+async def refresh_token(
+    session: AsyncSession, subscriber_id: int, locale: str, token_hash: str
 ) -> int:
-    result = session.execute(
+    result = await session.execute(
         update(NewsletterSubscriber)
         .where(NewsletterSubscriber.id == subscriber_id)
         .values(
@@ -83,8 +83,8 @@ def refresh_token(
     return result.rowcount
 
 
-def confirm(session: Session, subscriber_id: int) -> int:
-    result = session.execute(
+async def confirm(session: AsyncSession, subscriber_id: int) -> int:
+    result = await session.execute(
         update(NewsletterSubscriber)
         .where(NewsletterSubscriber.id == subscriber_id)
         .values(status="confirmed", confirmed_at=utcnow(), confirm_token_hash=None)
@@ -92,8 +92,8 @@ def confirm(session: Session, subscriber_id: int) -> int:
     return result.rowcount
 
 
-def anonymize_email(session: Session, anon_email: str, email: str) -> int:
-    result = session.execute(
+async def anonymize_email(session: AsyncSession, anon_email: str, email: str) -> int:
+    result = await session.execute(
         update(NewsletterSubscriber)
         .where(NewsletterSubscriber.email == email)
         .values(email=anon_email)

@@ -31,16 +31,16 @@ Câu SQL gốc (data_api/exports.py:82-95, 236-237, 258-260, 273-274,
 from __future__ import annotations
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ExportJob
 from ._common import get_dict, list_dicts, utcnow
 
 
-def count_today(session: Session, owner_key: str) -> int:
+async def count_today(session: AsyncSession, owner_key: str) -> int:
     """Số job (pending/processing/done) của chủ trong ngày hiện tại (UTC)."""
     return int(
-        session.scalar(
+        await session.scalar(
             select(func.count())
             .select_from(ExportJob)
             .where(
@@ -53,8 +53,8 @@ def count_today(session: Session, owner_key: str) -> int:
     )
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     *,
     kind: str,
     owner_key: str,
@@ -72,16 +72,16 @@ def create(
         email=email,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def get_by_id(session: Session, job_id: int) -> dict | None:
-    return get_dict(session, select(ExportJob).where(ExportJob.id == job_id))
+async def get_by_id(session: AsyncSession, job_id: int) -> dict | None:
+    return await get_dict(session, select(ExportJob).where(ExportJob.id == job_id))
 
 
-def get_done_by_id(session: Session, job_id: int) -> dict | None:
-    return get_dict(
+async def get_done_by_id(session: AsyncSession, job_id: int) -> dict | None:
+    return await get_dict(
         session,
         select(ExportJob).where(
             ExportJob.id == job_id, ExportJob.status == "done"
@@ -89,8 +89,8 @@ def get_done_by_id(session: Session, job_id: int) -> dict | None:
     )
 
 
-def list_pending(session: Session, limit: int = 5) -> list[dict]:
-    return list_dicts(
+async def list_pending(session: AsyncSession, limit: int = 5) -> list[dict]:
+    return await list_dicts(
         session,
         select(ExportJob)
         .where(ExportJob.status == "pending")
@@ -99,8 +99,8 @@ def list_pending(session: Session, limit: int = 5) -> list[dict]:
     )
 
 
-def mark_processing(session: Session, job_id: int) -> int:
-    result = session.execute(
+async def mark_processing(session: AsyncSession, job_id: int) -> int:
+    result = await session.execute(
         update(ExportJob)
         .where(ExportJob.id == job_id)
         .values(status="processing", attempts=ExportJob.attempts + 1)
@@ -108,10 +108,10 @@ def mark_processing(session: Session, job_id: int) -> int:
     return result.rowcount
 
 
-def mark_done(
-    session: Session, job_id: int, file_name: str, file_path: str
+async def mark_done(
+    session: AsyncSession, job_id: int, file_name: str, file_path: str
 ) -> int:
-    result = session.execute(
+    result = await session.execute(
         update(ExportJob)
         .where(ExportJob.id == job_id)
         .values(
@@ -124,8 +124,8 @@ def mark_done(
     return result.rowcount
 
 
-def mark_failed(session: Session, job_id: int, status: str, last_error: str) -> int:
-    result = session.execute(
+async def mark_failed(session: AsyncSession, job_id: int, status: str, last_error: str) -> int:
+    result = await session.execute(
         update(ExportJob)
         .where(ExportJob.id == job_id)
         .values(status=status, last_error=last_error)
@@ -133,19 +133,19 @@ def mark_failed(session: Session, job_id: int, status: str, last_error: str) -> 
     return result.rowcount
 
 
-def file_paths_by_owner(session: Session, owner_key: str) -> list[str]:
+async def file_paths_by_owner(session: AsyncSession, owner_key: str) -> list[str]:
     return list(
-        session.scalars(
+        (await session.scalars(
             select(ExportJob.file_path).where(
                 ExportJob.owner_key == owner_key,
                 ExportJob.file_path.is_not(None),
             )
-        ).all()
+        )).all()
     )
 
 
-def delete_by_owner(session: Session, owner_key: str) -> int:
-    result = session.execute(
+async def delete_by_owner(session: AsyncSession, owner_key: str) -> int:
+    result = await session.execute(
         delete(ExportJob).where(ExportJob.owner_key == owner_key)
     )
     return result.rowcount

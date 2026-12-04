@@ -105,7 +105,7 @@ def login_key(email: str, request: Request) -> str:
     return f"login:{email.strip().lower()}:{client_ip(request)}"
 
 
-def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
+async def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
     """Rate limit bằng Redis sorted-set (chia sẻ giữa các worker).
 
     Trả True/False khi Redis xử lý được; None khi Redis tắt/lỗi (caller
@@ -128,13 +128,13 @@ def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
         pipe = client.pipeline(transaction=True)
         pipe.zremrangebyscore(rkey, 0, now - window_seconds)
         pipe.zcard(rkey)
-        _, count = pipe.execute()
+        _, count = await pipe.execute()
         if count >= limit:
             return True
         pipe = client.pipeline(transaction=True)
         pipe.zadd(rkey, {member: now})
         pipe.expire(rkey, window_seconds)
-        pipe.execute()
+        await pipe.execute()
         return False
     except Exception as exc:  # noqa: BLE001 - Redis chết/thiếu lib thì fallback dict
         # Mở circuit + log có giới hạn (như redis_client) — Redis chết
@@ -146,12 +146,12 @@ def _redis_limited(key: str, limit: int, window_seconds: int) -> bool | None:
         return None
 
 
-def limited(key: str, limit: int, window_seconds: int = 60) -> bool:
+async def limited(key: str, limit: int, window_seconds: int = 60) -> bool:
     """True khi key đã vượt giới hạn trong cửa sổ; False và ghi nhận 1 lượt.
 
     Redis (sorted-set) trước khi có thể; Redis tắt/lỗi thì dict trong bộ
     nhớ như trước đây (chỉ có tác dụng trên worker này)."""
-    verdict = _redis_limited(key, limit, window_seconds)
+    verdict = await _redis_limited(key, limit, window_seconds)
     if verdict is not None:
         return verdict
     now = time.monotonic()

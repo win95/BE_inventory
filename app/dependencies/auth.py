@@ -6,8 +6,9 @@ Dời từ ``data_api/tiers.py`` (``Identity``, ``resolve_identity``) và
 Router đã chuyển sang Depends mới ở wave 3; các file cũ (shim) đã xóa
 ở wave 3C.
 
-- ``get_session``: session DB app (DATABASE_URL), Phase 1 vẫn là
-  ``PgConnection`` qua ``db.get_conn`` (chưa đổi session).
+- ``get_session``: session DB app (DATABASE_URL), Phase 2A là
+  ``AsyncSession`` qua ``db.get_app_session`` (AsyncSession chỉ còn là
+  vỏ compat cho resolve_identity/require_account — Wave 2B xóa).
 - ``get_acm_session``: session đọc cho API v1 (ACMBASE_URL, read-only).
 """
 
@@ -15,13 +16,13 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
 import jwt
 from fastapi import Request
 from fastapi.responses import JSONResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db, kc_cache
 from ..core import config
@@ -96,9 +97,9 @@ def _decode_token(request: Request) -> dict | None:
         raise InvalidTokenError(f"Token không hợp lệ: {exc}") from exc
 
 
-def resolve_identity(
+async def resolve_identity(
     request: Request,
-    conn: db.PgConnection,
+    session: AsyncSession,
     check_tombstone: bool = True,
     check_revoked: bool = True,
 ) -> Identity:
@@ -122,17 +123,17 @@ def resolve_identity(
         return Identity(tier="guest")
     jti = payload.get("jti")
     exp = payload.get("exp")
-    if check_revoked and jti and kc_cache.is_revoked(jti):
+    if check_revoked and jti and await kc_cache.is_revoked(jti):
         deny("token_revoked", jti=jti)
         raise InvalidTokenError("Token đã thu hồi (đăng xuất hoặc xoá tài khoản).")
     token_type = payload.get("type")
     if token_type == "lead":
         lead_id = payload.get("lead_id")
-        lead = leads_repo.get_by_id(conn.session, lead_id)
+        lead = await leads_repo.get_by_id(session, lead_id)
         if lead is None:
             raise InvalidTokenError("Lead trong token không tồn tại.")
-        if check_tombstone and deleted_accounts_repo.is_email_deleted(
-            conn.session, lead["email"] or ""
+        if check_tombstone and await deleted_accounts_repo.is_email_deleted(
+            session, lead["email"] or ""
         ):
             deny("lead_email_deleted", lead_id=lead_id)
             raise InvalidTokenError("Email của lead này đã xoá tài khoản.")
@@ -142,7 +143,7 @@ def resolve_identity(
         except (ValueError, TypeError):
             raw_regions = []
         for raw in raw_regions or []:
-            code = provinces_repo.resolve_province(conn.session, str(raw))
+            code = await provinces_repo.resolve_province(session, str(raw))
             if code:
                 regions.append(code)
             else:
@@ -168,19 +169,19 @@ def resolve_identity(
         email = (payload.get("email") or "").strip().lower()
         if not sub or not email:
             raise InvalidTokenError("Token tài khoản thiếu sub/email.")
-        if check_tombstone and deleted_accounts_repo.is_sub_deleted(conn.session, sub):
+        if check_tombstone and await deleted_accounts_repo.is_sub_deleted(session, sub):
             deny("account_deleted", keycloak_sub=sub)
             raise InvalidTokenError("Tài khoản đã xoá.")
-        if kc_cache.profile_enabled(sub) is False:
+        if await kc_cache.profile_enabled(sub) is False:
             deny("account_disabled", keycloak_sub=sub)
             raise InvalidTokenError("Tài khoản đã bị vô hiệu hoá trên Keycloak.")
         return Identity(tier="account", keycloak_sub=sub, email=email, jti=jti, exp=exp)
     raise InvalidTokenError("Token không rõ loại (thiếu type/sub).")
 
 
-def require_account(
+async def require_account(
     request: Request,
-    conn: db.PgConnection,
+    session: AsyncSession,
     allow_tombstone: bool = False,
 ) -> tuple[Identity | None, JSONResponse | None]:
     """Trả (identity, None) khi là tài khoản hợp lệ; (None, response lỗi)
@@ -193,7 +194,7 @@ def require_account(
     dọn dẹp idempotent khi lần xoá trước dở dang (BE đã ẩn danh nhưng
     xoá Keycloak chưa xong). Các endpoint /v1/me/* khác vẫn 401."""
     try:
-        identity = resolve_identity(request, conn, check_tombstone=not allow_tombstone)
+        identity = await resolve_identity(request, session, check_tombstone=not allow_tombstone)
     except InvalidTokenError as exc:
         return None, error_response(401, "INVALID_TOKEN", str(exc))
     if identity.tier != "account" or not identity.keycloak_sub or not identity.email:
@@ -204,12 +205,12 @@ def require_account(
                 "Cần tài khoản người dùng — token lead không vào được /account.",
             )
         return None, error_response(401, "INVALID_TOKEN", "Cần đăng nhập bằng tài khoản.")
-    if not allow_tombstone and deleted_accounts_repo.is_sub_deleted(
-        conn.session, identity.keycloak_sub
+    if not allow_tombstone and await deleted_accounts_repo.is_sub_deleted(
+        session, identity.keycloak_sub
     ):
         return None, error_response(401, "INVALID_TOKEN", "Tài khoản đã xoá.")
     if request.method == "GET" and (
-        resp := check_rate_limit(
+        resp := await check_rate_limit(
             f"me-get:user:{identity.keycloak_sub}",
             config.ME_GET_RATE_LIMIT_PER_MINUTE,
             message="Đọc hồ sơ quá nhanh, thử lại sau 1 phút.",
@@ -237,16 +238,20 @@ def check_lead_token(request: Request, lead_id: int) -> bool:
     return data.get("type") == "lead" and data.get("lead_id") == lead_id
 
 
-def get_session() -> Iterator[db.PgConnection]:
-    """Session DB app (DATABASE_URL) — Phase 1 vẫn là PgConnection qua
-    ``db.get_conn`` (chưa đổi session)."""
-    yield from db.get_conn()
+async def get_session() -> AsyncIterator[AsyncSession]:
+    """Session DB app (DATABASE_URL) — Phase 2A: AsyncSession.
+
+    Routers vẫn annotate ``session: AsyncSession`` (Wave 2B sửa annotation
+    + ``await`` khi chuyển routers sang async).
+    """
+    async for session in db.get_app_session():
+        yield session
 
 
 _acm_fallback_logged = False
 
 
-def get_acm_session() -> Iterator[Session]:
+async def get_acm_session() -> AsyncIterator[AsyncSession]:
     """Session đọc cho API v1 (ACM, read-only).
 
     DECIDED (tran 2026-12-03 23:25): ACMBASE_URL chưa set -> fallback dùng
@@ -267,4 +272,5 @@ def get_acm_session() -> Iterator[Session]:
             "ACMBASE_URL chưa set — API v1 đọc fallback từ DATABASE_URL "
             "(DECIDED 2026-12-03 23:25)."
         )
-    yield from db.get_acm_session()
+    async for session in db.get_acm_session():
+        yield session

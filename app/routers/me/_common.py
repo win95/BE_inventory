@@ -1,7 +1,7 @@
 """Helper dùng chung cho package routers/me (wave 3B).
 
 Tách từ routers/me.py — giữ nguyên logic + thứ tự, chỉ đổi nguồn đọc
-sang repositories (Session từ conn.session, dict kiểu native: datetime
+sang repositories (Session từ session, dict kiểu native: datetime
 thay vì chuỗi ISO của PgRow cũ — FastAPI serialize ra ISO như trước).
 """
 
@@ -11,8 +11,9 @@ import logging
 
 import jwt
 from fastapi import Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from ... import db, keycloak_admin
+from ... import keycloak_admin
 from ...core import config
 from ...dependencies.auth import Identity
 from ...keycloak_admin import KeycloakUnavailable
@@ -25,7 +26,7 @@ _PAGE_LIMIT_MAX = 100
 _EXPORT_LIST_CAP = 1000
 
 
-def _lead_for_identity(conn: db.PgConnection, identity: Identity):
+async def _lead_for_identity(session: AsyncSession, identity: Identity):
     """Lead đã link với tài khoản này (theo converted_keycloak_sub).
 
     BE 40c fix (Minor 8): KHÔNG còn fallback "lead mới nhất cùng email"
@@ -33,14 +34,14 @@ def _lead_for_identity(conn: db.PgConnection, identity: Identity):
     + CRM update sang lead của người khác; create_view ghi lead_id lạ).
     Tài khoản chỉ-OIDC (không có lead) → None, caller phải chịu được.
     """
-    return leads_repo.get_by_converted_sub(conn.session, identity.keycloak_sub)
+    return await leads_repo.get_by_converted_sub(session, identity.keycloak_sub)
 
 
-def _kc_user(identity: Identity) -> dict | None:
+async def _kc_user(identity: Identity) -> dict | None:
     """User Keycloak (best-effort): Keycloak lỗi thì trả None để hồ sơ
     fallback sang lead mirror — đọc hồ sơ không được fail vì KC lag."""
     try:
-        return keycloak_admin.get_user(identity.keycloak_sub)
+        return await keycloak_admin.get_user(identity.keycloak_sub)
     except KeycloakUnavailable:
         logger.warning(
             "GET /v1/me: không đọc được Keycloak user %s, dùng lead mirror",
@@ -59,8 +60,8 @@ def _attr(attrs: dict | None, key: str):
     return values
 
 
-def _profile(
-    conn: db.PgConnection,
+async def _profile(
+    session: AsyncSession,
     identity: Identity,
     account_type: str = "prospect",
 ) -> dict:
@@ -68,10 +69,10 @@ def _profile(
     trên Keycloak thì fallback từ lead đã link. account_type lấy từ claim
     trong BE JWT (caller truyền vào)."""
     email_norm = (identity.email or "").strip().lower()
-    kc = _kc_user(identity)
+    kc = await _kc_user(identity)
     attrs = (kc or {}).get("attributes") or {}
-    lead = _lead_for_identity(conn, identity)
-    grants = grants_repo.list_by_email(conn.session, email_norm)
+    lead = await _lead_for_identity(session, identity)
+    grants = await grants_repo.list_by_email(session, email_norm)
     try:
         if attrs.get("regions"):
             raw_regions = attrs["regions"]

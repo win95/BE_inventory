@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Province, ProvinceAlias
 from ..utils.fold import norm
@@ -38,71 +38,71 @@ from . import labels as labels_repo
 from ._common import list_column_dicts
 
 
-def list_all(session: Session) -> list[dict]:
-    return list_column_dicts(
+async def list_all(session: AsyncSession) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(Province.province, Province.level, Province.venues),
     )
 
 
-def exists(session: Session, province: str) -> bool:
+async def exists(session: AsyncSession, province: str) -> bool:
     return (
-        session.execute(
+        (await session.execute(
             select(Province.province).where(Province.province == province)
-        ).first()
+        )).first()
         is not None
     )
 
 
-def get_alias_target(session: Session, alias: str) -> str | None:
-    return session.scalar(
+async def get_alias_target(session: AsyncSession, alias: str) -> str | None:
+    return await session.scalar(
         select(ProvinceAlias.province).where(ProvinceAlias.alias == alias)
     )
 
 
-def list_aliases(session: Session) -> list[dict]:
-    return list_column_dicts(
+async def list_aliases(session: AsyncSession) -> list[dict]:
+    return await list_column_dicts(
         session, select(ProvinceAlias.alias, ProvinceAlias.province)
     )
 
 
-def list_province_names(session: Session) -> list[str]:
+async def list_province_names(session: AsyncSession) -> list[str]:
     return list(
-        session.scalars(select(Province.province)).all()
+        (await session.scalars(select(Province.province))).all()
     )
 
 
-def seed_alias(session: Session, alias: str, province: str) -> str | None:
+async def seed_alias(session: AsyncSession, alias: str, province: str) -> str | None:
     """Seed 1 alias; trả alias khi chèn mới, None khi đã có."""
-    return session.execute(
+    return (await session.execute(
         pg_insert(ProvinceAlias)
         .values(alias=alias, province=province)
         .on_conflict_do_nothing(index_elements=["alias"])
         .returning(ProvinceAlias.alias)
-    ).scalar_one_or_none()
+    )).scalar_one_or_none()
 
 
-def upsert_province(
-    session: Session,
+async def upsert_province(
+    session: AsyncSession,
     province: str,
     level: int,
     venues: int,
     region: str | None,
 ) -> str | None:
     """INSERT OR IGNORE 1 tỉnh; trả tên tỉnh khi chèn mới, None khi đã có."""
-    return session.execute(
+    return (await session.execute(
         pg_insert(Province)
         .values(province=province, level=level, venues=venues, region=region)
         .on_conflict_do_nothing(index_elements=["province"])
         .returning(Province.province)
-    ).scalar_one_or_none()
+    )).scalar_one_or_none()
 
 
-def merge_into(
-    session: Session, target: str, venues: int, level: int
+async def merge_into(
+    session: AsyncSession, target: str, venues: int, level: int
 ) -> int:
     """Cộng dồn venues + lấy level cao hơn khi gộp tỉnh cũ vào tỉnh mới."""
-    result = session.execute(
+    result = await session.execute(
         update(Province)
         .where(Province.province == target)
         .values(
@@ -113,17 +113,17 @@ def merge_into(
     return result.rowcount
 
 
-def delete_province(session: Session, province: str) -> int:
-    result = session.execute(
+async def delete_province(session: AsyncSession, province: str) -> int:
+    result = await session.execute(
         delete(Province).where(Province.province == province)
     )
     return result.rowcount
 
 
-def update_region_if_blank(
-    session: Session, province: str, region: str
+async def update_region_if_blank(
+    session: AsyncSession, province: str, region: str
 ) -> int:
-    result = session.execute(
+    result = await session.execute(
         update(Province)
         .where(
             Province.province == province,
@@ -134,7 +134,7 @@ def update_region_if_blank(
     return result.rowcount
 
 
-def resolve_province(session: Session, raw: str) -> str | None:
+async def resolve_province(session: AsyncSession, raw: str) -> str | None:
     """Tên vùng miền bất kỳ (vd lead.regions "TP.HCM") -> province code.
 
     Thứ tự: alias chính xác -> code gập dấu -> nhãn vi gập dấu.
@@ -143,16 +143,16 @@ def resolve_province(session: Session, raw: str) -> str | None:
     if not raw or not str(raw).strip():
         return None
     want = norm(str(raw))
-    hit = get_alias_target(session, str(raw).strip().lower())
+    hit = await get_alias_target(session, str(raw).strip().lower())
     if hit:
         return hit
-    for row in list_aliases(session):
+    for row in await list_aliases(session):
         if norm(row["alias"]) == want:
             return row["province"]
-    for code in list_province_names(session):
+    for code in await list_province_names(session):
         if norm(code) == want:
             return code
-    for row in labels_repo.list_province_labels(session):
+    for row in await labels_repo.list_province_labels(session):
         if norm(row["label_vi"]) == want or norm(row["code"]) == want:
             return row["code"]
     return None

@@ -18,14 +18,14 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import delete, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import AccountActivationToken
 from ._common import get_dict
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     email: str,
     keycloak_sub: str | None,
     token_hash: str,
@@ -38,12 +38,12 @@ def create(
         expires_at=expires_at,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def get_by_token_hash(session: Session, token_hash: str) -> dict | None:
-    return get_dict(
+async def get_by_token_hash(session: AsyncSession, token_hash: str) -> dict | None:
+    return await get_dict(
         session,
         select(AccountActivationToken).where(
             AccountActivationToken.token_hash == token_hash
@@ -51,10 +51,10 @@ def get_by_token_hash(session: Session, token_hash: str) -> dict | None:
     )
 
 
-def mark_used(
-    session: Session, token_id: int, used_at: datetime.datetime
+async def mark_used(
+    session: AsyncSession, token_id: int, used_at: datetime.datetime
 ) -> int:
-    result = session.execute(
+    result = await session.execute(
         update(AccountActivationToken)
         .where(AccountActivationToken.id == token_id)
         .values(used_at=used_at)
@@ -62,10 +62,10 @@ def mark_used(
     return result.rowcount
 
 
-def delete_by_email_or_sub(
-    session: Session, email: str, keycloak_sub: str
+async def delete_by_email_or_sub(
+    session: AsyncSession, email: str, keycloak_sub: str
 ) -> int:
-    result = session.execute(
+    result = await session.execute(
         delete(AccountActivationToken).where(
             (AccountActivationToken.email == email)
             | (AccountActivationToken.keycloak_sub == keycloak_sub)

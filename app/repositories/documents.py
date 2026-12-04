@@ -21,14 +21,14 @@ routers/me.py:518-524, 655, 842):
 from __future__ import annotations
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import DocumentView
 from ._common import list_column_dicts
 
 
-def insert(
-    session: Session,
+async def insert(
+    session: AsyncSession,
     email: str,
     lead_id: int | None,
     resource_type: str | None,
@@ -41,14 +41,14 @@ def insert(
         resource_slug=resource_slug,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def list_by_email(
-    session: Session, email: str, limit: int, offset: int
+async def list_by_email(
+    session: AsyncSession, email: str, limit: int, offset: int
 ) -> list[dict]:
-    return list_column_dicts(
+    return await list_column_dicts(
         session,
         select(
             DocumentView.resource_type,
@@ -62,9 +62,9 @@ def list_by_email(
     )
 
 
-def count_by_email(session: Session, email: str) -> int:
+async def count_by_email(session: AsyncSession, email: str) -> int:
     return int(
-        session.scalar(
+        await session.scalar(
             select(func.count())
             .select_from(DocumentView)
             .where(DocumentView.email == email)
@@ -73,8 +73,8 @@ def count_by_email(session: Session, email: str) -> int:
     )
 
 
-def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
-    return list_column_dicts(
+async def list_for_export(session: AsyncSession, email: str, limit: int) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(
             DocumentView.resource_type,
@@ -87,8 +87,8 @@ def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
     )
 
 
-def delete_by_email(session: Session, email: str) -> int:
-    result = session.execute(
+async def delete_by_email(session: AsyncSession, email: str) -> int:
+    result = await session.execute(
         delete(DocumentView).where(DocumentView.email == email)
     )
     return result.rowcount

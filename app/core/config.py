@@ -29,6 +29,10 @@ def _int_env(name: str, default: int) -> int:
 
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
+# Phase 2A: driver async — cả 2 URL dùng scheme ``postgresql+asyncpg://``
+# (xem .env.example + k8s/secret.yaml). URL cũ còn ``+psycopg`` được
+# pg_conn._normalize_url đổi sang +asyncpg kèm cảnh báo, để Secret thật
+# chưa đổi vẫn chạy cho tới khi tran đổi scheme.
 # ACMBASE_URL — Postgres EXTERNAL ngoài cụm, CHỈ phục vụ API v1
 # (facts/aggregates). DECIDED (tran 2026-12-03 23:25):
 # (a) chưa set -> fallback đọc từ DATABASE_URL (biến tùy chọn, KHÔNG

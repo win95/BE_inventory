@@ -17,14 +17,14 @@ Câu SQL gốc (routers/registrations.py:187, routers/me.py:589-590,
 from __future__ import annotations
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import JobApplication
 from ._common import list_column_dicts
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     *,
     job_slug: str,
     name: str,
@@ -48,14 +48,14 @@ def create(
         consent=1 if consent else 0,
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def list_by_email(
-    session: Session, email: str, limit: int, offset: int
+async def list_by_email(
+    session: AsyncSession, email: str, limit: int, offset: int
 ) -> list[dict]:
-    return list_column_dicts(
+    return await list_column_dicts(
         session,
         select(
             JobApplication.id,
@@ -72,8 +72,8 @@ def list_by_email(
     )
 
 
-def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
-    return list_column_dicts(
+async def list_for_export(session: AsyncSession, email: str, limit: int) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(
             JobApplication.job_slug,
@@ -86,16 +86,16 @@ def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
     )
 
 
-def file_paths_by_email(session: Session, email: str) -> list[str]:
+async def file_paths_by_email(session: AsyncSession, email: str) -> list[str]:
     return list(
-        session.scalars(
+        (await session.scalars(
             select(JobApplication.file_path).where(JobApplication.email == email)
-        ).all()
+        )).all()
     )
 
 
-def anonymize_email(session: Session, anon_email: str, email: str) -> int:
-    result = session.execute(
+async def anonymize_email(session: AsyncSession, anon_email: str, email: str) -> int:
+    result = await session.execute(
         update(JobApplication)
         .where(JobApplication.email == email)
         .values(email=anon_email, name="[Đã xoá]", phone=None)

@@ -1,5 +1,11 @@
 """Client Redis dùng chung cho BE (Keycloak cache, rate limit, Data API cache).
 
+Phase 2B: ``redis.asyncio`` — mọi thao tác I/O là ``async def`` (gọi
+sync cũ sẽ chặn event loop). Interface giữ nguyên tên/chữ ký trừ
+``async``: caller ``await rget/rset/rdelete/delete_by_prefix/
+count_by_prefix``; các helper thuần (``key/enabled/available/
+note_failure/warn_throttled/set_test_client``) vẫn sync.
+
 - REDIS_URL rỗng (không đặt) → Redis TẮT: mọi thao tác trả None/False,
   caller dùng fallback trong bộ nhớ (hành vi như trước khi có Redis).
 - Redis chết → fail-open: thao tác trả None/False + log warning (giới
@@ -8,8 +14,11 @@
   kết nối (tránh mỗi request trả 0.5s timeout kết nối khi Redis chết).
 - Key prefix `awing:be:` gắn ở đây — caller truyền key ngắn
   (vd `kcuser:<sub>`, `rl:<key>`, `data:<cache-key>`).
-- Test inject client giả qua `set_test_client()` (stub dict, không cần
-  server thật). Client giả được trả về bất kể REDIS_URL.
+- Test inject client giả qua `set_test_client()` (stub dict async,
+  không cần server thật). Client giả được trả về bất kể REDIS_URL.
+  Stub phải có API async tương thích ``redis.asyncio``: ``get/set/
+  delete`` awaitable, ``scan_iter`` async generator, ``pipeline``
+  trả object có ``execute()`` awaitable.
 
 Redis này là service `redis-be` MỚI trong docker-compose.yml (repo FE),
 KHÁC Redis `redis` của FE (Next Data Cache, allkeys-lru): redis-be chạy
@@ -73,7 +82,7 @@ def get_client():
     if not url:
         return None
     if _client is None or _client_url != url:
-        import redis
+        import redis.asyncio as redis
 
         _client = redis.Redis.from_url(
             url,
@@ -127,7 +136,7 @@ def warn_throttled(kind: str, message: str, *args) -> None:
     _warn_throttled(kind, message, *args)
 
 
-def rget_status(key: str) -> tuple[bool, str | None]:
+async def rget_status(key: str) -> tuple[bool, str | None]:
     """GET có trạng thái: (ok, value).
 
     ok=True nghĩa là Redis trả lời được (value None = miss THẬT — caller
@@ -140,24 +149,24 @@ def rget_status(key: str) -> tuple[bool, str | None]:
         client = get_client()
         if client is None:
             return False, None
-        return True, client.get(_full_key(key))
+        return True, await client.get(_full_key(key))
     except Exception as exc:  # noqa: BLE001 - Redis chết thì fail-open
         _note_failure()
         _warn_throttled("get", "Redis GET %s thất bại: %s", key, exc)
         return False, None
 
 
-def rget(key: str):
+async def rget(key: str):
     """GET key (str) hoặc None khi miss/tắt/lỗi (fail-open)."""
-    return rget_status(key)[1]
+    return (await rget_status(key))[1]
 
 
-def rset(key: str, value: str, ttl: int | None = None) -> bool:
+async def rset(key: str, value: str, ttl: int | None = None) -> bool:
     """SET key (str), TTL giây (None = không hết hạn). False khi tắt/lỗi."""
     if not _available():
         return False
     try:
-        get_client().set(_full_key(key), value, ex=ttl)
+        await get_client().set(_full_key(key), value, ex=ttl)
         return True
     except Exception as exc:  # noqa: BLE001
         _note_failure()
@@ -165,19 +174,19 @@ def rset(key: str, value: str, ttl: int | None = None) -> bool:
         return False
 
 
-def rdelete(*keys: str) -> int:
+async def rdelete(*keys: str) -> int:
     """DEL các key. Trả số key đã xoá (0 khi tắt/lỗi)."""
     if not keys or not _available():
         return 0
     try:
-        return int(get_client().delete(*[_full_key(k) for k in keys]) or 0)
+        return int(await get_client().delete(*[_full_key(k) for k in keys]) or 0)
     except Exception as exc:  # noqa: BLE001
         _note_failure()
         _warn_throttled("delete", "Redis DEL thất bại: %s", exc)
         return 0
 
 
-def delete_by_prefix(prefix: str) -> int:
+async def delete_by_prefix(prefix: str) -> int:
     """Xoá hết key theo prefix (SCAN, không dùng KEYS). Trả số key đã xoá."""
     if not _available():
         return 0
@@ -186,13 +195,13 @@ def delete_by_prefix(prefix: str) -> int:
         pattern = _full_key(prefix) + "*"
         deleted = 0
         batch: list[str] = []
-        for key in client.scan_iter(match=pattern, count=200):
+        async for key in client.scan_iter(match=pattern, count=200):
             batch.append(key)
             if len(batch) >= 500:
-                deleted += int(client.delete(*batch) or 0)
+                deleted += int(await client.delete(*batch) or 0)
                 batch = []
         if batch:
-            deleted += int(client.delete(*batch) or 0)
+            deleted += int(await client.delete(*batch) or 0)
         return deleted
     except Exception as exc:  # noqa: BLE001
         _note_failure()
@@ -200,13 +209,16 @@ def delete_by_prefix(prefix: str) -> int:
         return 0
 
 
-def count_by_prefix(prefix: str) -> int:
+async def count_by_prefix(prefix: str) -> int:
     """Đếm key theo prefix (SCAN). Lỗi → 0 (best-effort)."""
     if not _available():
         return 0
     try:
         client = get_client()
-        return sum(1 for _ in client.scan_iter(match=_full_key(prefix) + "*", count=200))
+        n = 0
+        async for _ in client.scan_iter(match=_full_key(prefix) + "*", count=200):
+            n += 1
+        return n
     except Exception as exc:  # noqa: BLE001
         _note_failure()
         _warn_throttled("count", "Redis COUNT %s thất bại: %s", prefix, exc)

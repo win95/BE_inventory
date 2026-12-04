@@ -16,6 +16,8 @@ import datetime
 import json
 import logging
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from . import db
 from .core.constants import (
     CRM_MAX_ATTEMPTS,
@@ -23,27 +25,26 @@ from .core.constants import (
     CRM_WORKER_BATCH_LIMIT,
     WORKER_INTERVAL_SECONDS,
 )
-from .pg_conn import PgConnection
 from .repositories import crm as crm_repo
 
 logger = logging.getLogger("awing.crm")
 
 
-def queue_lead_sync(conn: PgConnection, lead_id: int, payload: dict) -> int:
+async def queue_lead_sync(session: AsyncSession, lead_id: int, payload: dict) -> int:
     """Đưa lead vào hàng đợi đẩy CRM. Trả job id."""
-    job_id = crm_repo.queue_lead_sync(
-        conn.session, lead_id, json.dumps(payload, ensure_ascii=False)
+    job_id = await crm_repo.queue_lead_sync(
+        session, lead_id, json.dumps(payload, ensure_ascii=False)
     )
-    conn.commit()
+    await session.commit()
     return job_id
 
 
-def queue_outbox(conn: PgConnection, kind: str, ref_id: int, payload: dict) -> int:
+async def queue_outbox(session: AsyncSession, kind: str, ref_id: int, payload: dict) -> int:
     """Đưa một tác vụ CRM/HR chung vào hàng đợi (BE 15-16). Trả job id."""
-    outbox_id = crm_repo.queue_outbox(
-        conn.session, kind, ref_id, json.dumps(payload, ensure_ascii=False)
+    outbox_id = await crm_repo.queue_outbox(
+        session, kind, ref_id, json.dumps(payload, ensure_ascii=False)
     )
-    conn.commit()
+    await session.commit()
     return outbox_id
 
 
@@ -102,7 +103,7 @@ def _send_to_crm(payload: dict) -> None:
     )
 
 
-def _mark_failed(conn: PgConnection, table: str, row, exc: Exception) -> None:
+async def _mark_failed(session: AsyncSession, table: str, row, exc: Exception) -> None:
     attempts = row["attempts"] + 1
     if attempts >= CRM_MAX_ATTEMPTS:
         status = "failed"
@@ -113,8 +114,8 @@ def _mark_failed(conn: PgConnection, table: str, row, exc: Exception) -> None:
             datetime.UTC
         ) + datetime.timedelta(minutes=CRM_RETRY_BACKOFF_BASE_MINUTES**attempts)
     logger.warning("CRM job #%s lỗi (lần %s): %s", row["id"], attempts, exc)
-    crm_repo.mark_failed(
-        conn.session,
+    await crm_repo.mark_failed(
+        session,
         table=table,
         row_id=row["id"],
         attempts=attempts,
@@ -124,31 +125,30 @@ def _mark_failed(conn: PgConnection, table: str, row, exc: Exception) -> None:
     )
 
 
-def _process_due_jobs() -> None:
-    conn = db.connect()
+async def _process_due_jobs() -> None:
+    session = db.connect()
     try:
-        session = conn.session
-        rows = crm_repo.list_due_jobs(session, CRM_WORKER_BATCH_LIMIT)
+        rows = await crm_repo.list_due_jobs(session, CRM_WORKER_BATCH_LIMIT)
         for row in rows:
             try:
                 payload = json.loads(row["payload"])
                 _send_to_crm(payload)
-                crm_repo.mark_job_sent(session, row["id"])
+                await crm_repo.mark_job_sent(session, row["id"])
             except Exception as exc:  # noqa: BLE001 - job lỗi thì retry
-                _mark_failed(conn, "crm_jobs", row, exc)
-            conn.commit()
+                await _mark_failed(session, "crm_jobs", row, exc)
+            await session.commit()
         # Hàng đợi chung BE 15-16 (đăng ký sự kiện, nộp CV) — cùng luật retry.
-        outbox = crm_repo.list_due_outbox(session, CRM_WORKER_BATCH_LIMIT)
+        outbox = await crm_repo.list_due_outbox(session, CRM_WORKER_BATCH_LIMIT)
         for row in outbox:
             try:
                 payload = json.loads(row["payload"])
                 _send_to_outbox(row["kind"], payload)
-                crm_repo.mark_outbox_sent(session, row["id"])
+                await crm_repo.mark_outbox_sent(session, row["id"])
             except Exception as exc:  # noqa: BLE001 - job lỗi thì retry
-                _mark_failed(conn, "crm_outbox", row, exc)
-            conn.commit()
+                await _mark_failed(session, "crm_outbox", row, exc)
+            await session.commit()
     finally:
-        conn.close()
+        await session.close()
 
 
 class CrmWorker:
@@ -159,7 +159,7 @@ class CrmWorker:
     async def _loop(self) -> None:
         while self._running:
             try:
-                _process_due_jobs()
+                await _process_due_jobs()
             except Exception:
                 logger.exception("CRM worker: kỳ xử lý lỗi")
             await asyncio.sleep(WORKER_INTERVAL_SECONDS)

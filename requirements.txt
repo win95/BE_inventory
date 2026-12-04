@@ -14,5 +14,9 @@ redis==8.2.0  # Redis mới `redis-be` (BE + Keycloak cache, rate limit, Data AP
 # commit vào requirements (tran cấm push test). httpx giờ là dep runtime
 # (BE 39 OIDC) nên đã đưa lên trên.
 python-dotenv>=1.0
-SQLAlchemy>=2.0
+SQLAlchemy[asyncio]>=2.0  # [asyncio] = greenlet, bắt buộc cho create_async_engine
+asyncpg==0.32.0  # Phase 2A: driver async cho create_async_engine (SQLAlchemy 2.1.9)
+# psycopg GIỮ LẠI: tests/conftest.py (root) vẫn trỏ DATABASE_URL test
+# bằng scheme postgresql+psycopg — Wave 2B viết lại tests sang async
+# rồi mới xóa dòng này (grep psycopg toàn repo trước khi xóa).
 psycopg[binary]>=3.1

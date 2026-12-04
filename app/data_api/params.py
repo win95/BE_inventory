@@ -9,7 +9,8 @@ from __future__ import annotations
 import datetime
 import re
 
-from .. import db
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from ..core.exceptions import ParamValidationError
 from ..permissions import policy
 from ..repositories import dims_repo
@@ -113,27 +114,26 @@ def normalize_date(value: str | None, *, required: bool = False) -> str | None:
         raise ParamValidationError("INVALID_DATE", "Ngày phải dạng YYYY-MM-DD.") from exc
 
 
-def normalize_province(conn: db.PgConnection, province: str | None) -> str | None:
+async def normalize_province(session: AsyncSession, province: str | None) -> str | None:
     if province is None or not str(province).strip():
         return None
     raw = str(province).strip()
     if len(raw) > _MAX_STR:
         raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
-    session = conn.session
-    if provinces_repo.exists(session, raw):
+    if await provinces_repo.exists(session, raw):
         return raw
-    resolved = provinces_repo.resolve_province(session, raw)
+    resolved = await provinces_repo.resolve_province(session, raw)
     if resolved:
         return resolved
     raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
 
 
-def normalize_venue_type(conn: db.PgConnection, venue_type: str | None) -> str | None:
+async def normalize_venue_type(session: AsyncSession, venue_type: str | None) -> str | None:
     if venue_type is None or not str(venue_type).strip():
         return None
     raw = _check_len(venue_type, "venue_type")
     # Check membership trên superset list_venue_types (qua exists) — không đổi hành vi.
-    if not dims_repo.venue_type_exists(conn.session, raw):
+    if not await dims_repo.venue_type_exists(session, raw):
         raise ParamValidationError("INVALID_VENUE_TYPE", "venue_type không hợp lệ.")
     return raw
 

@@ -11,10 +11,10 @@ import json
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import config
 from ..dependencies.auth import get_session
-from ..pg_conn import PgConnection
 from ..repositories import webhook_events as webhook_events_repo
 from ..revalidate import revalidate_frontend, tag_for_model
 from ..schemas import StrapiWebhookPayload
@@ -23,7 +23,7 @@ router = APIRouter()
 
 
 @router.post("/api/webhooks/strapi")
-async def strapi_webhook(request: Request, conn: PgConnection = Depends(get_session)):
+async def strapi_webhook(request: Request, session: AsyncSession = Depends(get_session)):
     raw = await request.body()
     # Strapi chỉ gửi được header tĩnh (không ký HMAC theo body), nên xác thực
     # bằng `Authorization: Bearer <STRAPI_WEBHOOK_SECRET>` — cms/src/index.ts
@@ -50,8 +50,8 @@ async def strapi_webhook(request: Request, conn: PgConnection = Depends(get_sess
             status_code=400,
             content={"error": {"code": "WEBHOOK_BAD_PAYLOAD", "message": "Payload webhook không đúng định dạng."}},
         )
-    webhook_events_repo.insert(
-        conn.session,
+    await webhook_events_repo.insert(
+        session,
         payload.event,
         payload.model,
         raw.decode("utf-8", "replace"),
@@ -59,9 +59,9 @@ async def strapi_webhook(request: Request, conn: PgConnection = Depends(get_sess
     # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
     # commit sau đó (repo không commit; revalidate chỉ gọi FE) — ghi
     # webhook_events phải persist trước khi revalidate.
-    conn.commit()
+    await session.commit()
     # BE 8: xóa tag cache của Frontend để nội dung mới hiện ngay (không đợi ISR).
     tag = tag_for_model(payload.model)
     if tag:
-        revalidate_frontend(tag)
+        await revalidate_frontend(tag)
     return {"ok": True}

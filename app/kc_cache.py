@@ -70,11 +70,11 @@ def _discovery_ttl() -> int:
     return int(config.KC_DISCOVERY_CACHE_TTL_SECONDS)
 
 
-def _get_json(key: str):
+async def _get_json(key: str):
     """Redis trả lời được → dùng kết quả Redis (miss là miss, KHÔNG đọc
     bộ nhớ — tránh bản cũ trên worker khác chưa bị invalidate). Redis
     tắt/lỗi → đọc fallback bộ nhớ."""
-    ok, raw = redis_client.rget_status(key)
+    ok, raw = await redis_client.rget_status(key)
     if not ok:
         return _mem_get(key)
     if raw is None:
@@ -86,18 +86,18 @@ def _get_json(key: str):
         return None
 
 
-def _set_json(key: str, value: object, ttl_seconds: int) -> None:
+async def _set_json(key: str, value: object, ttl_seconds: int) -> None:
     try:
         raw = json.dumps(value, ensure_ascii=False, default=str)
     except (ValueError, TypeError):
         logger.warning("Cache Keycloak key %s: giá trị không JSON được", key)
         return
-    redis_client.rset(key, raw, ttl=ttl_seconds)
+    await redis_client.rset(key, raw, ttl=ttl_seconds)
     _mem_set(key, value, ttl_seconds)
 
 
-def _delete(key: str) -> None:
-    redis_client.rdelete(key)
+async def _delete(key: str) -> None:
+    await redis_client.rdelete(key)
     _mem_delete(key)
 
 
@@ -111,40 +111,40 @@ def roles_key(sub: str) -> str:
     return f"kcroles:{sub}"
 
 
-def get_profile(sub: str) -> dict | None:
+async def get_profile(sub: str) -> dict | None:
     """Profile user đã cache (Admin representation) hoặc None."""
-    value = _get_json(profile_key(sub))
+    value = await _get_json(profile_key(sub))
     return value if isinstance(value, dict) else None
 
 
-def set_profile(sub: str, user: dict) -> None:
+async def set_profile(sub: str, user: dict) -> None:
     """Nạp profile user vào cache (write-through sau khi đọc/ghi KC)."""
     if isinstance(user, dict) and user.get("id"):
-        _set_json(profile_key(sub), user, _profile_ttl())
+        await _set_json(profile_key(sub), user, _profile_ttl())
 
 
-def invalidate_profile(sub: str) -> None:
+async def invalidate_profile(sub: str) -> None:
     """Xoá profile + roles đã cache (gọi sau mọi ghi lên Keycloak)."""
-    _delete(profile_key(sub))
-    _delete(roles_key(sub))
+    await _delete(profile_key(sub))
+    await _delete(roles_key(sub))
 
 
-def get_roles(sub: str) -> list[str] | None:
+async def get_roles(sub: str) -> list[str] | None:
     """Roles realm đã cache hoặc None (chưa cache)."""
-    value = _get_json(roles_key(sub))
+    value = await _get_json(roles_key(sub))
     return value if isinstance(value, list) else None
 
 
-def set_roles(sub: str, roles: list[str]) -> None:
-    _set_json(roles_key(sub), list(roles), _profile_ttl())
+async def set_roles(sub: str, roles: list[str]) -> None:
+    await _set_json(roles_key(sub), list(roles), _profile_ttl())
 
 
-def profile_enabled(sub: str) -> bool | None:
+async def profile_enabled(sub: str) -> bool | None:
     """User có bị disable không — theo profile đã cache.
 
     True/False khi có profile trong cache; None khi chưa cache (caller
     cho qua — fail-open, không gọi Keycloak chỉ để kiểm tra cờ này)."""
-    profile = get_profile(sub)
+    profile = await get_profile(sub)
     if profile is None:
         return None
     return bool(profile.get("enabled", True))
@@ -152,35 +152,35 @@ def profile_enabled(sub: str) -> bool | None:
 
 # -- Discovery document OIDC ---------------------------------------------
 
-def get_discovery() -> dict | None:
-    value = _get_json("kc-discovery")
+async def get_discovery() -> dict | None:
+    value = await _get_json("kc-discovery")
     return value if isinstance(value, dict) else None
 
 
-def set_discovery(doc: dict) -> None:
+async def set_discovery(doc: dict) -> None:
     if isinstance(doc, dict):
-        _set_json("kc-discovery", doc, _discovery_ttl())
+        await _set_json("kc-discovery", doc, _discovery_ttl())
 
 
 # -- Admin token (client-credentials) -------------------------------------
 
-def get_admin_token() -> str | None:
-    ok, raw = redis_client.rget_status("kc-admin-token")
+async def get_admin_token() -> str | None:
+    ok, raw = await redis_client.rget_status("kc-admin-token")
     if ok:
         return raw or None
     value = _mem_get("kc-admin-token")
     return value if isinstance(value, str) else None
 
 
-def set_admin_token(token: str, ttl_seconds: int) -> None:
+async def set_admin_token(token: str, ttl_seconds: int) -> None:
     if not token or ttl_seconds <= 0:
         return
-    redis_client.rset("kc-admin-token", token, ttl=ttl_seconds)
+    await redis_client.rset("kc-admin-token", token, ttl=ttl_seconds)
     _mem_set("kc-admin-token", token, ttl_seconds)
 
 
-def invalidate_admin_token() -> None:
-    _delete("kc-admin-token")
+async def invalidate_admin_token() -> None:
+    await _delete("kc-admin-token")
 
 
 # -- Denylist: BE JWT đã thu hồi (logout / DELETE) ------------------------
@@ -189,11 +189,11 @@ def revoked_key(jti: str) -> str:
     return f"revoked:{jti}"
 
 
-def is_revoked(jti: str) -> bool:
+async def is_revoked(jti: str) -> bool:
     """jti có trong denylist không. Redis/fallback lỗi → False (fail-open)."""
     if not jti:
         return False
-    _ok, raw = redis_client.rget_status(revoked_key(jti))
+    _ok, raw = await redis_client.rget_status(revoked_key(jti))
     if raw is not None:
         return True
     # Redis trả lời "không có" vẫn kiểm tra thêm bộ nhớ: revoke ghi lúc
@@ -202,9 +202,9 @@ def is_revoked(jti: str) -> bool:
     return _mem_get(revoked_key(jti)) is not None
 
 
-def revoke_jti(jti: str, ttl_seconds: int) -> None:
+async def revoke_jti(jti: str, ttl_seconds: int) -> None:
     """Ghi jti vào denylist tới khi JWT hết hạn (ttl = thời gian còn lại)."""
     if not jti or ttl_seconds <= 0:
         return
-    redis_client.rset(revoked_key(jti), "1", ttl=int(ttl_seconds))
+    await redis_client.rset(revoked_key(jti), "1", ttl=int(ttl_seconds))
     _mem_set(revoked_key(jti), "1", int(ttl_seconds))

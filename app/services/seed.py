@@ -16,7 +16,7 @@ import csv
 import logging
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..repositories import labels as labels_repo
 from ..repositories import provinces as provinces_repo
@@ -35,24 +35,24 @@ def _load_csv(name: str) -> list[dict]:
         return [row for row in csv.DictReader(f) if any((v or "").strip() for v in row.values())]
 
 
-def ensure_seed(session: Session) -> None:
+async def ensure_seed(session: AsyncSession) -> None:
     """Seed bảng lookup từ file dữ liệu (idempotent — ON CONFLICT DO NOTHING)."""
     for row in _load_csv("data_labels.csv"):
-        labels_repo.seed_label(
+        await labels_repo.seed_label(
             session, row["dim"], row["code"], row["label_vi"], row["label_en"]
         )
     for row in _load_csv("province_aliases.csv"):
-        provinces_repo.seed_alias(session, row["alias"], row["province"])
-    normalize_provinces(session)
+        await provinces_repo.seed_alias(session, row["alias"], row["province"])
+    await normalize_provinces(session)
     # Backfill provinces.region từ provinces.csv (chỉ dòng đang NULL).
     for row in _load_csv("provinces.csv"):
         if row.get("region"):
-            provinces_repo.update_region_if_blank(
+            await provinces_repo.update_region_if_blank(
                 session, row["province"], row["region"]
             )
 
 
-def normalize_provinces(session: Session) -> int:
+async def normalize_provinces(session: AsyncSession) -> int:
     """Đưa bảng `provinces` về 34 tỉnh/thành sau sắp xếp 2025 (NQ 202/2025/QH15).
 
     Danh sách chuẩn = scripts/data/provinces.csv. Dòng tên cũ (vd "Binh
@@ -66,18 +66,18 @@ def normalize_provinces(session: Session) -> int:
     if not canonical:
         return 0
     merged = 0
-    rows = provinces_repo.list_all(session)
+    rows = await provinces_repo.list_all(session)
     for row in rows:
         prov, level, venues = row["province"], row["level"], row["venues"]
         if prov in canonical:
             continue
         target = None
-        hit = provinces_repo.get_alias_target(session, prov.strip().lower())
+        hit = await provinces_repo.get_alias_target(session, prov.strip().lower())
         if hit:
             target = hit
         else:
             want = norm(prov)
-            for alias_row in provinces_repo.list_aliases(session):
+            for alias_row in await provinces_repo.list_aliases(session):
                 if norm(alias_row["alias"]) == want:
                     target = alias_row["province"]
                     break
@@ -85,15 +85,15 @@ def normalize_provinces(session: Session) -> int:
             logger.warning("[DATA_API_PROVINCE] không map được tỉnh cũ %r — giữ nguyên.", prov)
             continue
         src = canonical[target]
-        provinces_repo.upsert_province(
+        await provinces_repo.upsert_province(
             session, target, int(src.get("level") or 1), 0, src.get("region") or None
         )
-        provinces_repo.merge_into(session, target, int(venues or 0), int(level or 1))
-        provinces_repo.delete_province(session, prov)
+        await provinces_repo.merge_into(session, target, int(venues or 0), int(level or 1))
+        await provinces_repo.delete_province(session, prov)
         logger.info("[DATA_API_PROVINCE] gộp %r -> %r (venues %s).", prov, target, venues)
         merged += 1
     for prov, row in canonical.items():
-        provinces_repo.upsert_province(
+        await provinces_repo.upsert_province(
             session,
             prov,
             int(row.get("level") or 1),

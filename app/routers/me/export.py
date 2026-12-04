@@ -11,6 +11,7 @@ import json
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ... import db
 from ...core.errors import error_response as _error
@@ -31,21 +32,20 @@ from ._common import (
 router = APIRouter()
 
 
-def _export_aggregate(
-    conn: db.PgConnection, identity: Identity, account_type: str = "prospect"
+async def _export_aggregate(
+    session: AsyncSession, identity: Identity, account_type: str = "prospect"
 ) -> dict:
     """Tổng hợp toàn bộ dữ liệu cá nhân (NĐ 13): hồ sơ, đồng ý, view,
     lịch sử, tài liệu, đăng ký, hồ sơ ứng tuyển, newsletter."""
     email_norm = (identity.email or "").strip().lower()
-    session = conn.session
-    profile = _profile(conn, identity, account_type)
-    consents = consents_repo.list_by_email(session, email_norm, _EXPORT_LIST_CAP)
-    views = views_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
-    history = access_log_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
-    documents = documents_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
-    registrations = events_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
-    applications = jobs_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
-    newsletter = newsletter_repo.get_by_email(session, email_norm)
+    profile = await _profile(session, identity, account_type)
+    consents = await consents_repo.list_by_email(session, email_norm, _EXPORT_LIST_CAP)
+    views = await views_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
+    history = await access_log_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
+    documents = await documents_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
+    registrations = await events_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
+    applications = await jobs_repo.list_for_export(session, email_norm, _EXPORT_LIST_CAP)
+    newsletter = await newsletter_repo.get_by_email(session, email_norm)
     return {
         "exportedAt": datetime.datetime.now(datetime.UTC).isoformat(),
         "account": profile,
@@ -91,17 +91,17 @@ def _export_aggregate(
 
 
 @router.get("/v1/me/export")
-def export_me(
+async def export_me(
     request: Request,
     format: str = Query("json"),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
-    identity, err = require_account(request, conn)
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
     if format not in ("json", "csv"):
         return _error(400, "INVALID_FORMAT", "format chỉ nhận json|csv.")
-    data = _export_aggregate(conn, identity, _account_type_from_request(request))
+    data = await _export_aggregate(session, identity, _account_type_from_request(request))
     if format == "json":
         return data
     # CSV phẳng: section, field, value (tối đa _EXPORT_LIST_CAP dòng/nhóm).

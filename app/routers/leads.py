@@ -22,14 +22,13 @@ import logging
 import secrets
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import accounts_service, crm, email, otp, rate_limit, turnstile
 from ..core import config
 from ..core.errors import error_response as _error
 from ..dependencies.auth import check_lead_token, get_session
 from ..dependencies.rate_limit import check_rate_limit
-from ..pg_conn import PgConnection
 from ..repositories import consents as consents_repo
 from ..repositories import contacts as contacts_repo
 from ..repositories import leads as leads_repo
@@ -51,32 +50,32 @@ router = APIRouter()
 MAX_RESENDS_PER_DAY = 5
 
 
-def _log_consents(
-    session: Session,
+async def _log_consents(
+    session: AsyncSession,
     lead_id: int,
     contact: bool,
     marketing: bool,
     email: str | None = None,
 ) -> None:
     for purpose, granted in (("contact", contact), ("marketing", marketing)):
-        consents_repo.insert_lead_consent(session, lead_id, purpose, granted)
+        await consents_repo.insert_lead_consent(session, lead_id, purpose, granted)
     # R2-3: từ R2, mọi ghi consent mới (cả lead lẫn user) vào bảng consents
     # hợp nhất (key email) — trạng thái đồng ý của một người là một.
     if email:
         for purpose, granted in (("contact", contact), ("marketing", marketing)):
-            consents_repo.insert(session, email, purpose, granted, source="lead_form")
+            await consents_repo.insert(session, email, purpose, granted, source="lead_form")
 
 
 @router.post("/api/leads", status_code=201)
-def post_lead(
+async def post_lead(
     payload: LeadPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     # BE 40c fix (M6): email đã xoá tài khoản thì từ chối ngay — không
     # tạo lead mới, không gửi OTP, không đẩy CRM, không ghi consents.
     # Xoá là cuối cùng (NĐ 13); kiểm tra trước cả rate limit/Turnstile.
-    if accounts_service.is_email_deleted(conn, payload.email):
+    if await accounts_service.is_email_deleted(session, payload.email):
         return _error(
             403,
             "EMAIL_DELETED",
@@ -84,11 +83,11 @@ def post_lead(
         )
     # Giới hạn theo email (xem app/rate_limit.py): sau BFF mọi request đều
     # qua proxy Next.js nên giới hạn theo IP thành giới hạn chung toàn site.
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         rate_limit.email_key(payload.email), config.LEAD_RATE_LIMIT_PER_MINUTE
     ):
         return resp
-    turnstile_ok = turnstile.verify_turnstile_token(
+    turnstile_ok = await turnstile.verify_turnstile_token(
         payload.turnstileToken, rate_limit.client_ip(request)
     )
     if not turnstile_ok:
@@ -97,11 +96,11 @@ def post_lead(
     utm_json = json.dumps(payload.utm or {}, ensure_ascii=False)
     # Chống trùng: email chưa xác thực trong 10 phút thì dùng lại lead cũ
     # (cập nhật thông tin + gửi mã mới) thay vì tạo lead trùng.
-    existing = leads_repo.get_recent_unverified_by_email(conn.session, payload.email)
+    existing = await leads_repo.get_recent_unverified_by_email(session, payload.email)
     if existing:
         lead_id = existing["id"]
-        leads_repo.update_duplicate(
-            conn.session,
+        await leads_repo.update_duplicate(
+            session,
             lead_id,
             name=payload.name,
             phone=payload.phone,
@@ -120,8 +119,8 @@ def post_lead(
             turnstile_checked=turnstile_ok,
         )
     else:
-        lead_id = leads_repo.create(
-            conn.session,
+        lead_id = await leads_repo.create(
+            session,
             name=payload.name,
             email=payload.email,
             phone=payload.phone,
@@ -139,8 +138,8 @@ def post_lead(
             utm=utm_json,
             turnstile_checked=turnstile_ok,
         )
-    _log_consents(
-        conn.session,
+    await _log_consents(
+        session,
         lead_id,
         payload.consentContact,
         payload.consentMarketing,
@@ -148,19 +147,19 @@ def post_lead(
     )
     # Không commit ở đây: otp.create_otp() commit ngay sau, cùng session
     # nên mọi ghi trên (lead + consents) được persist cùng lúc.
-    code = otp.create_otp(conn, lead_id)
+    code = await otp.create_otp(session, lead_id)
     otp_sent = email.send_otp_email(payload.email, code, payload.language)
     return {"leadId": lead_id, "otpSent": otp_sent}
 
 
 @router.post("/api/leads/{lead_id}/verify")
-def verify_lead(
+async def verify_lead(
     lead_id: int,
     payload: OtpVerifyPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    lead = leads_repo.get_by_id(conn.session, lead_id)
+    lead = await leads_repo.get_by_id(session, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     # BE 40c fix (M6): email đã xoá thì từ chối TRƯỚC khi kiểm tra OTP —
@@ -168,11 +167,11 @@ def verify_lead(
     # cả theo sub đã convert: sau DELETE, lead row bị ẩn danh hoá (email
     # thành deleted-…@anonymized.local) nên check theo email không còn
     # khớp, nhưng tombstone vẫn giữ keycloak_sub.
-    if accounts_service.is_email_deleted(
-        conn, lead["email"]
+    if await accounts_service.is_email_deleted(
+        session, lead["email"]
     ) or (
         lead["converted_keycloak_sub"]
-        and accounts_service.is_sub_deleted(conn, lead["converted_keycloak_sub"])
+        and await accounts_service.is_sub_deleted(session, lead["converted_keycloak_sub"])
     ):
         return _error(
             403,
@@ -182,7 +181,7 @@ def verify_lead(
     # Giới hạn đoán mã OTP 5/phút/lead (như các endpoint auth khác) —
     # lead_id tăng dần nên không giới hạn theo IP/email; OTP tự thân
     # cũng khoá sau nhiều lần sai, đây là lớp HTTP chặn trước.
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         f"otp-verify:lead:{lead_id}",
         config.LOGIN_RATE_LIMIT_PER_MINUTE,
         message="Thử quá nhanh, thử lại sau 1 phút.",
@@ -195,7 +194,7 @@ def verify_lead(
     # của họ. Lead đã xác thực mà mất token thì dùng /resend để nhận mã
     # mới (resend cho phép lead đã xác thực) rồi verify lại như thường.
     was_verified = bool(lead["verified"])
-    status, attempts_left = otp.verify_otp(conn, lead_id, payload.code)
+    status, attempts_left = await otp.verify_otp(session, lead_id, payload.code)
     if status == "wrong":
         return _error(
             400,
@@ -215,17 +214,17 @@ def verify_lead(
     # sang đã xác thực. Lead đã xác thực verify lại (để cấp token mới)
     # thì không ghi CRM lần nữa.
     if not was_verified:
-        leads_repo.mark_verified(conn.session, lead_id)
+        await leads_repo.mark_verified(session, lead_id)
         # Commit ở đây là có chủ đích (ngoại lệ D-3): cờ verified phải
         # persist ngay cả khi queue_lead_sync() dưới đây lỗi (lỗi đó chỉ
         # được log, verify vẫn trả 200 như code cũ đã commit trước khi
         # queue). Bỏ commit này thì lỗi CRM sẽ làm mất cờ verified.
-        conn.commit()
+        await session.commit()
         # Chỉ lead đã xác thực mới vào CRM (BE 14). Đẩy vào hàng đợi lỗi
         # thì chỉ ghi log — lead đã xác thực rồi, không được trả 500 giả.
         try:
-            crm.queue_lead_sync(
-                conn,
+            await crm.queue_lead_sync(
+                session,
                 lead_id,
                 {
                     "lead_id": lead_id,
@@ -255,24 +254,24 @@ def verify_lead(
         # thực xong (đã chứng minh sở hữu email). Lỗi pipeline KHÔNG làm
         # verify fail: hàm tự log + trả None, và đây bọc thêm try/except.
         try:
-            accounts_service.run_account_pipeline(conn, lead_id)
+            await accounts_service.run_account_pipeline(session, lead_id)
         except Exception:
             logger.exception("Pipeline tạo tài khoản cho lead %s thất bại", lead_id)
     return {"verified": True, "leadToken": issue_lead_token(lead_id)}
 
 
 @router.post("/api/leads/{lead_id}/resend")
-def resend_lead_otp(
+async def resend_lead_otp(
     lead_id: int,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    lead = leads_repo.get_by_id(conn.session, lead_id)
+    lead = await leads_repo.get_by_id(session, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     # Lead đã xác thực vẫn được gửi mã mới: đó là cách duy nhất để cấp
     # lại token khi token cũ hết hạn (verify luôn yêu cầu OTP hợp lệ).
     # Cooldown 60s + tối đa 5 mã/ngày vẫn áp dụng như lead chưa xác thực.
-    last = otp.last_otp_created_at(conn, lead_id)
+    last = await otp.last_otp_created_at(session, lead_id)
     if last is not None:
         elapsed = (
             datetime.datetime.now(datetime.UTC) - last
@@ -288,23 +287,23 @@ def resend_lead_otp(
                     )
                 },
             )
-    if otp.otp_count_today(conn, lead_id) >= MAX_RESENDS_PER_DAY:
+    if await otp.otp_count_today(session, lead_id) >= MAX_RESENDS_PER_DAY:
         return _error(429, "RESEND_LIMIT", "Đã gửi tối đa 5 mã hôm nay.")
-    code = otp.create_otp(conn, lead_id)
+    code = await otp.create_otp(session, lead_id)
     email.send_otp_email(lead["email"], code, lead["language"] or "vi")
     return {"sent": True}
 
 
 @router.patch("/api/leads/{lead_id}")
-def patch_lead(
+async def patch_lead(
     lead_id: int,
     payload: LeadProfilePayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     if not check_lead_token(request, lead_id):
         return _error(401, "LEAD_TOKEN_INVALID", "Token lead không hợp lệ.")
-    lead = leads_repo.get_by_id(conn.session, lead_id)
+    lead = await leads_repo.get_by_id(session, lead_id)
     if lead is None:
         return _error(404, "LEAD_NOT_FOUND", "Không tìm thấy lead này.")
     # R2-3 (BE 40; BE 40c: link bằng Keycloak sub): lead đã chuyển thành
@@ -329,30 +328,30 @@ def patch_lead(
         updates["consent_marketing"] = 1 if payload.consentMarketing else 0
     if updates:
         # PATCH động qua Core update + whitelist cột (D-10) trong repo.
-        leads_repo.patch(conn.session, lead_id, updates)
+        await leads_repo.patch(session, lead_id, updates)
     if payload.consentMarketing is not None:
-        consents_repo.insert_lead_consent(
-            conn.session, lead_id, "marketing", payload.consentMarketing
+        await consents_repo.insert_lead_consent(
+            session, lead_id, "marketing", payload.consentMarketing
         )
     # Commit ở đây là có chủ đích (ngoại lệ D-3): handler này không gọi
     # service nào commit sau đó (repo không commit) nên router giữ
     # transaction boundary; trích service là follow-up sau Phase 1.
-    conn.commit()
+    await session.commit()
     return {"ok": True}
 
 
 @router.post("/api/contact", status_code=201)
-def post_contact(
+async def post_contact(
     payload: ContactPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         rate_limit.email_key(payload.email), config.CONTACT_RATE_LIMIT_PER_MINUTE
     ):
         return resp
-    contacts_repo.create(
-        conn.session,
+    await contacts_repo.create(
+        session,
         type=payload.type,
         name=payload.name,
         email=payload.email,
@@ -361,38 +360,38 @@ def post_contact(
     )
     # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
     # commit sau đó (repo không commit) — xem ghi chú ở patch_lead.
-    conn.commit()
+    await session.commit()
     return {"ok": True}
 
 
 @router.post("/api/newsletter", status_code=202)
-def post_newsletter(
+async def post_newsletter(
     payload: NewsletterPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         rate_limit.email_key(payload.email), config.NEWSLETTER_RATE_LIMIT_PER_MINUTE
     ):
         return resp
     # BE 17 — double opt-in: email mới / đang chờ đều nhận link xác nhận
     # (token chỉ lưu dạng hash, hết hạn sau 7 ngày); đã xác nhận rồi thì
     # không gửi lại. Xác nhận qua GET /api/newsletter/confirm?token=...
-    row = newsletter_repo.get_by_email(conn.session, payload.email)
+    row = await newsletter_repo.get_by_email(session, payload.email)
     if row is not None and row["status"] == "confirmed":
         return {"subscribed": True, "confirmed": True}
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     if row is None:
-        newsletter_repo.create_pending(
-            conn.session, payload.email, payload.locale, token_hash
+        await newsletter_repo.create_pending(
+            session, payload.email, payload.locale, token_hash
         )
     else:
-        newsletter_repo.refresh_token(
-            conn.session, row["id"], payload.locale, token_hash
+        await newsletter_repo.refresh_token(
+            session, row["id"], payload.locale, token_hash
         )
     # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
     # commit sau đó (repo không commit) — xem ghi chú ở patch_lead.
-    conn.commit()
+    await session.commit()
     email.send_newsletter_confirm(payload.email, token, payload.locale)
     return {"subscribed": True, "confirmed": False}

@@ -8,12 +8,14 @@ Strapi thẳng vào Next.js vì payload Strapi không mang secret/tag dạng nà
 Không bao giờ raise khi revalidate lỗi: webhook vẫn trả 200 (Strapi khỏi
 retry vô ích) và SSE content-updated đã đẩy nên Frontend vẫn fetch lại;
 lỗi chỉ ghi log để theo dõi.
+
+Phase 2B: async — gọi FE qua ``httpx.AsyncClient`` (timeout 10s giữ
+nguyên), không còn ``urllib`` chặn event loop.
 """
 
-import json
 import logging
-import urllib.error
-import urllib.request
+
+import httpx
 
 from .core import config
 from .core.constants import URLLIB_TIMEOUT_SECONDS
@@ -50,23 +52,21 @@ def tag_for_model(model: str | None) -> str | None:
     return f"strapi:{collection}"
 
 
-def revalidate_frontend(tag: str) -> bool:
+async def revalidate_frontend(tag: str) -> bool:
     """Gọi POST /api/revalidate của Frontend. Trả True khi 2xx."""
     if not config.REVALIDATE_SECRET:
         logger.info("revalidate: bỏ qua (chưa có REVALIDATE_SECRET)")
         return False
     url = f"{config.FRONTEND_URL}/api/revalidate"
-    body = json.dumps({"secret": config.REVALIDATE_SECRET, "tag": tag}).encode()
-    req = urllib.request.Request(
-        url, data=body, headers={"Content-Type": "application/json"}, method="POST"
-    )
+    body = {"secret": config.REVALIDATE_SECRET, "tag": tag}
     try:
-        with urllib.request.urlopen(req, timeout=URLLIB_TIMEOUT_SECONDS) as res:
-            ok = 200 <= res.status < 300
-            logger.info("revalidate: %s -> %s", tag, res.status)
-            return ok
-    except urllib.error.HTTPError as e:
-        logger.warning("revalidate: %s -> HTTP %s", tag, e.code)
+        async with httpx.AsyncClient(timeout=URLLIB_TIMEOUT_SECONDS, trust_env=False) as client:
+            resp = await client.post(url, json=body)
+        ok = 200 <= resp.status_code < 300
+        logger.info("revalidate: %s -> %s", tag, resp.status_code)
+        return ok
+    except httpx.HTTPStatusError as e:
+        logger.warning("revalidate: %s -> HTTP %s", tag, e.response.status_code)
         return False
     except Exception as e:  # noqa: BLE001 - lỗi mạng thì chỉ log
         logger.warning("revalidate: %s -> lỗi %s", tag, e)

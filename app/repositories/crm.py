@@ -23,7 +23,7 @@ from __future__ import annotations
 import datetime
 
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import CrmJob, CrmOutbox
 from ._common import list_dicts, utcnow
@@ -34,24 +34,24 @@ DUE_LIMIT = 20
 _FAILED_TABLES = {"crm_jobs": CrmJob, "crm_outbox": CrmOutbox}
 
 
-def queue_lead_sync(session: Session, lead_id: int, payload_json: str) -> int:
+async def queue_lead_sync(session: AsyncSession, lead_id: int, payload_json: str) -> int:
     obj = CrmJob(lead_id=lead_id, payload=payload_json)
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def queue_outbox(
-    session: Session, kind: str, ref_id: int, payload_json: str
+async def queue_outbox(
+    session: AsyncSession, kind: str, ref_id: int, payload_json: str
 ) -> int:
     obj = CrmOutbox(kind=kind, ref_id=ref_id, payload=payload_json)
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def list_due_jobs(session: Session, limit: int = DUE_LIMIT) -> list[dict]:
-    return list_dicts(
+async def list_due_jobs(session: AsyncSession, limit: int = DUE_LIMIT) -> list[dict]:
+    return await list_dicts(
         session,
         select(CrmJob)
         .where(CrmJob.status == "pending", CrmJob.next_retry_at <= utcnow())
@@ -60,8 +60,8 @@ def list_due_jobs(session: Session, limit: int = DUE_LIMIT) -> list[dict]:
     )
 
 
-def list_due_outbox(session: Session, limit: int = DUE_LIMIT) -> list[dict]:
-    return list_dicts(
+async def list_due_outbox(session: AsyncSession, limit: int = DUE_LIMIT) -> list[dict]:
+    return await list_dicts(
         session,
         select(CrmOutbox)
         .where(CrmOutbox.status == "pending", CrmOutbox.next_retry_at <= utcnow())
@@ -70,8 +70,8 @@ def list_due_outbox(session: Session, limit: int = DUE_LIMIT) -> list[dict]:
     )
 
 
-def mark_job_sent(session: Session, job_id: int) -> int:
-    result = session.execute(
+async def mark_job_sent(session: AsyncSession, job_id: int) -> int:
+    result = await session.execute(
         update(CrmJob)
         .where(CrmJob.id == job_id)
         .values(status="sent", updated_at=utcnow())
@@ -79,8 +79,8 @@ def mark_job_sent(session: Session, job_id: int) -> int:
     return result.rowcount
 
 
-def mark_outbox_sent(session: Session, outbox_id: int) -> int:
-    result = session.execute(
+async def mark_outbox_sent(session: AsyncSession, outbox_id: int) -> int:
+    result = await session.execute(
         update(CrmOutbox)
         .where(CrmOutbox.id == outbox_id)
         .values(status="sent", updated_at=utcnow())
@@ -88,8 +88,8 @@ def mark_outbox_sent(session: Session, outbox_id: int) -> int:
     return result.rowcount
 
 
-def mark_failed(
-    session: Session,
+async def mark_failed(
+    session: AsyncSession,
     *,
     table: str,
     row_id: int,
@@ -106,7 +106,7 @@ def mark_failed(
     model = _FAILED_TABLES.get(table)
     if model is None:
         raise ValueError(f"Bảng CRM không hỗ trợ: {table!r}")
-    result = session.execute(
+    result = await session.execute(
         update(model)
         .where(model.id == row_id)
         .values(

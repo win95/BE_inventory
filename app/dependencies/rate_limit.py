@@ -16,7 +16,7 @@ from .. import rate_limit as _rate_limit_impl
 from ..core.errors import error_response
 
 
-def check_rate_limit(
+async def check_rate_limit(
     key: str,
     limit: int,
     window_seconds: int = 60,
@@ -28,7 +28,7 @@ def check_rate_limit(
     nhanh...", "Đăng nhập quá nhanh...") — contract, không thống nhất
     thành một message chung.
     """
-    if _rate_limit_impl.limited(key, limit, window_seconds):
+    if await _rate_limit_impl.limited(key, limit, window_seconds):
         return error_response(429, "RATE_LIMITED", message)
     return None
 
@@ -45,7 +45,7 @@ def rate_limit_dependency(
     (IP/lead/user) thì handler tự gọi ``check_rate_limit`` với key đã tính.
     """
 
-    def _dependency() -> JSONResponse | None:
-        return check_rate_limit(key, limit, window_seconds, message)
+    async def _dependency() -> JSONResponse | None:
+        return await check_rate_limit(key, limit, window_seconds, message)
 
     return _dependency

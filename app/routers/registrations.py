@@ -7,6 +7,7 @@ lặp CRM, BE 14); quét virus CV chỉ ghi log (chưa có ClamAV — xem ghi ch
 trong _fake_virus_scan).
 """
 
+import asyncio
 import datetime
 import hashlib
 import logging
@@ -15,13 +16,13 @@ import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import crm, email, ics, rate_limit
 from ..core import config
 from ..core.errors import error_response as _error
 from ..dependencies.auth import get_session
 from ..dependencies.rate_limit import check_rate_limit
-from ..pg_conn import PgConnection
 from ..repositories import events as events_repo
 from ..repositories import jobs as jobs_repo
 from ..repositories import newsletter as newsletter_repo
@@ -46,15 +47,15 @@ def _fake_virus_scan(path: Path, size: int) -> None:
 
 
 @router.post("/api/events/{event_slug}/register", status_code=201)
-def register_event(
+async def register_event(
     event_slug: str,
     payload: EventRegistrationPayload,
     request: Request,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     if not _SLUG_RE.match(event_slug):
         return _error(400, "EVENT_NOT_FOUND", "Không tìm thấy sự kiện này.")
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         rate_limit.email_key(payload.email),
         config.EVENT_REGISTER_RATE_LIMIT_PER_MINUTE,
     ):
@@ -62,11 +63,11 @@ def register_event(
     if not payload.consent:
         return _error(400, "CONSENT_REQUIRED", "Cần đồng ý xử lý dữ liệu để đăng ký.")
     # Chống trùng: cùng email + sự kiện trong 24h thì trả lại đăng ký cũ.
-    existing = events_repo.find_recent(conn.session, event_slug, payload.email)
+    existing = await events_repo.find_recent(session, event_slug, payload.email)
     if existing:
         return {"registrationId": existing["id"], "registered": True, "duplicate": True}
-    reg_id = events_repo.create(
-        conn.session,
+    reg_id = await events_repo.create(
+        session,
         event_slug=event_slug,
         event_title=payload.eventTitle,
         name=payload.name,
@@ -81,7 +82,7 @@ def register_event(
     # trước khi gửi email + queue CRM (code cũ commit ngay sau INSERT);
     # queue_outbox() ở cuối chỉ commit trên đường thành công, lỗi queue
     # không được làm mất đăng ký đã ghi + email đã gửi.
-    conn.commit()
+    await session.commit()
     title = payload.eventTitle or event_slug
     ics_text = (
         ics.build_ics(
@@ -102,8 +103,8 @@ def register_event(
         ics=ics_text,
         locale=payload.locale,
     )
-    crm.queue_outbox(
-        conn,
+    await crm.queue_outbox(
+        session,
         "event_registration",
         reg_id,
         {
@@ -130,7 +131,7 @@ async def apply_job(
     consent: str = Form(default="false"),
     locale: str = Form(default="vi"),
     file: UploadFile = File(...),
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     if not _SLUG_RE.match(job_slug):
         return _error(400, "JOB_NOT_FOUND", "Không tìm thấy vị trí này.")
@@ -138,7 +139,7 @@ async def apply_job(
         return _error(400, "CONSENT_REQUIRED", "Cần đồng ý xử lý dữ liệu để nộp hồ sơ.")
     if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email_address):
         return _error(422, "INVALID_EMAIL", "Email không hợp lệ.")
-    if resp := check_rate_limit(
+    if resp := await check_rate_limit(
         rate_limit.email_key(email_address), config.CV_APPLY_RATE_LIMIT_PER_MINUTE
     ):
         return resp
@@ -177,11 +178,11 @@ async def apply_job(
     upload_dir.mkdir(parents=True, exist_ok=True)
     stored_name = f"{uuid.uuid4().hex}{ext}"
     stored_path = upload_dir / stored_name
-    stored_path.write_bytes(content)
+    await asyncio.to_thread(stored_path.write_bytes, content)
     _fake_virus_scan(stored_path, len(content))
     try:
-        app_id = jobs_repo.create(
-            conn.session,
+        app_id = await jobs_repo.create(
+            session,
             job_slug=job_slug,
             name=name,
             email=email_address,
@@ -196,7 +197,7 @@ async def apply_job(
         # Commit ở đây là có chủ đích (ngoại lệ D-3): hồ sơ phải persist
         # trước khi gửi email + queue CRM (code cũ commit ngay sau
         # INSERT); lỗi queue/email sau đó không được làm mất hồ sơ.
-        conn.commit()
+        await session.commit()
     except Exception:
         # Insert lỗi thì xóa file vừa ghi — không để file mồ côi trên đĩa.
         stored_path.unlink(missing_ok=True)
@@ -204,8 +205,8 @@ async def apply_job(
     email.send_job_application_notice(
         email_address, job_slug=job_slug, name=name, locale=locale
     )
-    crm.queue_outbox(
-        conn,
+    await crm.queue_outbox(
+        session,
         "job_application",
         app_id,
         {
@@ -222,15 +223,15 @@ async def apply_job(
 
 
 @router.get("/api/newsletter/confirm")
-def confirm_newsletter(
+async def confirm_newsletter(
     token: str,
-    conn: PgConnection = Depends(get_session),
+    session: AsyncSession = Depends(get_session),
 ):
     """Xác nhận double opt-in (BE 17): token trong email → confirmed."""
     if not token:
         return _error(400, "TOKEN_INVALID", "Liên kết xác nhận không hợp lệ.")
     token_hash = hashlib.sha256(token.encode()).hexdigest()
-    row = newsletter_repo.get_by_token_hash(conn.session, token_hash)
+    row = await newsletter_repo.get_by_token_hash(session, token_hash)
     if row is None:
         return _error(400, "TOKEN_INVALID", "Liên kết xác nhận không hợp lệ.")
     if row["status"] == "confirmed":
@@ -249,8 +250,8 @@ def confirm_newsletter(
             days=config.NEWSLETTER_CONFIRM_TTL_DAYS
         ):
             return _error(400, "TOKEN_EXPIRED", "Liên kết đã hết hạn. Đăng ký lại để nhận link mới.")
-    newsletter_repo.confirm(conn.session, row["id"])
+    await newsletter_repo.confirm(session, row["id"])
     # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
     # commit sau đó (repo không commit) — xem ghi chú ở leads.patch_lead.
-    conn.commit()
+    await session.commit()
     return {"confirmed": True, "email": row["email"]}

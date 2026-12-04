@@ -31,6 +31,7 @@ import time
 from pathlib import Path as _Path
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ... import access_log, db, kc_cache, keycloak_admin
 from ...core import config
@@ -59,54 +60,53 @@ router = APIRouter()
 
 
 @router.delete("/v1/me")
-def delete_me(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
+async def delete_me(request: Request, session: AsyncSession = Depends(db.get_app_session)):
     """Xoá tài khoản (NĐ 13): ẩn danh hoá dữ liệu BE + xoá user Keycloak."""
-    identity, err = require_account(request, conn, allow_tombstone=True)
+    identity, err = await require_account(request, session, allow_tombstone=True)
     if err is not None:
         return err
     keycloak_sub = identity.keycloak_sub
     email_norm = (identity.email or "").strip().lower()
-    lead = _lead_for_identity(conn, identity)
+    lead = await _lead_for_identity(session, identity)
     lead_id = lead["id"] if lead else None
-    session = conn.session
-    already_deleted = deleted_accounts_repo.is_sub_deleted(session, keycloak_sub)
+    already_deleted = await deleted_accounts_repo.is_sub_deleted(session, keycloak_sub)
     anon = (
         "deleted-"
         + hashlib.sha256(f"{keycloak_sub}:{email_norm}:{config.JWT_SECRET}".encode()).hexdigest()[:16]
         + "@anonymized.local"
     )
     # Thu thập file cá nhân để xoá sau commit (CV + file export).
-    cv_files = jobs_repo.file_paths_by_email(session, email_norm)
-    export_files = export_jobs_repo.file_paths_by_owner(session, email_norm)
+    cv_files = await jobs_repo.file_paths_by_email(session, email_norm)
+    export_files = await export_jobs_repo.file_paths_by_owner(session, email_norm)
     try:
-        deleted_accounts_repo.insert_tombstone(session, keycloak_sub, email_norm)
+        await deleted_accounts_repo.insert_tombstone(session, keycloak_sub, email_norm)
         # Lead: name/phone/company là NOT NULL (schema R1) nên ẩn danh
         # bằng placeholder, không NULL được. Ẩn danh TẤT CẢ row theo
         # email (kể cả lead chưa convert) + row đã convert theo sub
         # (phòng khi email row lệch case so với token).
         # message = '' (không NULL): DB tạo từ schema cũ có leads.message
         # NOT NULL (xem db.py migrate) — NULL làm DELETE 500 IntegrityError.
-        leads_repo.anonymize_for_delete(session, anon, email_norm, keycloak_sub)
+        await leads_repo.anonymize_for_delete(session, anon, email_norm, keycloak_sub)
         # Token kích hoạt còn lại (chưa dùng/hết hạn) phải xoá — không để
         # link kích hoạt cũ sống sau khi tài khoản đã xoá.
-        activation_tokens_repo.delete_by_email_or_sub(session, email_norm, keycloak_sub)
-        grants_repo.delete_by_email(session, email_norm)
-        views_repo.delete_by_email(session, email_norm)
-        access_log_repo.delete_by_email(session, email_norm)
-        documents_repo.delete_by_email(session, email_norm)
-        consents_repo.anonymize_email(session, anon, email_norm)
-        newsletter_repo.anonymize_email(session, anon, email_norm)
+        await activation_tokens_repo.delete_by_email_or_sub(session, email_norm, keycloak_sub)
+        await grants_repo.delete_by_email(session, email_norm)
+        await views_repo.delete_by_email(session, email_norm)
+        await access_log_repo.delete_by_email(session, email_norm)
+        await documents_repo.delete_by_email(session, email_norm)
+        await consents_repo.anonymize_email(session, anon, email_norm)
+        await newsletter_repo.anonymize_email(session, anon, email_norm)
         # Mỗi bảng có NOT NULL khác nhau nên viết riêng, không dùng vòng lặp:
         # event/job: name NOT NULL, phone nullable; contact: name/phone/
         # message đều NOT NULL (message là nội dung cá nhân → xoá trắng).
-        events_repo.anonymize_email(session, anon, email_norm)
-        jobs_repo.anonymize_email(session, anon, email_norm)
-        contacts_repo.anonymize_email(session, anon, email_norm)
-        export_jobs_repo.delete_by_owner(session, email_norm)
+        await events_repo.anonymize_email(session, anon, email_norm)
+        await jobs_repo.anonymize_email(session, anon, email_norm)
+        await contacts_repo.anonymize_email(session, anon, email_norm)
+        await export_jobs_repo.delete_by_owner(session, email_norm)
         # CRM chỉ nhận 1 lần DELETE: retry (tombstone đã có từ lần trước)
         # thì bỏ qua, tránh gửi trùng.
         if not already_deleted:
-            crm_repo.queue_outbox(
+            await crm_repo.queue_outbox(
                 session,
                 "account_deleted",
                 lead_id or 0,
@@ -124,12 +124,12 @@ def delete_me(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
         # toàn bộ bảng là 1 transaction, phải persist trước khi xóa user
         # Keycloak + dọn file sau commit; không service nào sở hữu
         # handler này.
-        session.commit()
+        await session.commit()
     except Exception:
-        session.rollback()
+        await session.rollback()
         logger.exception("DELETE /v1/me %s thất bại", keycloak_sub)
         return _error(500, "INTERNAL_ERROR", "Lỗi hệ thống, thử lại sau.")
-    access_log.log_identity_audit(
+    await access_log.log_identity_audit(
         email_norm, "account_deleted", {"keycloak_sub": keycloak_sub}
     )
     # Xoá file cá nhân sau commit (best-effort — lỗi thì ghi log, không
@@ -155,7 +155,7 @@ def delete_me(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
     # danh + tombstone đã có, user đăng nhập lại (user Keycloak còn)
     # rồi retry DELETE — lần 2 vào được nhờ allow_tombstone=True.
     try:
-        keycloak_admin.delete_user(keycloak_sub)
+        await keycloak_admin.delete_user(keycloak_sub)
     except KeycloakUnavailable:
         return _error(
             503,
@@ -167,5 +167,5 @@ def delete_me(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
     # cả khi tombstone chưa kịp chặn ở đâu đó (denylist check trong
     # dependencies/auth.py: resolve_identity). Token cũ không có jti thì bỏ qua.
     if identity.jti and identity.exp:
-        kc_cache.revoke_jti(identity.jti, max(0, int(identity.exp - time.time())))
+        await kc_cache.revoke_jti(identity.jti, max(0, int(identity.exp - time.time())))
     return {"deleted": True}

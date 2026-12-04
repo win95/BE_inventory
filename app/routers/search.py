@@ -18,7 +18,7 @@ router = APIRouter()
 
 
 @router.get("/api/search")
-def search_api(
+async def search_api(
     q: str = Query(min_length=1, max_length=200),
     locale: str = Query(default="vi", pattern=r"^(vi|en|all)$"),
     market: str = Query(default="vn", pattern=r"^(vn|global|id|th|all)$"),
@@ -41,6 +41,6 @@ def search_api(
                 },
             )
         types = wanted
-    return engine.search(
+    return await engine.search(
         q, locale=locale, market=market, types=types, page=page, page_size=pageSize
     )

@@ -16,42 +16,42 @@ from __future__ import annotations
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import DeletedAccount
 
 
-def is_email_deleted(session: Session, email: str) -> bool:
+async def is_email_deleted(session: AsyncSession, email: str) -> bool:
     return (
-        session.execute(
+        (await session.execute(
             select(DeletedAccount.keycloak_sub).where(
                 DeletedAccount.email == (email or "").strip().lower()
             )
-        ).first()
+        )).first()
         is not None
     )
 
 
-def is_sub_deleted(session: Session, keycloak_sub: str) -> bool:
+async def is_sub_deleted(session: AsyncSession, keycloak_sub: str) -> bool:
     if not keycloak_sub:
         return False
     return (
-        session.execute(
+        (await session.execute(
             select(DeletedAccount.keycloak_sub).where(
                 DeletedAccount.keycloak_sub == keycloak_sub
             )
-        ).first()
+        )).first()
         is not None
     )
 
 
-def insert_tombstone(
-    session: Session, keycloak_sub: str, email: str
+async def insert_tombstone(
+    session: AsyncSession, keycloak_sub: str, email: str
 ) -> str | None:
     """Ghi tombstone; trả keycloak_sub khi chèn mới, None khi đã có."""
-    return session.execute(
+    return (await session.execute(
         pg_insert(DeletedAccount)
         .values(keycloak_sub=keycloak_sub, email=email.strip().lower())
         .on_conflict_do_nothing(index_elements=["keycloak_sub"])
         .returning(DeletedAccount.keycloak_sub)
-    ).scalar_one_or_none()
+    )).scalar_one_or_none()

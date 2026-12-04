@@ -9,6 +9,7 @@ nhưng thuộc me.py 12 route — gom vào module riêng thay vì bỏ sót
 """
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ... import db
 from ...dependencies.auth import require_account
@@ -21,18 +22,18 @@ router = APIRouter()
 
 
 @router.get("/v1/me/registrations")
-def list_registrations(
+async def list_registrations(
     request: Request,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
-    identity, err = require_account(request, conn)
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
     email_norm = (identity.email or "").strip().lower()
-    rows = events_repo.list_by_email(conn.session, email_norm, limit, offset)
+    rows = await events_repo.list_by_email(session, email_norm, limit, offset)
     return {
         "registrations": [
             {
@@ -51,18 +52,18 @@ def list_registrations(
 
 
 @router.get("/v1/me/applications")
-def list_applications(
+async def list_applications(
     request: Request,
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
-    conn: db.PgConnection = Depends(db.get_conn),
+    session: AsyncSession = Depends(db.get_app_session),
 ):
-    identity, err = require_account(request, conn)
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
     limit, offset = _page(limit, offset)
     email_norm = (identity.email or "").strip().lower()
-    rows = jobs_repo.list_by_email(conn.session, email_norm, limit, offset)
+    rows = await jobs_repo.list_by_email(session, email_norm, limit, offset)
     return {
         "applications": [
             {
@@ -81,12 +82,12 @@ def list_applications(
 
 
 @router.get("/v1/me/newsletter")
-def get_newsletter(request: Request, conn: db.PgConnection = Depends(db.get_conn)):
-    identity, err = require_account(request, conn)
+async def get_newsletter(request: Request, session: AsyncSession = Depends(db.get_app_session)):
+    identity, err = await require_account(request, session)
     if err is not None:
         return err
     email_norm = (identity.email or "").strip().lower()
-    row = newsletter_repo.get_by_email(conn.session, email_norm)
+    row = await newsletter_repo.get_by_email(session, email_norm)
     if row is None:
         return {"subscribed": False, "status": None, "locale": None, "confirmedAt": None}
     return {

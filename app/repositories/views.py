@@ -20,16 +20,16 @@ Câu SQL gốc (routers/me.py:390-396, 430, 441, 460-461, 645, 840):
 from __future__ import annotations
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import SavedView
 from ._common import get_dict, list_column_dicts, list_dicts
 
 
-def list_by_email(
-    session: Session, email: str, limit: int, offset: int
+async def list_by_email(
+    session: AsyncSession, email: str, limit: int, offset: int
 ) -> list[dict]:
-    return list_dicts(
+    return await list_dicts(
         session,
         select(SavedView)
         .where(SavedView.email == email)
@@ -39,9 +39,9 @@ def list_by_email(
     )
 
 
-def count_by_email(session: Session, email: str) -> int:
+async def count_by_email(session: AsyncSession, email: str) -> int:
     return int(
-        session.scalar(
+        await session.scalar(
             select(func.count())
             .select_from(SavedView)
             .where(SavedView.email == email)
@@ -50,8 +50,8 @@ def count_by_email(session: Session, email: str) -> int:
     )
 
 
-def create(
-    session: Session,
+async def create(
+    session: AsyncSession,
     email: str,
     lead_id: int | None,
     name: str | None,
@@ -61,16 +61,16 @@ def create(
         email=email, lead_id=lead_id, name=name, filters_json=filters_json
     )
     session.add(obj)
-    session.flush()
+    await session.flush()
     return obj.id
 
 
-def get_by_id(session: Session, view_id: int) -> dict | None:
-    return get_dict(session, select(SavedView).where(SavedView.id == view_id))
+async def get_by_id(session: AsyncSession, view_id: int) -> dict | None:
+    return await get_dict(session, select(SavedView).where(SavedView.id == view_id))
 
 
-def delete_by_id_and_email(session: Session, view_id: int, email: str) -> int:
-    result = session.execute(
+async def delete_by_id_and_email(session: AsyncSession, view_id: int, email: str) -> int:
+    result = await session.execute(
         delete(SavedView).where(
             SavedView.id == view_id, SavedView.email == email
         )
@@ -78,8 +78,8 @@ def delete_by_id_and_email(session: Session, view_id: int, email: str) -> int:
     return result.rowcount
 
 
-def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
-    return list_column_dicts(
+async def list_for_export(session: AsyncSession, email: str, limit: int) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(
             SavedView.name,
@@ -91,6 +91,6 @@ def list_for_export(session: Session, email: str, limit: int) -> list[dict]:
     )
 
 
-def delete_by_email(session: Session, email: str) -> int:
-    result = session.execute(delete(SavedView).where(SavedView.email == email))
+async def delete_by_email(session: AsyncSession, email: str) -> int:
+    result = await session.execute(delete(SavedView).where(SavedView.email == email))
     return result.rowcount

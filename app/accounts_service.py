@@ -26,12 +26,13 @@ import logging
 import secrets
 import string
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from . import access_log, keycloak_admin
 from . import email as email_mod
 from .core import config
 from .core.constants import ACTIVATION_TOKEN_BYTES, RANDOM_PASSWORD_LENGTH
 from .core.exceptions import ActivationTokenError, ConversionError
-from .pg_conn import PgConnection
 from .repositories import (
     activation_tokens as activation_tokens_repo,
 )
@@ -80,16 +81,16 @@ def generate_random_password(length: int = RANDOM_PASSWORD_LENGTH) -> str:
     return "".join(secrets.choice(_ALPHABET) for _ in range(length))
 
 
-def is_email_deleted(conn: PgConnection, email: str) -> bool:
+async def is_email_deleted(session: AsyncSession, email: str) -> bool:
     """Email đã xoá tài khoản (bảng deleted_accounts) thì không tạo lại —
     xoá là cuối cùng (NĐ 13)."""
-    return deleted_accounts_repo.is_email_deleted(conn.session, email)
+    return await deleted_accounts_repo.is_email_deleted(session, email)
 
 
-def is_sub_deleted(conn: PgConnection, keycloak_sub: str) -> bool:
+async def is_sub_deleted(session: AsyncSession, keycloak_sub: str) -> bool:
     """Keycloak sub có trong tombstone `deleted_accounts` không — dùng
     khi lead row đã bị ẩn danh hoá sau DELETE (email gốc không còn)."""
-    return deleted_accounts_repo.is_sub_deleted(conn.session, keycloak_sub)
+    return await deleted_accounts_repo.is_sub_deleted(session, keycloak_sub)
 
 
 def _profile_attributes(lead) -> dict:
@@ -112,7 +113,7 @@ def _profile_attributes(lead) -> dict:
     return attrs
 
 
-def seed_grants(conn: PgConnection, email: str, lead) -> None:
+async def seed_grants(session: AsyncSession, email: str, lead) -> None:
     """Seed quyền mở khoá từ lead.industry/regions lúc chuyển đổi.
 
     BẢN ĐỀ XUẤT, CHỜ DUYỆT (luật "quyền chỉ tích luỹ" — kiến trúc §4):
@@ -122,9 +123,8 @@ def seed_grants(conn: PgConnection, email: str, lead) -> None:
     email, không còn cột user_id.
     """
     email_norm = email.strip().lower()
-    session = conn.session
     if lead["industry"]:
-        grants_repo.seed_grant(
+        await grants_repo.seed_grant(
             session, email_norm, "industry", lead["industry"], "registration", lead["id"]
         )
     try:
@@ -132,27 +132,26 @@ def seed_grants(conn: PgConnection, email: str, lead) -> None:
     except (ValueError, TypeError):
         regions = []
     for region in regions or []:
-        grants_repo.seed_grant(
+        await grants_repo.seed_grant(
             session, email_norm, "region", str(region), "registration", lead["id"]
         )
 
 
-def _copy_lead_consents(conn: PgConnection, lead_id: int, email: str) -> None:
+async def _copy_lead_consents(session: AsyncSession, lead_id: int, email: str) -> None:
     """Chuyển trạng thái đồng ý mới nhất của lead sang bảng consents hợp
     nhất (key email) — từ R2, mọi ghi consent mới vào bảng này."""
     email_norm = email.strip().lower()
-    session = conn.session
-    rows = consents_repo.latest_by_lead(session, lead_id)
+    rows = await consents_repo.latest_by_lead(session, lead_id)
     seen: set[str] = set()
     for row in rows:
         if row["purpose"] in seen:
             continue
         seen.add(row["purpose"])
-        consents_repo.insert(session, email_norm, row["purpose"], bool(row["granted"]), "lead_form")
+        await consents_repo.insert(session, email_norm, row["purpose"], bool(row["granted"]), "lead_form")
 
 
-def convert_lead(
-    conn: PgConnection,
+async def convert_lead(
+    session: AsyncSession,
     lead,
     *,
     password: str | None = None,
@@ -175,18 +174,18 @@ def convert_lead(
     Keycloak lỗi → KeycloakUnavailable (caller đổi thành 503).
     """
     lead_email = (lead["email"] or "").strip().lower()
-    if is_email_deleted(conn, lead_email):
+    if await is_email_deleted(session, lead_email):
         raise ConversionError(
             403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ."
         )
     if lead["converted_keycloak_sub"]:
-        existing = keycloak_admin.get_user(lead["converted_keycloak_sub"])
+        existing = await keycloak_admin.get_user(lead["converted_keycloak_sub"])
         if existing is not None:
             return existing, False
-    kc_user = keycloak_admin.get_user_by_email(lead_email)
+    kc_user = await keycloak_admin.get_user_by_email(lead_email)
     created = kc_user is None
     if created:
-        kc_user = keycloak_admin.create_user(
+        kc_user = await keycloak_admin.create_user(
             email=lead_email,
             name=lead["name"],
             password=password,
@@ -199,19 +198,18 @@ def convert_lead(
                 403, "ACCOUNT_DELETED", "Tài khoản này đã xoá, liên hệ hỗ trợ."
             )
         if password is not None:
-            keycloak_admin.set_password(kc_user["id"], password)
+            await keycloak_admin.set_password(kc_user["id"], password)
     keycloak_sub = kc_user["id"]
     try:
-        session = conn.session
-        leads_repo.mark_converted(session, lead["id"], keycloak_sub)
-        seed_grants(conn, lead_email, lead)
-        _copy_lead_consents(conn, lead["id"], lead_email)
+        await leads_repo.mark_converted(session, lead["id"], keycloak_sub)
+        await seed_grants(session, lead_email, lead)
+        await _copy_lead_consents(session, lead["id"], lead_email)
         # Queue CRM TRONG CÙNG transaction (INSERT trực tiếp qua repo,
         # không dùng crm.queue_outbox service — hàm đó commit ngay, sẽ
         # phá vỡ tính nguyên tử của chuyển đổi: lỗi ở bước sau không
         # rollback được bước trước).
         # ref_id = lead_id (INTEGER); keycloak_sub nằm trong payload JSON.
-        crm_repo.queue_outbox(
+        await crm_repo.queue_outbox(
             session,
             "account_created",
             lead["id"],
@@ -228,9 +226,9 @@ def convert_lead(
                 ensure_ascii=False,
             ),
         )
-        conn.commit()
+        await session.commit()
     except Exception:
-        conn.rollback()
+        await session.rollback()
         logger.exception("Chuyển đổi lead #%s thất bại", lead["id"])
         raise
     return kc_user, created
@@ -243,8 +241,8 @@ def _activation_url(raw_token: str) -> str:
     return f"{frontend}/account/activate?token={raw_token}"
 
 
-def create_activation_token(
-    conn: PgConnection, email: str, keycloak_sub: str | None
+async def create_activation_token(
+    session: AsyncSession, email: str, keycloak_sub: str | None
 ) -> str:
     """Tạo token kích hoạt: trả token GỐC (chỉ caller này được thấy — gửi
     vào email rồi quên); DB chỉ lưu SHA-256 hash, hết hạn sau
@@ -253,25 +251,25 @@ def create_activation_token(
     raw = secrets.token_urlsafe(ACTIVATION_TOKEN_BYTES)
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
     expires = now() + datetime.timedelta(days=config.ACTIVATION_LINK_TTL_DAYS)
-    activation_tokens_repo.create(
-        conn.session,
+    await activation_tokens_repo.create(
+        session,
         (email or "").strip().lower(),
         keycloak_sub,
         token_hash,
         expires,
     )
-    conn.commit()
+    await session.commit()
     return raw
 
 
-def lookup_activation_token(
-    conn: PgConnection, raw_token: str
+async def lookup_activation_token(
+    session: AsyncSession, raw_token: str
 ) -> tuple[dict, str, str | None]:
     """Tra token kích hoạt: trả (token_row, email, keycloak_sub). Token lạ
     → 404; đã dùng → 410 USED; hết hạn → 410 EXPIRED. Token gắn với đúng
     1 tài khoản nên không kích hoạt hộ tài khoản khác được."""
     token_hash = hashlib.sha256((raw_token or "").encode()).hexdigest()
-    row = activation_tokens_repo.get_by_token_hash(conn.session, token_hash)
+    row = await activation_tokens_repo.get_by_token_hash(session, token_hash)
     if row is None:
         raise ActivationTokenError(
             404, "ACTIVATION_TOKEN_NOT_FOUND", "Liên kết kích hoạt không đúng."
@@ -287,15 +285,15 @@ def lookup_activation_token(
     return row, row["email"], row["keycloak_sub"]
 
 
-def consume_activation_token(conn: PgConnection, token_row) -> None:
+async def consume_activation_token(session: AsyncSession, token_row) -> None:
     """Đánh dấu token đã dùng (1 transaction). Mật khẩu + emailVerified
     đã được đặt qua Keycloak Admin API TRƯỚC khi gọi hàm này (xem
     app/routers/activation.py) — hàm này chỉ ghi DB."""
-    activation_tokens_repo.mark_used(conn.session, token_row["id"], now())
-    conn.commit()
+    await activation_tokens_repo.mark_used(session, token_row["id"], now())
+    await session.commit()
 
 
-def run_account_pipeline(conn: PgConnection, lead_id: int) -> dict | None:
+async def run_account_pipeline(session: AsyncSession, lead_id: int) -> dict | None:
     """Pipeline tạo tài khoản tự động sau OTP verify (BE 40b, BE 40c
     chuyển sang Keycloak).
 
@@ -312,20 +310,20 @@ def run_account_pipeline(conn: PgConnection, lead_id: int) -> dict | None:
     thêm một lớp — pipeline lỗi không được làm verify fail).
     """
     try:
-        lead = leads_repo.get_by_id(conn.session, lead_id)
+        lead = await leads_repo.get_by_id(session, lead_id)
         if lead is None or not lead["verified"]:
             return None
         if lead["converted_keycloak_sub"] is not None:
             return None
         lead_email = (lead["email"] or "").strip().lower()
-        existing = keycloak_admin.get_user_by_email(lead_email)
+        existing = await keycloak_admin.get_user_by_email(lead_email)
         if existing is None:
             password = generate_random_password()
-            kc_user, _created = convert_lead(
-                conn, lead, password=password, email_verified=False
+            kc_user, _created = await convert_lead(
+                session, lead, password=password, email_verified=False
             )
-            raw_token = create_activation_token(
-                conn, lead_email, kc_user["id"]
+            raw_token = await create_activation_token(
+                session, lead_email, kc_user["id"]
             )
             url = _activation_url(raw_token)
             email_sent = email_mod.send_account_activation(
@@ -339,7 +337,7 @@ def run_account_pipeline(conn: PgConnection, lead_id: int) -> dict | None:
                     "kích hoạt thất bại (EMAIL_PROVIDER=%s)",
                     lead_id, lead_email, config.EMAIL_PROVIDER,
                 )
-            access_log.log_identity_audit(
+            await access_log.log_identity_audit(
                 lead_email,
                 "account_created",
                 {"lead_id": lead["id"], "keycloak_sub": kc_user["id"], "pipeline": True},
@@ -349,8 +347,8 @@ def run_account_pipeline(conn: PgConnection, lead_id: int) -> dict | None:
                 "created": True,
                 "email_sent": email_sent,
             }
-        kc_user, _created = convert_lead(conn, lead)
-        access_log.log_identity_audit(
+        kc_user, _created = await convert_lead(session, lead)
+        await access_log.log_identity_audit(
             lead_email,
             "account_linked",
             {"lead_id": lead["id"], "keycloak_sub": kc_user["id"], "pipeline": True},
@@ -361,7 +359,7 @@ def run_account_pipeline(conn: PgConnection, lead_id: int) -> dict | None:
         return None
 
 
-def resend_activation(conn: PgConnection, email: str, keycloak_sub: str) -> bool:
+async def resend_activation(session: AsyncSession, email: str, keycloak_sub: str) -> bool:
     """Gửi lại email kích hoạt (M4, POST /v1/auth/resend-activation).
 
     Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → token
@@ -371,13 +369,13 @@ def resend_activation(conn: PgConnection, email: str, keycloak_sub: str) -> bool
     (503/400) để router map thành response.
     """
     password = generate_random_password()
-    keycloak_admin.set_password(keycloak_sub, password)
-    raw_token = create_activation_token(conn, email, keycloak_sub)
+    await keycloak_admin.set_password(keycloak_sub, password)
+    raw_token = await create_activation_token(session, email, keycloak_sub)
     url = _activation_url(raw_token)
     return email_mod.send_account_activation(email, password, url, "vi")
 
 
-def reset_password(conn: PgConnection, email: str, keycloak_sub: str) -> bool:
+async def reset_password(session: AsyncSession, email: str, keycloak_sub: str) -> bool:
     """Quên mật khẩu (M4, POST /v1/auth/forgot-password).
 
     Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → email chứa
@@ -385,5 +383,5 @@ def reset_password(conn: PgConnection, email: str, keycloak_sub: str) -> bool:
     hoạt). Caller đã kiểm tra user Keycloak tồn tại.
     """
     password = generate_random_password()
-    keycloak_admin.set_password(keycloak_sub, password)
+    await keycloak_admin.set_password(keycloak_sub, password)
     return email_mod.send_new_password(email, password, "vi")

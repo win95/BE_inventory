@@ -23,6 +23,8 @@ import json
 import logging
 from pathlib import Path
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from .. import db
 from .. import email as email_mod
 from ..core import config
@@ -78,27 +80,26 @@ def verify_token(token: str) -> int | None:
     return job_id
 
 
-def create_job(
-    conn: db.PgConnection, identity: Identity, kind: str, fmt: str,
+async def create_job(
+    session: AsyncSession, identity: Identity, kind: str, fmt: str,
     params: dict, email: str | None,
 ) -> int:
     """Tạo job xuất file sau khi kiểm tra hạn mức ngày ở server."""
     from ..permissions import policy
 
     limit = policy.EXPORT_DAILY_LIMIT[identity.tier]
-    session = conn.session
-    used = export_jobs_repo.count_today(session, identity.owner_key)
+    used = await export_jobs_repo.count_today(session, identity.owner_key)
     if used >= limit:
         deny("export_quota", tier=identity.tier, owner=identity.owner_key,
              used=used, limit=limit)
         raise QuotaError(
             f"Hết lượt xuất file hôm nay ({used}/{limit} lần cho tầng {identity.tier})."
         )
-    job_id = export_jobs_repo.create(
+    job_id = await export_jobs_repo.create(
         session, kind=kind, owner_key=identity.owner_key, tier=identity.tier,
         format=fmt, params_json=json.dumps(params, ensure_ascii=False), email=email,
     )
-    session.commit()
+    await session.commit()
     return job_id
 
 
@@ -119,15 +120,14 @@ def job_public(row: dict) -> dict:
     }
 
 
-def _identity_for_job(conn: db.PgConnection, row: dict) -> Identity | None:
+async def _identity_for_job(session: AsyncSession, row: dict) -> Identity | None:
     """Dựng lại identity của chủ job để chạy query lọc theo tầng."""
-    session = conn.session
     if row["tier"] == "lead":
         try:
             lead_id = int(row["owner_key"].split(":", 1)[1])
         except (ValueError, IndexError):
             return None
-        lead = leads_repo.get_by_id(session, lead_id)
+        lead = await leads_repo.get_by_id(session, lead_id)
         if lead is None:
             return None
         regions: list[str] = []
@@ -136,7 +136,7 @@ def _identity_for_job(conn: db.PgConnection, row: dict) -> Identity | None:
         except (ValueError, TypeError):
             raw_regions = []
         for raw in raw_regions or []:
-            code = provinces_repo.resolve_province(session, str(raw))
+            code = await provinces_repo.resolve_province(session, str(raw))
             if code:
                 regions.append(code)
         return Identity(tier="lead", lead_id=lead["id"], email=lead["email"],
@@ -147,13 +147,13 @@ def _identity_for_job(conn: db.PgConnection, row: dict) -> Identity | None:
     return Identity(tier="account", email=email)
 
 
-def _rows_for_export(conn: db.PgConnection, identity: Identity, params: dict):
+async def _rows_for_export(session: AsyncSession, identity: Identity, params: dict):
     """Chạy lại query /v1/* với identity chủ job — nội dung file đã lọc tầng."""
     view = params.get("view", "breakdown")
     metric = params.get("metric", "connections")
     if view == "timeseries":
-        data = queries.timeseries(
-            conn, identity, metric, params.get("from"), params.get("to"),
+        data = await queries.timeseries(
+            session, identity, metric, params.get("from"), params.get("to"),
             params.get("region"), params.get("province"), params.get("venue_type"),
             params.get("granularity", "day"),
         )
@@ -163,8 +163,8 @@ def _rows_for_export(conn: db.PgConnection, identity: Identity, params: dict):
         columns = [("period", "Kỳ"), ("value", "Giá trị"),
                    ("prev_value", "Kỳ trước"), ("diff_pct", "Chênh lệch %")]
         return rows, columns, f"Timeseries {metric} ({data['from']} – {data['to']})"
-    data = queries.breakdown(
-        conn, identity, metric, params.get("by", "venue_type"), params.get("split_by"),
+    data = await queries.breakdown(
+        session, identity, metric, params.get("by", "venue_type"), params.get("split_by"),
         params.get("from"), params.get("to"), params.get("region"),
         params.get("province"), params.get("venue_type"),
     )
@@ -243,17 +243,16 @@ def build_pdf(rows: list[dict], columns: list[tuple[str, str]], title: str) -> b
 _BUILDERS = {"csv": build_csv, "xlsx": build_xlsx, "pdf": build_pdf}
 
 
-def _process_one_job(conn: db.PgConnection, row: dict) -> None:
-    session = conn.session
+async def _process_one_job(session: AsyncSession, row: dict) -> None:
     job_id = row["id"]
-    export_jobs_repo.mark_processing(session, job_id)
-    session.commit()
+    await export_jobs_repo.mark_processing(session, job_id)
+    await session.commit()
     try:
-        identity = _identity_for_job(conn, row)
+        identity = await _identity_for_job(session, row)
         if identity is None:
             raise RuntimeError("Không dựng được identity của chủ job (lead/user đã mất).")
         params = json.loads(row["params_json"])
-        rows, columns, title = _rows_for_export(conn, identity, params)
+        rows, columns, title = await _rows_for_export(session, identity, params)
         fmt = row["format"]
         if fmt == "csv":
             content = build_csv(rows, columns)
@@ -264,10 +263,10 @@ def _process_one_job(conn: db.PgConnection, row: dict) -> None:
         stamp = datetime.datetime.now(VN_TZ).strftime("%Y%m%d_%H%M%S")
         file_name = f"awing-data-{job_id}-{stamp}.{fmt}"
         file_path = _exports_dir() / file_name
-        file_path.write_bytes(content)
+        await asyncio.to_thread(file_path.write_bytes, content)
         # file_path trong DB chỉ lưu tên file (như SQL gốc), không phải đường dẫn đầy đủ.
-        export_jobs_repo.mark_done(session, job_id, file_name, file_name)
-        session.commit()
+        await export_jobs_repo.mark_done(session, job_id, file_name, file_name)
+        await session.commit()
         # Gửi link qua email GIẢ LẬP (như R1): chỉ ghi log, không gửi thật.
         if row["email"]:
             token = sign_token(job_id)
@@ -277,19 +276,19 @@ def _process_one_job(conn: db.PgConnection, row: dict) -> None:
     except Exception as exc:  # noqa: BLE001 - job lỗi thì retry tối đa MAX_ATTEMPTS
         attempts = row["attempts"] + 1
         status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
-        export_jobs_repo.mark_failed(session, job_id, status, str(exc))
-        session.commit()
+        await export_jobs_repo.mark_failed(session, job_id, status, str(exc))
+        await session.commit()
         logger.warning("[DATA_API_EXPORT] job #%s lỗi (lần %s): %s", job_id, attempts, exc)
 
 
-def _process_due_jobs() -> None:
-    conn = db.connect()
+async def _process_due_jobs() -> None:
+    session = db.connect()
     try:
-        rows = export_jobs_repo.list_pending(conn.session)
+        rows = await export_jobs_repo.list_pending(session)
         for row in rows:
-            _process_one_job(conn, row)
+            await _process_one_job(session, row)
     finally:
-        conn.close()
+        await session.close()
 
 
 class ExportWorker:
@@ -302,7 +301,7 @@ class ExportWorker:
     async def _loop(self) -> None:
         while self._running:
             try:
-                _process_due_jobs()
+                await _process_due_jobs()
             except Exception:
                 logger.exception("Export worker: kỳ xử lý lỗi")
             await asyncio.sleep(WORKER_INTERVAL_SECONDS)

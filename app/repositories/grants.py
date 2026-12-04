@@ -18,14 +18,14 @@ from __future__ import annotations
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import UnlockGrant
 from ._common import list_column_dicts
 
 
-def list_by_email(session: Session, email: str) -> list[dict]:
-    return list_column_dicts(
+async def list_by_email(session: AsyncSession, email: str) -> list[dict]:
+    return await list_column_dicts(
         session,
         select(
             UnlockGrant.dimension,
@@ -38,8 +38,8 @@ def list_by_email(session: Session, email: str) -> list[dict]:
     )
 
 
-def seed_grant(
-    session: Session,
+async def seed_grant(
+    session: AsyncSession,
     email: str,
     dimension: str,
     value: str,
@@ -47,7 +47,7 @@ def seed_grant(
     lead_id: int | None,
 ) -> int | None:
     """Seed 1 grant (chỉ thêm, không thu hồi); trả None nếu đã có."""
-    return session.execute(
+    return (await session.execute(
         pg_insert(UnlockGrant)
         .values(
             email=email.strip().lower(),
@@ -60,11 +60,11 @@ def seed_grant(
             index_elements=["email", "dimension", "value"]
         )
         .returning(UnlockGrant.id)
-    ).scalar_one_or_none()
+    )).scalar_one_or_none()
 
 
-def delete_by_email(session: Session, email: str) -> int:
-    result = session.execute(
+async def delete_by_email(session: AsyncSession, email: str) -> int:
+    result = await session.execute(
         delete(UnlockGrant).where(UnlockGrant.email == email)
     )
     return result.rowcount

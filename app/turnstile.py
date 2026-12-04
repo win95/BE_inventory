@@ -4,11 +4,14 @@ Chưa có TURNSTILE_SECRET (quyết định #4 chưa chốt) thì chạy chế �
 lập: chấp nhận mọi token (kể cả null) và ghi log — form không bị chặn.
 Khi có secret thì gọi siteverify thật của Cloudflare; token sai/mất thì
 từ chối.
+
+Phase 2B: async — siteverify qua ``httpx.AsyncClient`` (timeout 10s giữ
+nguyên), không còn ``urllib`` chặn event loop.
 """
 
-import json
 import logging
-import urllib.request
+
+import httpx
 
 from .core import config
 from .core.constants import TURNSTILE_SITEVERIFY_URL, URLLIB_TIMEOUT_SECONDS
@@ -16,7 +19,7 @@ from .core.constants import TURNSTILE_SITEVERIFY_URL, URLLIB_TIMEOUT_SECONDS
 logger = logging.getLogger("awing.turnstile")
 
 
-def verify_turnstile_token(token: str | None, remote_ip: str | None = None) -> bool:
+async def verify_turnstile_token(token: str | None, remote_ip: str | None = None) -> bool:
     if not config.TURNSTILE_SECRET:
         logger.info(
             "Turnstile: chưa cấu hình secret — chế độ giả lập, chấp nhận "
@@ -26,21 +29,15 @@ def verify_turnstile_token(token: str | None, remote_ip: str | None = None) -> b
         return True
     if not token:
         return False
-    body = json.dumps(
-        {
-            "secret": config.TURNSTILE_SECRET,
-            "response": token,
-            **({"remoteip": remote_ip} if remote_ip else {}),
-        }
-    ).encode()
+    body = {
+        "secret": config.TURNSTILE_SECRET,
+        "response": token,
+        **({"remoteip": remote_ip} if remote_ip else {}),
+    }
     try:
-        req = urllib.request.Request(
-            TURNSTILE_SITEVERIFY_URL,
-            data=body,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=URLLIB_TIMEOUT_SECONDS) as res:
-            result = json.loads(res.read().decode())
+        async with httpx.AsyncClient(timeout=URLLIB_TIMEOUT_SECONDS, trust_env=False) as client:
+            resp = await client.post(TURNSTILE_SITEVERIFY_URL, json=body)
+        result = resp.json()
         return bool(result.get("success"))
     except Exception:
         logger.exception("Turnstile: siteverify lỗi")

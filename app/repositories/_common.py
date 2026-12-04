@@ -1,4 +1,4 @@
-"""Helper dùng chung cho repositories (module functions + Session, D-1).
+"""Helper dùng chung cho repositories (module functions + AsyncSession, D-1).
 
 Quy ước trả về của mọi repository (theo mẫu facts_repo/dims_repo):
 - Đọc 1 dòng -> dict | None (key = tên cột), đọc nhiều dòng -> list[dict].
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def utcnow() -> datetime.datetime:
@@ -31,17 +31,17 @@ def model_to_dict(obj: object) -> dict:
     return {col.name: getattr(obj, col.name) for col in table.columns}
 
 
-def get_dict(session: Session, stmt) -> dict | None:
+async def get_dict(session: AsyncSession, stmt) -> dict | None:
     """SELECT * một dòng -> dict | None."""
-    obj = session.execute(stmt).scalars().first()
+    obj = (await session.execute(stmt)).scalars().first()
     return model_to_dict(obj) if obj is not None else None
 
 
-def list_dicts(session: Session, stmt) -> list[dict]:
+async def list_dicts(session: AsyncSession, stmt) -> list[dict]:
     """SELECT * nhiều dòng -> list[dict]."""
-    return [model_to_dict(obj) for obj in session.execute(stmt).scalars().all()]
+    return [model_to_dict(obj) for obj in (await session.execute(stmt)).scalars().all()]
 
 
-def list_column_dicts(session: Session, stmt) -> list[dict]:
+async def list_column_dicts(session: AsyncSession, stmt) -> list[dict]:
     """SELECT cột cụ thể -> list[dict] (key = tên cột)."""
-    return [dict(row) for row in session.execute(stmt).mappings().all()]
+    return [dict(row) for row in (await session.execute(stmt)).mappings().all()]
