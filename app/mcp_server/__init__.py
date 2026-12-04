@@ -18,6 +18,13 @@
 - ``host="0.0.0.0"``: tắt DNS-rebinding protection tự bật cho localhost
   (SDK chỉ bật khi host là 127.0.0.1/localhost/::1) — /mcp chạy sau
   ingress với Host công khai, check đó sẽ chặn mọi Host khác localhost.
+- Rate limit (BLOCK-5, tran duyệt 2026-12-04): 60 request/phút/key
+  (bằng /v1), đếm theo ``key_id`` bằng ``app.rate_limit.limited``
+  (Redis ZSET ``rl:mcp:<key_id>``, Redis chết thì dict trong bộ nhớ
+  theo worker — y hệt /v1). Check SAU auth (request không xác thực
+  không đốt quota của key nào); vượt → 429 ``RATE_LIMITED``. Đếm MỌI
+  request POST qua /mcp đã xác thực (initialize/list_tools/tool call
+  đều tính 1) — stateless nên mỗi thao tác MCP là 1 HTTP request.
 """
 
 from __future__ import annotations
@@ -26,6 +33,8 @@ import json
 
 from mcp.server.mcpserver import MCPServer
 
+from ..core import config
+from ..rate_limit import limited
 from ..services.mcp_keys import McpKeyError
 from .auth import authenticate_bearer, header_value
 from .tools_root import register_root_tools
@@ -78,6 +87,21 @@ class McpDispatcher:
                 send,
                 401,
                 {"error": {"code": "INVALID_MCP_KEY", "message": str(exc)}},
+            )
+            return
+        # BLOCK-5: 60 request/phút/key (xem docstring module). Đếm sau
+        # auth — request 401 không đốt quota; key nào hết quota không
+        # ảnh hưởng key khác (mỗi key 1 bucket riêng theo key_id).
+        if await limited(f"mcp:{key.key_id}", config.MCP_RATE_LIMIT_PER_MINUTE, 60):
+            await _send_json(
+                send,
+                429,
+                {
+                    "error": {
+                        "code": "RATE_LIMITED",
+                        "message": "Gọi /mcp quá nhanh, thử lại sau 1 phút.",
+                    }
+                },
             )
             return
         app = root_app if key.role == "root" else user_app

@@ -187,6 +187,11 @@ MCP_ADMIN_KEY = os.environ.get("MCP_ADMIN_KEY", "")
 MCP_ADMIN_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("MCP_ADMIN_RATE_LIMIT_PER_MINUTE", "10")
 )
+# Rate limit /mcp (BLOCK-5, tran duyệt 2026-12-04): 60 request/phút/key
+# (bằng /v1), đếm theo key_id — xem app/mcp_server/__init__.py.
+MCP_RATE_LIMIT_PER_MINUTE = int(
+    os.environ.get("MCP_RATE_LIMIT_PER_MINUTE", "60")
+)
 # Redis mới `redis-be` (BE + Keycloak cache, rate limit, Data API cache —
 # 01/12/2026; xem docs/r2-3-auth.md §Redis). Service riêng trong
 # docker-compose.yml (repo FE), KHÁC Redis `redis` của FE (Next Data
@@ -283,6 +288,7 @@ __all__ = [
     "LOGIN_RATE_LIMIT_PER_MINUTE",
     "MCP_ADMIN_KEY",
     "MCP_ADMIN_RATE_LIMIT_PER_MINUTE",
+    "MCP_RATE_LIMIT_PER_MINUTE",
     "ME_GET_RATE_LIMIT_PER_MINUTE",
     "ME_PATCH_RATE_LIMIT_PER_MINUTE",
     "NEWSLETTER_CONFIRM_TTL_DAYS",

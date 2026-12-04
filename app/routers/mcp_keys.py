@@ -10,13 +10,14 @@ trả metadata, không bao giờ trả key.
 
 from __future__ import annotations
 
+import datetime
 import hmac
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import config
@@ -31,6 +32,23 @@ router = APIRouter()
 class CreateMcpKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     role: str = Field(pattern="^(user|root)$")
+    # BLOCK-3 (2026-12-04): hạn sống lúc tạo — 1 trong 2, không cả 2;
+    # không chỉ định → mặc định 365 ngày (xem services.mcp_keys).
+    expires_at: datetime.datetime | None = None
+    ttl_days: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _check_expiry(self) -> CreateMcpKeyRequest:
+        if self.expires_at is not None and self.ttl_days is not None:
+            raise ValueError("Chỉ nhận 1 trong expires_at / ttl_days.")
+        if self.expires_at is not None:
+            exp = self.expires_at
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=datetime.UTC)
+                self.expires_at = exp
+            if exp <= datetime.datetime.now(datetime.UTC):
+                raise ValueError("expires_at phải ở tương lai.")
+        return self
 
 
 def _check_admin_key(request: Request) -> JSONResponse | None:
@@ -65,7 +83,15 @@ async def create_mcp_key(
         )
     ) is not None:
         return err
-    row, token = await mcp_keys_svc.mint_key(session, body.name, body.role)
+    try:
+        row, token = await mcp_keys_svc.mint_key(
+            session, body.name, body.role,
+            expires_at=body.expires_at, ttl_days=body.ttl_days,
+        )
+    except ValueError as exc:
+        # Phòng vệ kép (Pydantic đã chặn cả 2/quá khứ/ttl<=0 ở trên).
+        await session.rollback()
+        return error_response(400, "INVALID_PARAM", str(exc))
     await session.commit()
     out = mcp_keys_svc.public_meta(row)
     out["key"] = token

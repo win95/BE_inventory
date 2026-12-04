@@ -420,6 +420,11 @@ CREATE TABLE IF NOT EXISTS mcp_api_keys (
     name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('user', 'root')),
     key_id TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ,
     revoked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- BLOCK-3 (2026-12-04): hạn sống khóa — DB đã tồn tại (bảng tạo trước
+-- khi có cột này) nhận cột qua ALTER dưới đây trong cùng 1 lần apply
+-- `psql -f db/awing_schema.sql` (IF NOT EXISTS nên chạy lại an toàn).
+ALTER TABLE mcp_api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;

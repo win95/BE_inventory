@@ -24,6 +24,11 @@ class McpApiKey(Base):
     name: Mapped[str] = mapped_column(Text, nullable=False)
     role: Mapped[str] = mapped_column(Text, nullable=False)
     key_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    # BLOCK-3 (2026-12-04): hạn sống khóa. NULL = khóa tạo trước khi có
+    # expiry (không hạn, vẫn dùng được) — xem app/services/mcp_keys.py.
+    expires_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     revoked_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
