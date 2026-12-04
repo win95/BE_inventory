@@ -142,32 +142,6 @@ ALTER FUNCTION reporting.fn_reach_by_category(date, date, text, bool) OWNER TO "
 GRANT ALL ON FUNCTION reporting.fn_reach_by_category(date, date, text, bool) TO "root-pmo";
 GRANT ALL ON FUNCTION reporting.fn_reach_by_category(date, date, text, bool) TO PUBLIC;
 
--- DROP FUNCTION reporting.fn_reach_by_mien(date, date, text, bool);
-
-CREATE OR REPLACE FUNCTION reporting.fn_reach_by_mien(p_from date, p_to date, p_business_category text DEFAULT NULL::text, p_is_network boolean DEFAULT NULL::boolean)
- RETURNS TABLE(mien text, views bigint, avg_views_per_day numeric, places bigint, provinces bigint)
- LANGUAGE sql
- STABLE
-AS $function$
-select r.mien,
-       sum(r.views)::bigint,
-       round(sum(r.views)::numeric / (p_to - p_from + 1), 1),
-       sum(r.places)::bigint,
-       count(*) filter (where r.places > 0)
-from reporting.fn_reach_by_province(p_from, p_to, p_business_category, p_is_network) r
-group by r.mien
-order by case r.mien when 'Miền Bắc' then 1 when 'Miền Trung' then 2 when 'Miền Nam' then 3 else 4 end
-$function$
-;
-
-COMMENT ON FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) IS 'Tổng theo 3 miền (từ fn_reach_by_province). Cột: mien, views, avg_views_per_day, places, provinces (số tỉnh có địa điểm).';
-
--- Permissions
-
-ALTER FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) OWNER TO "root-pmo";
-GRANT ALL ON FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) TO "root-pmo";
-GRANT ALL ON FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) TO PUBLIC;
-
 -- DROP FUNCTION reporting.fn_reach_by_province(date, date, text, bool);
 
 CREATE OR REPLACE FUNCTION reporting.fn_reach_by_province(p_from date, p_to date, p_business_category text DEFAULT NULL::text, p_is_network boolean DEFAULT NULL::boolean)
@@ -236,6 +210,32 @@ COMMENT ON FUNCTION reporting.fn_reach_by_province(date, date, text, bool) IS 'L
 ALTER FUNCTION reporting.fn_reach_by_province(date, date, text, bool) OWNER TO "root-pmo";
 GRANT ALL ON FUNCTION reporting.fn_reach_by_province(date, date, text, bool) TO "root-pmo";
 GRANT ALL ON FUNCTION reporting.fn_reach_by_province(date, date, text, bool) TO PUBLIC;
+
+-- DROP FUNCTION reporting.fn_reach_by_mien(date, date, text, bool);
+
+CREATE OR REPLACE FUNCTION reporting.fn_reach_by_mien(p_from date, p_to date, p_business_category text DEFAULT NULL::text, p_is_network boolean DEFAULT NULL::boolean)
+ RETURNS TABLE(mien text, views bigint, avg_views_per_day numeric, places bigint, provinces bigint)
+ LANGUAGE sql
+ STABLE
+AS $function$
+select r.mien,
+       sum(r.views)::bigint,
+       round(sum(r.views)::numeric / (p_to - p_from + 1), 1),
+       sum(r.places)::bigint,
+       count(*) filter (where r.places > 0)
+from reporting.fn_reach_by_province(p_from, p_to, p_business_category, p_is_network) r
+group by r.mien
+order by case r.mien when 'Miền Bắc' then 1 when 'Miền Trung' then 2 when 'Miền Nam' then 3 else 4 end
+$function$
+;
+
+COMMENT ON FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) IS 'Tổng theo 3 miền (từ fn_reach_by_province). Cột: mien, views, avg_views_per_day, places, provinces (số tỉnh có địa điểm).';
+
+-- Permissions
+
+ALTER FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) OWNER TO "root-pmo";
+GRANT ALL ON FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) TO "root-pmo";
+GRANT ALL ON FUNCTION reporting.fn_reach_by_mien(date, date, text, bool) TO PUBLIC;
 
 -- DROP FUNCTION reporting.fn_reach_timeseries(text, date, date, text, text, bool);
 
