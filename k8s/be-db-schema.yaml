@@ -1,6 +1,6 @@
 # ConfigMap schema Postgres BE — GENERATED, KHÔNG sửa tay.
 #
-# Nguồn: db/awing_schema.sql (13642 bytes, 425 dòng) — regenerate bằng:
+# Nguồn: db/awing_schema.sql (13998 bytes, 430 dòng) — regenerate bằng:
 #   python3 k8s/gen_be_db_schema.py
 # (logic: đọc db/awing_schema.sql rồi nhúng nguyên văn vào block scalar
 # dưới đây, key 01-awing_schema.sql).
@@ -445,6 +445,11 @@ data:
         name TEXT NOT NULL,
         role TEXT NOT NULL CHECK (role IN ('user', 'root')),
         key_id TEXT NOT NULL UNIQUE,
+        expires_at TIMESTAMPTZ,
         revoked_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    -- BLOCK-3 (2026-12-04): hạn sống khóa — DB đã tồn tại (bảng tạo trước
+    -- khi có cột này) nhận cột qua ALTER dưới đây trong cùng 1 lần apply
+    -- `psql -f db/awing_schema.sql` (IF NOT EXISTS nên chạy lại an toàn).
+    ALTER TABLE mcp_api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
