@@ -32,6 +32,7 @@ from .interactions import (
     NewsletterSubscriber,
 )
 from .leads import Lead, LeadConsent, LeadOtp
+from .mcp import McpApiKey
 from .me_data import (
     Consent,
     DataAccessLog,
@@ -72,6 +73,7 @@ __all__ = [
     "Lead",
     "LeadConsent",
     "LeadOtp",
+    "McpApiKey",
     "NewsletterSubscriber",
     "Province",
     "ProvinceAlias",

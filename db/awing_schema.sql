@@ -411,3 +411,15 @@ CREATE TABLE IF NOT EXISTS acm_sync_runs (
     rows_written INTEGER NOT NULL DEFAULT 0,
     error TEXT
 );
+
+-- MCP API keys (2026-12-04): khóa JWT riêng cho MCP server /mcp.
+-- Chỉ lưu key_id (jti trong JWT), KHÔNG lưu plaintext key; key trả 1 lần
+-- lúc generate. Thu hồi = set revoked_at (soft, giữ audit).
+CREATE TABLE IF NOT EXISTS mcp_api_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'root')),
+    key_id TEXT NOT NULL UNIQUE,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

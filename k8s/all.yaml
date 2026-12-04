@@ -411,7 +411,64 @@ data:
     \ TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending',\n    file_name TEXT,\n\
     \    file_path TEXT,\n    email TEXT,\n    attempts INTEGER NOT NULL DEFAULT 0,\n\
     \    last_error TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
-    \    done_at TIMESTAMPTZ\n);\n"
+    \    done_at TIMESTAMPTZ\n);\n-- === ACM sync (Phase 1.5) — bảng đồng bộ từ ACMBASE_URL\
+    \ ===\n-- API /v1 chỉ đọc DATABASE_URL; AcmSyncWorker kéo dữ liệu từ 7 function\n\
+    -- reporting.* trên ACM về các bảng này (xem docs: dong-bo-acm-ve-app-db.md).\n\
+    -- DB đã tồn tại: chạy tay 1 lần `psql \"$DATABASE_URL\" -f db/awing_schema.sql`\n\
+    -- (toàn bộ CREATE TABLE IF NOT EXISTS nên chạy lại an toàn).\n-- business_category\
+    \ / mien NULL phía function (= \"chưa có nhãn\" /\n-- \"chưa xác định tỉnh\")\
+    \ được sync ghi '' vì khóa chính không chứa NULL;\n-- API map '' lại thành NULL\
+    \ khi trả về.\n\nCREATE TABLE IF NOT EXISTS acm_timeseries_daily (\n    period_date\
+    \ DATE PRIMARY KEY,\n    views BIGINT NOT NULL DEFAULT 0,\n    avg_views_per_day\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS acm_province_daily (\n \
+    \   day DATE NOT NULL,\n    province_code TEXT NOT NULL,\n    province_name TEXT\
+    \ NOT NULL,\n    region_name TEXT,\n    mien TEXT,\n    views BIGINT NOT NULL\
+    \ DEFAULT 0,\n    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,\n   \
+    \ places BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT NOT NULL DEFAULT 0,\n\
+    \    top_categories TEXT,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    PRIMARY KEY (day, province_code)\n);\nCREATE INDEX IF NOT EXISTS idx_acm_province_daily_province_day\n\
+    \    ON acm_province_daily (province_code, day);\n\nCREATE TABLE IF NOT EXISTS\
+    \ acm_category_daily (\n    day DATE NOT NULL,\n    business_category TEXT NOT\
+    \ NULL DEFAULT '',\n    places BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT\
+    \ NOT NULL DEFAULT 0,\n    views BIGINT NOT NULL DEFAULT 0,\n    avg_views_per_day\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    views_share_pct DOUBLE PRECISION,\n\
+    \    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY\
+    \ (day, business_category)\n);\n\nCREATE TABLE IF NOT EXISTS acm_mien_daily (\n\
+    \    day DATE NOT NULL,\n    mien TEXT NOT NULL DEFAULT '',\n    views BIGINT\
+    \ NOT NULL DEFAULT 0,\n    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT\
+    \ 0,\n    places BIGINT NOT NULL DEFAULT 0,\n    provinces INTEGER NOT NULL DEFAULT\
+    \ 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY\
+    \ KEY (day, mien)\n);\n\nCREATE TABLE IF NOT EXISTS acm_places_category_mien (\n\
+    \    day DATE NOT NULL,\n    business_category TEXT NOT NULL DEFAULT '',\n   \
+    \ mien TEXT NOT NULL DEFAULT '',\n    places BIGINT NOT NULL DEFAULT 0,\n    synced_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (day, business_category,\
+    \ mien)\n);\n\nCREATE TABLE IF NOT EXISTS acm_kpi_window (\n    window_days INTEGER\
+    \ NOT NULL,\n    as_of DATE NOT NULL,\n    views BIGINT NOT NULL DEFAULT 0,\n\
+    \    views_prev BIGINT NOT NULL DEFAULT 0,\n    views_change_pct DOUBLE PRECISION,\n\
+    \    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,\n    views_per_minute\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    places BIGINT NOT NULL DEFAULT 0,\n\
+    \    places_prev BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT NOT NULL DEFAULT\
+    \ 0,\n    partners_prev BIGINT NOT NULL DEFAULT 0,\n    provinces INTEGER NOT\
+    \ NULL DEFAULT 0,\n    provinces_total INTEGER NOT NULL DEFAULT 0,\n    synced_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (window_days,\
+    \ as_of)\n);\n\nCREATE TABLE IF NOT EXISTS acm_top_partners_window (\n    window_days\
+    \ INTEGER NOT NULL,\n    as_of DATE NOT NULL,\n    workspace_id BIGINT NOT NULL,\n\
+    \    rank BIGINT NOT NULL,\n    workspace_name TEXT,\n    workspace_class TEXT,\n\
+    \    business_category TEXT,\n    views BIGINT NOT NULL DEFAULT 0,\n    places\
+    \ BIGINT NOT NULL DEFAULT 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    PRIMARY KEY (window_days, as_of, workspace_id)\n);\n\nCREATE TABLE IF NOT\
+    \ EXISTS acm_sync_runs (\n    id SERIAL PRIMARY KEY,\n    started_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    finished_at TIMESTAMPTZ,\n    status\
+    \ TEXT NOT NULL,\n    functions_called INTEGER NOT NULL DEFAULT 0,\n    rows_written\
+    \ INTEGER NOT NULL DEFAULT 0,\n    error TEXT\n);\n\n-- MCP API keys (2026-12-04):\
+    \ khóa JWT riêng cho MCP server /mcp.\n-- Chỉ lưu key_id (jti trong JWT), KHÔNG\
+    \ lưu plaintext key; key trả 1 lần\n-- lúc generate. Thu hồi = set revoked_at\
+    \ (soft, giữ audit).\nCREATE TABLE IF NOT EXISTS mcp_api_keys (\n    id UUID PRIMARY\
+    \ KEY DEFAULT gen_random_uuid(),\n    name TEXT NOT NULL,\n    role TEXT NOT NULL\
+    \ CHECK (role IN ('user', 'root')),\n    key_id TEXT NOT NULL UNIQUE,\n    revoked_at\
+    \ TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n"
 ---
 apiVersion: apps/v1
 kind: StatefulSet
