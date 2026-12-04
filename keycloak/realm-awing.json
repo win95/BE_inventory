@@ -1,0 +1,123 @@
+{
+  "bruteForceProtected": true,
+  "clients": [
+    {
+      "clientId": "awing-web",
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "email",
+        "roles"
+      ],
+      "description": "Website AWING — đăng nhập qua BE (BFF, direct grant). Client secret tự sinh khi import: lấy trong Admin Console (Clients → awing-web → Credentials) rồi đặt KEYCLOAK_CLIENT_SECRET trong BE_inventory/.env (xem SETUP.md §6.19).",
+      "directAccessGrantsEnabled": true,
+      "enabled": true,
+      "implicitFlowEnabled": false,
+      "name": "AWING Website",
+      "optionalClientScopes": [
+        "address",
+        "phone",
+        "offline_access"
+      ],
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "redirectUris": [
+        "http://localhost:3000/api/backend/api/auth/keycloak/callback",
+        "http://127.0.0.1:3000/api/backend/api/auth/keycloak/callback",
+        "http://localhost:3100/api/backend/api/auth/keycloak/callback",
+        "http://127.0.0.1:3100/api/backend/api/auth/keycloak/callback",
+        "https://awing.cloud/api/backend/api/auth/keycloak/callback",
+        "https://home.awifi.vn/api/backend/api/auth/keycloak/callback"
+      ],
+      "rootUrl": "http://localhost:3000",
+      "serviceAccountsEnabled": false,
+      "standardFlowEnabled": true,
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3100",
+        "http://127.0.0.1:3100",
+        "https://awing.cloud",
+        "https://home.awifi.vn"
+      ]
+    },
+    {
+      "clientId": "awing-be",
+      "description": "Backend BE_inventory — service account gọi Admin API (không dùng đăng nhập user). Secret tự sinh khi import: Admin Console (Clients → awing-be → Credentials) rồi đặt KEYCLOAK_SERVICE_CLIENT_SECRET (xem SETUP.md §6.19).",
+      "directAccessGrantsEnabled": false,
+      "enabled": true,
+      "implicitFlowEnabled": false,
+      "name": "AWING Backend",
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false
+    }
+  ],
+  "defaultLocale": "vi",
+  "defaultRoles": [
+    "account",
+    "offline_access",
+    "uma_authorization"
+  ],
+  "displayName": "AWING",
+  "duplicateEmailsAllowed": false,
+  "enabled": true,
+  "failureFactor": 5,
+  "identityProviders": [
+    {
+      "alias": "google",
+      "config": {
+        "clientId": "${GOOGLE_CLIENT_ID}",
+        "clientSecret": "${GOOGLE_CLIENT_SECRET}",
+        "syncMode": "IMPORT"
+      },
+      "displayName": "Google",
+      "enabled": false,
+      "firstBrokerLoginFlowAlias": "first broker login",
+      "providerId": "google"
+    }
+  ],
+  "loginWithEmailAllowed": true,
+  "maxDeltaTimeSeconds": 43200,
+  "maxFailureWaitSeconds": 900,
+  "passwordPolicy": "length(8) and notUsername",
+  "realm": "awing",
+  "registrationAllowed": false,
+  "rememberMe": false,
+  "resetPasswordAllowed": true,
+  "roles": {
+    "realm": [
+      {
+        "description": "Tài khoản AWING — role mặc định cho mọi user mới (xem defaultRoles). BE gán/thu hồi qua Keycloak Admin API; phân quyền 3 lớp vẫn do BE quản lý server-side, Keycloak chỉ gánh phía Tài khoản qua role này và customer.",
+        "name": "account"
+      },
+      {
+        "description": "Khách hàng AWING — BE gán qua Keycloak Admin API khi lead chuyển thành tài khoản (KHÔNG phải role mặc định).",
+        "name": "customer"
+      }
+    ]
+  },
+  "sslRequired": "external",
+  "supportedLocales": [
+    "vi",
+    "en"
+  ],
+  "users": [
+    {
+      "clientRoles": {
+        "realm-management": [
+          "manage-users",
+          "query-users",
+          "view-users"
+        ]
+      },
+      "enabled": true,
+      "serviceAccountClientId": "awing-be",
+      "username": "service-account-awing-be"
+    }
+  ],
+  "verifyEmail": false,
+  "waitIncrementSeconds": 60
+}

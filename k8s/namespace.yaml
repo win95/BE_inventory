@@ -1,0 +1,11 @@
+# Namespace cho toàn bộ workload AWING trên k8s.
+# Khớp file cùng tên bên FE repo (FE_inventory/k8s/namespace.yaml):
+# cả 2 repo dùng chung namespace `pmo` trong cùng cluster.
+# (Staging dùng CHUNG namespace `pmo`, KHÁC cluster — xem
+# ke-hoach-deploy-2-moi-truong.md; không có namespace riêng cho staging.)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pmo
+  labels:
+    app.kubernetes.io/part-of: awing

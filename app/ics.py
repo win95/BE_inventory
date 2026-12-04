@@ -28,7 +28,7 @@ def _parse_iso(value: str) -> datetime.datetime | None:
             offset = datetime.timedelta(hours=int(digits[:2]), minutes=int(digits[2:]))
             tzinfo = datetime.timezone(sign * offset)
         else:
-            tzinfo = datetime.timezone.utc
+            tzinfo = datetime.UTC
         return datetime.datetime(year, month, day, hour, minute, second, tzinfo=tzinfo)
     except ValueError:
         # Múi giờ lệch quá 24h (vd +25:00) hoặc ngày giờ không hợp lệ —
@@ -48,7 +48,7 @@ def _escape_text(value: str) -> str:
 
 
 def _fmt(dt: datetime.datetime) -> str:
-    return dt.astimezone(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return dt.astimezone(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
 
 
 def build_ics(
@@ -66,7 +66,7 @@ def build_ics(
     end_dt = _parse_iso(end) if end else None
     if end_dt is None or end_dt <= start_dt:
         end_dt = start_dt + datetime.timedelta(hours=1)
-    now = _fmt(datetime.datetime.now(datetime.timezone.utc))
+    now = _fmt(datetime.datetime.now(datetime.UTC))
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",

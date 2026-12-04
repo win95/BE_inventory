@@ -1,0 +1,35 @@
+# Override production cho BE compose — dùng KÈM docker-compose.yml gốc:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# KHÔNG sửa docker-compose.yml gốc để khỏi phá dev local.
+#
+# Thay đổi so với dev:
+# - Xóa toàn bộ port publish của be/be-db/redis-be/keycloak — không service
+#   nào mở ra host; BE chỉ gọi được qua FE BFF (/api/backend/*) và webhook
+#   Strapi, Keycloak chỉ gọi được qua Caddy (auth.awing.cloud, ở FE compose).
+# - Keycloak chạy production: `start` thay vì `start-dev`, KC_HOSTNAME là
+#   URL public https://auth.awing.cloud (trình duyệt dùng domain thật, bỏ
+#   mẹo /etc/hosts 127.0.0.1 keycloak). BE vẫn gọi Keycloak nội bộ qua
+#   KEYCLOAK_URL=http://keycloak:8080 (giữ nguyên trong compose gốc).
+#   Giữ KC_PROXY_HEADERS=xforwarded đã có ở base (TLS terminate ở Caddy).
+#
+# LƯU Ý: `ports: !override []` cần Compose v2.12+. TRÊN MÁY DEPLOY, chạy
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml config
+# để xác nhận ports đã bị xóa trước khi up (xem ke-hoach-deploy.md §6);
+# firewall VPS (ufw) chỉ mở 22/80/443 là lớp chặn ngoài cùng.
+
+services:
+  be:
+    ports: !override []
+
+  be-db:
+    ports: !override []
+
+  redis-be:
+    ports: !override []
+
+  keycloak:
+    ports: !override []
+    command: ["start", "--import-realm"]
+    environment:
+      KC_HOSTNAME: https://auth.awing.cloud
+      KC_HOSTNAME_STRICT: "true"

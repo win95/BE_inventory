@@ -3,4 +3,21 @@ uvicorn[standard]==0.54.0
 pydantic==2.14.3
 PyJWT==2.15.1
 python-multipart==0.0.34  # BE 16: upload CV (multipart/form-data)
+h3==4.5.1  # R2-1 (BE 28): chỉ mục H3 res 7/8 cho heatmap
+openpyxl==3.1.5  # R2-1 (BE 37): xuất file XLSX
+reportlab==5.1.2  # R2-1 (BE 37): xuất file PDF
+httpx==0.29.0  # R2-3 (BE 39): OIDC Keycloak — discovery/token/userinfo; BE 40c: Admin API + direct grant
+mcp==2.3.0  # MCP server /mcp (Streamable HTTP, SDK v2 MCPServer) — 2026-12-04
+redis==8.2.0  # Redis mới `redis-be` (BE + Keycloak cache, rate limit, Data API cache — 01/12/2026)
+# BE 40c: argon2-cffi ĐÃ XOÁ — mật khẩu nằm ở Keycloak, BE không hash nữa
+# (app/passwords.py đã xoá cùng BE 40c).
+# Test local (không đưa vào deploy): pytest — cài riêng trong venv, không
+# commit vào requirements (tran cấm push test). httpx giờ là dep runtime
+# (BE 39 OIDC) nên đã đưa lên trên.
 python-dotenv>=1.0
+SQLAlchemy[asyncio]>=2.0  # [asyncio] = greenlet, bắt buộc cho create_async_engine
+asyncpg==0.32.0  # Phase 2A: driver async cho create_async_engine (SQLAlchemy 2.1.9)
+# psycopg GIỮ LẠI: tests/conftest.py (root) vẫn trỏ DATABASE_URL test
+# bằng scheme postgresql+psycopg — Wave 2B viết lại tests sang async
+# rồi mới xóa dòng này (grep psycopg toàn repo trước khi xóa).
+psycopg[binary]>=3.1

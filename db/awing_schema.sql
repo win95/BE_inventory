@@ -1,0 +1,425 @@
+-- Contract đọc/ghi BE (schema awing). Pipeline/DWH populate fact/MV; BE không ETL.
+-- Dev: mount vào be-db init. Prod: platform apply DDL; BE không chạy lúc boot.
+
+CREATE SCHEMA IF NOT EXISTS awing;
+SET search_path TO awing, public;
+
+-- === Dim / lookup ===
+
+CREATE TABLE IF NOT EXISTS provinces (
+    province TEXT PRIMARY KEY,
+    level INTEGER NOT NULL CHECK (level BETWEEN 1 AND 5),
+    venues INTEGER NOT NULL DEFAULT 0,
+    region TEXT
+);
+
+CREATE TABLE IF NOT EXISTS venue_types (
+    type TEXT PRIMARY KEY,
+    count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ad_formats (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    metric_label TEXT NOT NULL DEFAULT 'Engagement',
+    metric_value DOUBLE PRECISION,
+    duration_seconds INTEGER,
+    description TEXT
+);
+
+CREATE TABLE IF NOT EXISTS industry_stats (
+    industry TEXT PRIMARY KEY,
+    engagement DOUBLE PRECISION,
+    reach INTEGER,
+    impressions INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS data_labels (
+    dim TEXT NOT NULL,
+    code TEXT NOT NULL,
+    label_vi TEXT NOT NULL,
+    label_en TEXT NOT NULL,
+    PRIMARY KEY (dim, code)
+);
+
+CREATE TABLE IF NOT EXISTS province_aliases (
+    alias TEXT PRIMARY KEY,
+    province TEXT NOT NULL
+);
+
+-- === Facts (pipeline ghi) ===
+
+CREATE TABLE IF NOT EXISTS fact_daily_metrics (
+    date DATE NOT NULL,
+    province TEXT NOT NULL,
+    venue_type TEXT NOT NULL,
+    connections INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    venues INTEGER NOT NULL DEFAULT 0,
+    partners INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'dwh',
+    PRIMARY KEY (date, province, venue_type)
+);
+
+CREATE TABLE IF NOT EXISTS agg_national_daily (
+    date DATE PRIMARY KEY,
+    connections INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    venues INTEGER NOT NULL DEFAULT 0,
+    partners INTEGER NOT NULL DEFAULT 0,
+    provinces_covered INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'dwh'
+);
+
+CREATE TABLE IF NOT EXISTS fact_hex (
+    date DATE NOT NULL,
+    res INTEGER NOT NULL,
+    h3_index TEXT NOT NULL,
+    province TEXT NOT NULL,
+    connections INTEGER NOT NULL DEFAULT 0,
+    venues INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'dwh',
+    PRIMARY KEY (date, res, h3_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fact_date_province_venue
+    ON fact_daily_metrics (date, province, venue_type);
+CREATE INDEX IF NOT EXISTS idx_fact_date_venue ON fact_daily_metrics (date, venue_type);
+CREATE INDEX IF NOT EXISTS idx_hex_date_res_province ON fact_hex (date, res, province);
+CREATE INDEX IF NOT EXISTS idx_provinces_region ON provinces (region);
+CREATE INDEX IF NOT EXISTS idx_agg_national_daily_date ON agg_national_daily (date);
+
+-- === Nghiệp vụ BE (ghi) ===
+
+CREATE TABLE IF NOT EXISTS leads (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    message TEXT,
+    company TEXT NOT NULL DEFAULT '',
+    industry TEXT,
+    brand TEXT,
+    regions TEXT,
+    notes TEXT,
+    consent_contact INTEGER NOT NULL DEFAULT 0,
+    consent_marketing INTEGER NOT NULL DEFAULT 0,
+    language TEXT NOT NULL DEFAULT 'vi',
+    market TEXT NOT NULL DEFAULT 'vn',
+    source TEXT,
+    utm TEXT,
+    turnstile_checked INTEGER NOT NULL DEFAULT 0,
+    verified INTEGER NOT NULL DEFAULT 0,
+    verified_at TIMESTAMPTZ,
+    converted_keycloak_sub TEXT,
+    converted_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS lead_otps (
+    id SERIAL PRIMARY KEY,
+    lead_id INTEGER NOT NULL REFERENCES leads (id),
+    code_hash TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS lead_consents (
+    id SERIAL PRIMARY KEY,
+    lead_id INTEGER NOT NULL REFERENCES leads (id),
+    purpose TEXT NOT NULL,
+    granted INTEGER NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS crm_jobs (
+    id SERIAL PRIMARY KEY,
+    lead_id INTEGER NOT NULL REFERENCES leads (id),
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    payload TEXT NOT NULL,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS newsletter_subscribers (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    locale TEXT NOT NULL DEFAULT 'vi',
+    status TEXT NOT NULL DEFAULT 'pending',
+    confirm_token_hash TEXT,
+    confirm_token_created_at TIMESTAMPTZ,
+    confirmed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS contact_messages (
+    id SERIAL PRIMARY KEY,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS event_registrations (
+    id SERIAL PRIMARY KEY,
+    event_slug TEXT NOT NULL,
+    event_title TEXT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT,
+    consent INTEGER NOT NULL DEFAULT 0,
+    locale TEXT NOT NULL DEFAULT 'vi',
+    start_date TEXT,
+    end_date TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS job_applications (
+    id SERIAL PRIMARY KEY,
+    job_slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL,
+    phone TEXT,
+    cover_note TEXT,
+    file_path TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    consent INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS crm_outbox (
+    id SERIAL PRIMARY KEY,
+    kind TEXT NOT NULL,
+    ref_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    payload TEXT NOT NULL,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS unlock_grants (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    dimension TEXT NOT NULL,
+    value TEXT NOT NULL,
+    source TEXT NOT NULL,
+    lead_id INTEGER REFERENCES leads (id),
+    granted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (email, dimension, value)
+);
+
+CREATE TABLE IF NOT EXISTS saved_views (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    lead_id INTEGER REFERENCES leads (id),
+    name TEXT,
+    filters_json TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS data_access_log (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    lead_id INTEGER REFERENCES leads (id),
+    endpoint TEXT NOT NULL,
+    filters_json TEXT,
+    viewed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS document_views (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    lead_id INTEGER REFERENCES leads (id),
+    resource_type TEXT,
+    resource_slug TEXT,
+    viewed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS consents (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    granted INTEGER NOT NULL,
+    source TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS identity_audit (
+    id SERIAL PRIMARY KEY,
+    actor_email TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail_json TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS account_activation_tokens (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL,
+    keycloak_sub TEXT,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    used_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS deleted_accounts (
+    keycloak_sub TEXT PRIMARY KEY,
+    email TEXT NOT NULL,
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS webhook_events (
+    id SERIAL PRIMARY KEY,
+    source TEXT NOT NULL DEFAULT 'strapi',
+    event TEXT NOT NULL,
+    content_type TEXT,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    payload TEXT
+);
+
+CREATE TABLE IF NOT EXISTS export_jobs (
+    id SERIAL PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'data',
+    owner_key TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    format TEXT NOT NULL,
+    params_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    file_name TEXT,
+    file_path TEXT,
+    email TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    done_at TIMESTAMPTZ
+);
+-- === ACM sync (Phase 1.5) — bảng đồng bộ từ ACMBASE_URL ===
+-- API /v1 chỉ đọc DATABASE_URL; AcmSyncWorker kéo dữ liệu từ 7 function
+-- reporting.* trên ACM về các bảng này (xem docs: dong-bo-acm-ve-app-db.md).
+-- DB đã tồn tại: chạy tay 1 lần `psql "$DATABASE_URL" -f db/awing_schema.sql`
+-- (toàn bộ CREATE TABLE IF NOT EXISTS nên chạy lại an toàn).
+-- business_category / mien NULL phía function (= "chưa có nhãn" /
+-- "chưa xác định tỉnh") được sync ghi '' vì khóa chính không chứa NULL;
+-- API map '' lại thành NULL khi trả về.
+
+CREATE TABLE IF NOT EXISTS acm_timeseries_daily (
+    period_date DATE PRIMARY KEY,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS acm_province_daily (
+    day DATE NOT NULL,
+    province_code TEXT NOT NULL,
+    province_name TEXT NOT NULL,
+    region_name TEXT,
+    mien TEXT,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    top_categories TEXT,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, province_code)
+);
+CREATE INDEX IF NOT EXISTS idx_acm_province_daily_province_day
+    ON acm_province_daily (province_code, day);
+
+CREATE TABLE IF NOT EXISTS acm_category_daily (
+    day DATE NOT NULL,
+    business_category TEXT NOT NULL DEFAULT '',
+    places BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    views_share_pct DOUBLE PRECISION,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, business_category)
+);
+
+CREATE TABLE IF NOT EXISTS acm_mien_daily (
+    day DATE NOT NULL,
+    mien TEXT NOT NULL DEFAULT '',
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    provinces INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, mien)
+);
+
+CREATE TABLE IF NOT EXISTS acm_places_category_mien (
+    day DATE NOT NULL,
+    business_category TEXT NOT NULL DEFAULT '',
+    mien TEXT NOT NULL DEFAULT '',
+    places BIGINT NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, business_category, mien)
+);
+
+CREATE TABLE IF NOT EXISTS acm_kpi_window (
+    window_days INTEGER NOT NULL,
+    as_of DATE NOT NULL,
+    views BIGINT NOT NULL DEFAULT 0,
+    views_prev BIGINT NOT NULL DEFAULT 0,
+    views_change_pct DOUBLE PRECISION,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    views_per_minute DOUBLE PRECISION NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    places_prev BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    partners_prev BIGINT NOT NULL DEFAULT 0,
+    provinces INTEGER NOT NULL DEFAULT 0,
+    provinces_total INTEGER NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (window_days, as_of)
+);
+
+CREATE TABLE IF NOT EXISTS acm_top_partners_window (
+    window_days INTEGER NOT NULL,
+    as_of DATE NOT NULL,
+    workspace_id BIGINT NOT NULL,
+    rank BIGINT NOT NULL,
+    workspace_name TEXT,
+    workspace_class TEXT,
+    business_category TEXT,
+    views BIGINT NOT NULL DEFAULT 0,
+    places BIGINT NOT NULL DEFAULT 0,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (window_days, as_of, workspace_id)
+);
+
+CREATE TABLE IF NOT EXISTS acm_sync_runs (
+    id SERIAL PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL,
+    functions_called INTEGER NOT NULL DEFAULT 0,
+    rows_written INTEGER NOT NULL DEFAULT 0,
+    error TEXT
+);
+
+-- MCP API keys (2026-12-04): khóa JWT riêng cho MCP server /mcp.
+-- Chỉ lưu key_id (jti trong JWT), KHÔNG lưu plaintext key; key trả 1 lần
+-- lúc generate. Thu hồi = set revoked_at (soft, giữ audit).
+CREATE TABLE IF NOT EXISTS mcp_api_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('user', 'root')),
+    key_id TEXT NOT NULL UNIQUE,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

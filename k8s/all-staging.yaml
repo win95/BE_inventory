@@ -1,0 +1,925 @@
+# ======================================================================
+# GENERATED — KHONG SUA TAY.
+# Sinh bang: python3 k8s/render.py [--env prod|staging|all]  (tu k8s/kustomization.yaml + cac manifest goc)
+# Muon doi gi: sua manifest goc trong k8s/ roi chay lai script.
+#
+# BIEN THE: STAGING (home.awifi.vn) — namespace `pmo` (chung ca 2 env, khac cluster).
+#
+# Deploy 1 file:
+#   kubectl apply -f k8s/all-staging.yaml
+# (phuong an thay the: kubectl apply -k k8s/)
+#
+# TRUOC KHI APPLY, bat buoc:
+#   1. Tao 3 Secret that (KHONG co trong file nay — 3 file secret.yaml,
+#      redis-secret.yaml, keycloak-secret.yaml chi la template placeholder):
+#        kubectl create secret generic be-secret -n pmo ...
+#        kubectl create secret generic redis-secret -n pmo ...
+#        kubectl create secret generic keycloak-secret -n pmo ...
+#      (chi tiet: docs/docker-k8s.md §4.2)
+#   2. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
+#      (Ingress TLS dung letsencrypt-prod).
+#   3. Image registry.awing.vn phai ton tai
+#      (vd registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER — build/push
+#      truoc, CI thay $BUILD_NUMBER bang so that sau khi render;
+#      xem docs/docker-k8s.md §4.1).
+#   4. Secret `registry-dev-secret` (docker-registry, server
+#      registry.awing.vn) tao tay trong namespace pmo truoc khi apply —
+#      pod BE keo image qua imagePullSecrets nay.
+#   5. DNS: api.awifi.vn + auth.awifi.vn tro ve IP public cua Ingress controller.
+# ======================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pmo
+  labels:
+    app.kubernetes.io/part-of: awing
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: be-config
+  namespace: pmo
+  labels:
+    app: awing-be
+data:
+  KEYCLOAK_URL: https://auth.awifi.vn
+  KEYCLOAK_ADMIN_URL: http://keycloak.pmo.svc.cluster.local:8080
+  KEYCLOAK_REALM: awing
+  KEYCLOAK_CLIENT_ID: awing-web
+  KEYCLOAK_SERVICE_CLIENT_ID: awing-be
+  FRONTEND_ORIGIN: https://home.awifi.vn
+  FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
+  STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
+  DATA_CACHE_VERSION: '1'
+  EMAIL_PROVIDER: fake
+  EMAIL_FROM: no-reply@awifi.vn
+  OTP_TTL_MINUTES: '10'
+  OTP_MAX_ATTEMPTS: '5'
+  OTP_RESEND_COOLDOWN_SECONDS: '60'
+  LEAD_TOKEN_EXPIRE_MINUTES: '60'
+  DATA_API_RATE_LIMIT_PER_MINUTE: '60'
+  LOGIN_RATE_LIMIT_PER_MINUTE: '5'
+  REGISTER_RATE_LIMIT_PER_MINUTE: '5'
+  ME_PATCH_RATE_LIMIT_PER_MINUTE: '5'
+  LEAD_RATE_LIMIT_PER_MINUTE: '5'
+  CONTACT_RATE_LIMIT_PER_MINUTE: '5'
+  NEWSLETTER_RATE_LIMIT_PER_MINUTE: '5'
+  EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: '5'
+  CV_APPLY_RATE_LIMIT_PER_MINUTE: '3'
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: be-data
+  namespace: pmo
+  labels:
+    app: awing-be
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: csi-cephfs-sc
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-be
+  namespace: pmo
+  labels:
+    app: redis-be
+spec:
+  serviceName: redis-be
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-be
+  template:
+    metadata:
+      labels:
+        app: redis-be
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        command:
+        - sh
+        - -c
+        - exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy
+          noeviction --requirepass "$REDIS_BE_PASSWORD"
+        env:
+        - name: REDIS_BE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: redis-secret
+              key: REDIS_BE_PASSWORD
+        ports:
+        - containerPort: 6379
+          name: redis
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -a "$REDIS_BE_PASSWORD" ping
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -a "$REDIS_BE_PASSWORD" ping
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
+  volumeClaimTemplates:
+  - metadata:
+      name: redis-data
+      labels:
+        app: redis-be
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      storageClassName: csi-cephfs-sc
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-be
+  namespace: pmo
+  labels:
+    app: redis-be
+spec:
+  selector:
+    app: redis-be
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: keycloak-db
+  namespace: pmo
+  labels:
+    app: keycloak-db
+spec:
+  serviceName: keycloak-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak-db
+  template:
+    metadata:
+      labels:
+        app: keycloak-db
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: postgres
+        image: postgres:16
+        env:
+        - name: POSTGRES_DB
+          value: keycloak
+        - name: POSTGRES_USER
+          value: keycloak
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-secret
+              key: KEYCLOAK_DB_PASSWORD
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - containerPort: 5432
+          name: postgres
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - keycloak
+            - -d
+            - keycloak
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - keycloak
+            - -d
+            - keycloak
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: keycloak-db-data
+          mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+  - metadata:
+      name: keycloak-db-data
+      labels:
+        app: keycloak-db
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      storageClassName: csi-cephfs-sc
+      resources:
+        requests:
+          storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak-db
+  namespace: pmo
+  labels:
+    app: keycloak-db
+spec:
+  selector:
+    app: keycloak-db
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: be-db-schema
+  namespace: pmo
+  labels:
+    app: be-db
+data:
+  01-awing_schema.sql: "-- Contract đọc/ghi BE (schema awing). Pipeline/DWH populate\
+    \ fact/MV; BE không ETL.\n-- Dev: mount vào be-db init. Prod: platform apply DDL;\
+    \ BE không chạy lúc boot.\n\nCREATE SCHEMA IF NOT EXISTS awing;\nSET search_path\
+    \ TO awing, public;\n\n-- === Dim / lookup ===\n\nCREATE TABLE IF NOT EXISTS provinces\
+    \ (\n    province TEXT PRIMARY KEY,\n    level INTEGER NOT NULL CHECK (level BETWEEN\
+    \ 1 AND 5),\n    venues INTEGER NOT NULL DEFAULT 0,\n    region TEXT\n);\n\nCREATE\
+    \ TABLE IF NOT EXISTS venue_types (\n    type TEXT PRIMARY KEY,\n    count INTEGER\
+    \ NOT NULL DEFAULT 0\n);\n\nCREATE TABLE IF NOT EXISTS ad_formats (\n    id SERIAL\
+    \ PRIMARY KEY,\n    name TEXT NOT NULL UNIQUE,\n    metric_label TEXT NOT NULL\
+    \ DEFAULT 'Engagement',\n    metric_value DOUBLE PRECISION,\n    duration_seconds\
+    \ INTEGER,\n    description TEXT\n);\n\nCREATE TABLE IF NOT EXISTS industry_stats\
+    \ (\n    industry TEXT PRIMARY KEY,\n    engagement DOUBLE PRECISION,\n    reach\
+    \ INTEGER,\n    impressions INTEGER\n);\n\nCREATE TABLE IF NOT EXISTS data_labels\
+    \ (\n    dim TEXT NOT NULL,\n    code TEXT NOT NULL,\n    label_vi TEXT NOT NULL,\n\
+    \    label_en TEXT NOT NULL,\n    PRIMARY KEY (dim, code)\n);\n\nCREATE TABLE\
+    \ IF NOT EXISTS province_aliases (\n    alias TEXT PRIMARY KEY,\n    province\
+    \ TEXT NOT NULL\n);\n\n-- === Facts (pipeline ghi) ===\n\nCREATE TABLE IF NOT\
+    \ EXISTS fact_daily_metrics (\n    date DATE NOT NULL,\n    province TEXT NOT\
+    \ NULL,\n    venue_type TEXT NOT NULL,\n    connections INTEGER NOT NULL DEFAULT\
+    \ 0,\n    views INTEGER NOT NULL DEFAULT 0,\n    venues INTEGER NOT NULL DEFAULT\
+    \ 0,\n    partners INTEGER NOT NULL DEFAULT 0,\n    source TEXT NOT NULL DEFAULT\
+    \ 'dwh',\n    PRIMARY KEY (date, province, venue_type)\n);\n\nCREATE TABLE IF\
+    \ NOT EXISTS agg_national_daily (\n    date DATE PRIMARY KEY,\n    connections\
+    \ INTEGER NOT NULL DEFAULT 0,\n    views INTEGER NOT NULL DEFAULT 0,\n    venues\
+    \ INTEGER NOT NULL DEFAULT 0,\n    partners INTEGER NOT NULL DEFAULT 0,\n    provinces_covered\
+    \ INTEGER NOT NULL DEFAULT 0,\n    source TEXT NOT NULL DEFAULT 'dwh'\n);\n\n\
+    CREATE TABLE IF NOT EXISTS fact_hex (\n    date DATE NOT NULL,\n    res INTEGER\
+    \ NOT NULL,\n    h3_index TEXT NOT NULL,\n    province TEXT NOT NULL,\n    connections\
+    \ INTEGER NOT NULL DEFAULT 0,\n    venues INTEGER NOT NULL DEFAULT 0,\n    source\
+    \ TEXT NOT NULL DEFAULT 'dwh',\n    PRIMARY KEY (date, res, h3_index)\n);\n\n\
+    CREATE INDEX IF NOT EXISTS idx_fact_date_province_venue\n    ON fact_daily_metrics\
+    \ (date, province, venue_type);\nCREATE INDEX IF NOT EXISTS idx_fact_date_venue\
+    \ ON fact_daily_metrics (date, venue_type);\nCREATE INDEX IF NOT EXISTS idx_hex_date_res_province\
+    \ ON fact_hex (date, res, province);\nCREATE INDEX IF NOT EXISTS idx_provinces_region\
+    \ ON provinces (region);\nCREATE INDEX IF NOT EXISTS idx_agg_national_daily_date\
+    \ ON agg_national_daily (date);\n\n-- === Nghiệp vụ BE (ghi) ===\n\nCREATE TABLE\
+    \ IF NOT EXISTS leads (\n    id SERIAL PRIMARY KEY,\n    name TEXT NOT NULL,\n\
+    \    email TEXT NOT NULL,\n    phone TEXT NOT NULL,\n    message TEXT,\n    company\
+    \ TEXT NOT NULL DEFAULT '',\n    industry TEXT,\n    brand TEXT,\n    regions\
+    \ TEXT,\n    notes TEXT,\n    consent_contact INTEGER NOT NULL DEFAULT 0,\n  \
+    \  consent_marketing INTEGER NOT NULL DEFAULT 0,\n    language TEXT NOT NULL DEFAULT\
+    \ 'vi',\n    market TEXT NOT NULL DEFAULT 'vn',\n    source TEXT,\n    utm TEXT,\n\
+    \    turnstile_checked INTEGER NOT NULL DEFAULT 0,\n    verified INTEGER NOT NULL\
+    \ DEFAULT 0,\n    verified_at TIMESTAMPTZ,\n    converted_keycloak_sub TEXT,\n\
+    \    converted_at TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS lead_otps (\n    id SERIAL PRIMARY KEY,\n   \
+    \ lead_id INTEGER NOT NULL REFERENCES leads (id),\n    code_hash TEXT NOT NULL,\n\
+    \    expires_at TIMESTAMPTZ NOT NULL,\n    attempts INTEGER NOT NULL DEFAULT 0,\n\
+    \    used INTEGER NOT NULL DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS lead_consents (\n    id\
+    \ SERIAL PRIMARY KEY,\n    lead_id INTEGER NOT NULL REFERENCES leads (id),\n \
+    \   purpose TEXT NOT NULL,\n    granted INTEGER NOT NULL,\n    created_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS crm_jobs\
+    \ (\n    id SERIAL PRIMARY KEY,\n    lead_id INTEGER NOT NULL REFERENCES leads\
+    \ (id),\n    status TEXT NOT NULL DEFAULT 'pending',\n    attempts INTEGER NOT\
+    \ NULL DEFAULT 0,\n    next_retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    payload TEXT NOT NULL,\n    last_error TEXT,\n    created_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    updated_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS newsletter_subscribers (\n\
+    \    id SERIAL PRIMARY KEY,\n    email TEXT NOT NULL UNIQUE,\n    locale TEXT\
+    \ NOT NULL DEFAULT 'vi',\n    status TEXT NOT NULL DEFAULT 'pending',\n    confirm_token_hash\
+    \ TEXT,\n    confirm_token_created_at TIMESTAMPTZ,\n    confirmed_at TIMESTAMPTZ,\n\
+    \    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE\
+    \ IF NOT EXISTS contact_messages (\n    id SERIAL PRIMARY KEY,\n    type TEXT\
+    \ NOT NULL,\n    name TEXT NOT NULL,\n    email TEXT NOT NULL,\n    phone TEXT\
+    \ NOT NULL,\n    message TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS event_registrations (\n\
+    \    id SERIAL PRIMARY KEY,\n    event_slug TEXT NOT NULL,\n    event_title TEXT,\n\
+    \    name TEXT NOT NULL,\n    email TEXT NOT NULL,\n    phone TEXT,\n    consent\
+    \ INTEGER NOT NULL DEFAULT 0,\n    locale TEXT NOT NULL DEFAULT 'vi',\n    start_date\
+    \ TEXT,\n    end_date TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS job_applications (\n    id SERIAL PRIMARY KEY,\n\
+    \    job_slug TEXT NOT NULL,\n    name TEXT NOT NULL,\n    email TEXT NOT NULL,\n\
+    \    phone TEXT,\n    cover_note TEXT,\n    file_path TEXT NOT NULL,\n    file_name\
+    \ TEXT NOT NULL,\n    file_size INTEGER NOT NULL,\n    consent INTEGER NOT NULL\
+    \ DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS crm_outbox (\n    id SERIAL PRIMARY KEY,\n  \
+    \  kind TEXT NOT NULL,\n    ref_id INTEGER NOT NULL,\n    status TEXT NOT NULL\
+    \ DEFAULT 'pending',\n    attempts INTEGER NOT NULL DEFAULT 0,\n    next_retry_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    payload TEXT NOT NULL,\n\
+    \    last_error TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE\
+    \ IF NOT EXISTS unlock_grants (\n    id SERIAL PRIMARY KEY,\n    email TEXT NOT\
+    \ NULL,\n    dimension TEXT NOT NULL,\n    value TEXT NOT NULL,\n    source TEXT\
+    \ NOT NULL,\n    lead_id INTEGER REFERENCES leads (id),\n    granted_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    UNIQUE (email, dimension, value)\n\
+    );\n\nCREATE TABLE IF NOT EXISTS saved_views (\n    id SERIAL PRIMARY KEY,\n \
+    \   email TEXT NOT NULL,\n    lead_id INTEGER REFERENCES leads (id),\n    name\
+    \ TEXT,\n    filters_json TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL\
+    \ DEFAULT CURRENT_TIMESTAMP,\n    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS data_access_log (\n    id SERIAL PRIMARY KEY,\n\
+    \    email TEXT NOT NULL,\n    lead_id INTEGER REFERENCES leads (id),\n    endpoint\
+    \ TEXT NOT NULL,\n    filters_json TEXT,\n    viewed_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS document_views (\n    id\
+    \ SERIAL PRIMARY KEY,\n    email TEXT NOT NULL,\n    lead_id INTEGER REFERENCES\
+    \ leads (id),\n    resource_type TEXT,\n    resource_slug TEXT,\n    viewed_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS\
+    \ consents (\n    id SERIAL PRIMARY KEY,\n    email TEXT NOT NULL,\n    purpose\
+    \ TEXT NOT NULL,\n    granted INTEGER NOT NULL,\n    source TEXT,\n    created_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS\
+    \ identity_audit (\n    id SERIAL PRIMARY KEY,\n    actor_email TEXT NOT NULL,\n\
+    \    action TEXT NOT NULL,\n    detail_json TEXT,\n    created_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS account_activation_tokens\
+    \ (\n    id SERIAL PRIMARY KEY,\n    email TEXT NOT NULL,\n    keycloak_sub TEXT,\n\
+    \    token_hash TEXT NOT NULL UNIQUE,\n    expires_at TIMESTAMPTZ NOT NULL,\n\
+    \    used_at TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS deleted_accounts (\n    keycloak_sub TEXT PRIMARY\
+    \ KEY,\n    email TEXT NOT NULL,\n    deleted_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS webhook_events (\n    id\
+    \ SERIAL PRIMARY KEY,\n    source TEXT NOT NULL DEFAULT 'strapi',\n    event TEXT\
+    \ NOT NULL,\n    content_type TEXT,\n    received_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP,\n    payload TEXT\n);\n\nCREATE TABLE IF NOT EXISTS export_jobs\
+    \ (\n    id SERIAL PRIMARY KEY,\n    kind TEXT NOT NULL DEFAULT 'data',\n    owner_key\
+    \ TEXT NOT NULL,\n    tier TEXT NOT NULL,\n    format TEXT NOT NULL,\n    params_json\
+    \ TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending',\n    file_name TEXT,\n\
+    \    file_path TEXT,\n    email TEXT,\n    attempts INTEGER NOT NULL DEFAULT 0,\n\
+    \    last_error TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    done_at TIMESTAMPTZ\n);\n-- === ACM sync (Phase 1.5) — bảng đồng bộ từ ACMBASE_URL\
+    \ ===\n-- API /v1 chỉ đọc DATABASE_URL; AcmSyncWorker kéo dữ liệu từ 7 function\n\
+    -- reporting.* trên ACM về các bảng này (xem docs: dong-bo-acm-ve-app-db.md).\n\
+    -- DB đã tồn tại: chạy tay 1 lần `psql \"$DATABASE_URL\" -f db/awing_schema.sql`\n\
+    -- (toàn bộ CREATE TABLE IF NOT EXISTS nên chạy lại an toàn).\n-- business_category\
+    \ / mien NULL phía function (= \"chưa có nhãn\" /\n-- \"chưa xác định tỉnh\")\
+    \ được sync ghi '' vì khóa chính không chứa NULL;\n-- API map '' lại thành NULL\
+    \ khi trả về.\n\nCREATE TABLE IF NOT EXISTS acm_timeseries_daily (\n    period_date\
+    \ DATE PRIMARY KEY,\n    views BIGINT NOT NULL DEFAULT 0,\n    avg_views_per_day\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS acm_province_daily (\n \
+    \   day DATE NOT NULL,\n    province_code TEXT NOT NULL,\n    province_name TEXT\
+    \ NOT NULL,\n    region_name TEXT,\n    mien TEXT,\n    views BIGINT NOT NULL\
+    \ DEFAULT 0,\n    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,\n   \
+    \ places BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT NOT NULL DEFAULT 0,\n\
+    \    top_categories TEXT,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    PRIMARY KEY (day, province_code)\n);\nCREATE INDEX IF NOT EXISTS idx_acm_province_daily_province_day\n\
+    \    ON acm_province_daily (province_code, day);\n\nCREATE TABLE IF NOT EXISTS\
+    \ acm_category_daily (\n    day DATE NOT NULL,\n    business_category TEXT NOT\
+    \ NULL DEFAULT '',\n    places BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT\
+    \ NOT NULL DEFAULT 0,\n    views BIGINT NOT NULL DEFAULT 0,\n    avg_views_per_day\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    views_share_pct DOUBLE PRECISION,\n\
+    \    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY\
+    \ (day, business_category)\n);\n\nCREATE TABLE IF NOT EXISTS acm_mien_daily (\n\
+    \    day DATE NOT NULL,\n    mien TEXT NOT NULL DEFAULT '',\n    views BIGINT\
+    \ NOT NULL DEFAULT 0,\n    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT\
+    \ 0,\n    places BIGINT NOT NULL DEFAULT 0,\n    provinces INTEGER NOT NULL DEFAULT\
+    \ 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY\
+    \ KEY (day, mien)\n);\n\nCREATE TABLE IF NOT EXISTS acm_places_category_mien (\n\
+    \    day DATE NOT NULL,\n    business_category TEXT NOT NULL DEFAULT '',\n   \
+    \ mien TEXT NOT NULL DEFAULT '',\n    places BIGINT NOT NULL DEFAULT 0,\n    synced_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (day, business_category,\
+    \ mien)\n);\n\nCREATE TABLE IF NOT EXISTS acm_kpi_window (\n    window_days INTEGER\
+    \ NOT NULL,\n    as_of DATE NOT NULL,\n    views BIGINT NOT NULL DEFAULT 0,\n\
+    \    views_prev BIGINT NOT NULL DEFAULT 0,\n    views_change_pct DOUBLE PRECISION,\n\
+    \    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,\n    views_per_minute\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    places BIGINT NOT NULL DEFAULT 0,\n\
+    \    places_prev BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT NOT NULL DEFAULT\
+    \ 0,\n    partners_prev BIGINT NOT NULL DEFAULT 0,\n    provinces INTEGER NOT\
+    \ NULL DEFAULT 0,\n    provinces_total INTEGER NOT NULL DEFAULT 0,\n    synced_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (window_days,\
+    \ as_of)\n);\n\nCREATE TABLE IF NOT EXISTS acm_top_partners_window (\n    window_days\
+    \ INTEGER NOT NULL,\n    as_of DATE NOT NULL,\n    workspace_id BIGINT NOT NULL,\n\
+    \    rank BIGINT NOT NULL,\n    workspace_name TEXT,\n    workspace_class TEXT,\n\
+    \    business_category TEXT,\n    views BIGINT NOT NULL DEFAULT 0,\n    places\
+    \ BIGINT NOT NULL DEFAULT 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    PRIMARY KEY (window_days, as_of, workspace_id)\n);\n\nCREATE TABLE IF NOT\
+    \ EXISTS acm_sync_runs (\n    id SERIAL PRIMARY KEY,\n    started_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    finished_at TIMESTAMPTZ,\n    status\
+    \ TEXT NOT NULL,\n    functions_called INTEGER NOT NULL DEFAULT 0,\n    rows_written\
+    \ INTEGER NOT NULL DEFAULT 0,\n    error TEXT\n);\n\n-- MCP API keys (2026-12-04):\
+    \ khóa JWT riêng cho MCP server /mcp.\n-- Chỉ lưu key_id (jti trong JWT), KHÔNG\
+    \ lưu plaintext key; key trả 1 lần\n-- lúc generate. Thu hồi = set revoked_at\
+    \ (soft, giữ audit).\nCREATE TABLE IF NOT EXISTS mcp_api_keys (\n    id UUID PRIMARY\
+    \ KEY DEFAULT gen_random_uuid(),\n    name TEXT NOT NULL,\n    role TEXT NOT NULL\
+    \ CHECK (role IN ('user', 'root')),\n    key_id TEXT NOT NULL UNIQUE,\n    revoked_at\
+    \ TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: be-db
+  namespace: pmo
+  labels:
+    app: be-db
+spec:
+  serviceName: be-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: be-db
+  template:
+    metadata:
+      labels:
+        app: be-db
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: postgres
+        image: postgres:16
+        env:
+        - name: POSTGRES_DB
+          value: awing
+        - name: POSTGRES_USER
+          value: awing
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: be-secret
+              key: BE_DB_PASSWORD
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - containerPort: 5432
+          name: postgres
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - awing
+            - -d
+            - awing
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - awing
+            - -d
+            - awing
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: be-db-data
+          mountPath: /var/lib/postgresql/data
+        - name: be-db-schema
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+      volumes:
+      - name: be-db-schema
+        configMap:
+          name: be-db-schema
+  volumeClaimTemplates:
+  - metadata:
+      name: be-db-data
+      labels:
+        app: be-db
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      storageClassName: csi-cephfs-sc
+      resources:
+        requests:
+          storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: be-db
+  namespace: pmo
+  labels:
+    app: be-db
+spec:
+  selector:
+    app: be-db
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-realm
+  namespace: pmo
+  labels:
+    app: keycloak
+data:
+  realm-awing.json: "{\n  \"bruteForceProtected\": true,\n  \"clients\": [\n    {\n\
+    \      \"clientId\": \"awing-web\",\n      \"defaultClientScopes\": [\n      \
+    \  \"web-origins\",\n        \"acr\",\n        \"profile\",\n        \"email\"\
+    ,\n        \"roles\"\n      ],\n      \"description\": \"Website AWING — đăng\
+    \ nhập qua BE (BFF, direct grant). Client secret tự sinh khi import: lấy trong\
+    \ Admin Console (Clients → awing-web → Credentials) rồi đặt KEYCLOAK_CLIENT_SECRET\
+    \ trong BE_inventory/.env (xem SETUP.md §6.19).\",\n      \"directAccessGrantsEnabled\"\
+    : true,\n      \"enabled\": true,\n      \"implicitFlowEnabled\": false,\n   \
+    \   \"name\": \"AWING Website\",\n      \"optionalClientScopes\": [\n        \"\
+    address\",\n        \"phone\",\n        \"offline_access\"\n      ],\n      \"\
+    protocol\": \"openid-connect\",\n      \"publicClient\": false,\n      \"redirectUris\"\
+    : [\n        \"http://localhost:3000/api/backend/api/auth/keycloak/callback\"\
+    ,\n        \"http://127.0.0.1:3000/api/backend/api/auth/keycloak/callback\",\n\
+    \        \"http://localhost:3100/api/backend/api/auth/keycloak/callback\",\n \
+    \       \"http://127.0.0.1:3100/api/backend/api/auth/keycloak/callback\",\n  \
+    \      \"https://awing.cloud/api/backend/api/auth/keycloak/callback\",\n     \
+    \   \"https://home.awifi.vn/api/backend/api/auth/keycloak/callback\"\n      ],\n\
+    \      \"rootUrl\": \"http://localhost:3000\",\n      \"serviceAccountsEnabled\"\
+    : false,\n      \"standardFlowEnabled\": true,\n      \"webOrigins\": [\n    \
+    \    \"http://localhost:3000\",\n        \"http://127.0.0.1:3000\",\n        \"\
+    http://localhost:3100\",\n        \"http://127.0.0.1:3100\",\n        \"https://awing.cloud\"\
+    ,\n        \"https://home.awifi.vn\"\n      ]\n    },\n    {\n      \"clientId\"\
+    : \"awing-be\",\n      \"description\": \"Backend BE_inventory — service account\
+    \ gọi Admin API (không dùng đăng nhập user). Secret tự sinh khi import: Admin\
+    \ Console (Clients → awing-be → Credentials) rồi đặt KEYCLOAK_SERVICE_CLIENT_SECRET\
+    \ (xem SETUP.md §6.19).\",\n      \"directAccessGrantsEnabled\": false,\n    \
+    \  \"enabled\": true,\n      \"implicitFlowEnabled\": false,\n      \"name\":\
+    \ \"AWING Backend\",\n      \"protocol\": \"openid-connect\",\n      \"publicClient\"\
+    : false,\n      \"serviceAccountsEnabled\": true,\n      \"standardFlowEnabled\"\
+    : false\n    }\n  ],\n  \"defaultLocale\": \"vi\",\n  \"defaultRoles\": [\n  \
+    \  \"account\",\n    \"offline_access\",\n    \"uma_authorization\"\n  ],\n  \"\
+    displayName\": \"AWING\",\n  \"duplicateEmailsAllowed\": false,\n  \"enabled\"\
+    : true,\n  \"failureFactor\": 5,\n  \"identityProviders\": [\n    {\n      \"\
+    alias\": \"google\",\n      \"config\": {\n        \"clientId\": \"${GOOGLE_CLIENT_ID}\"\
+    ,\n        \"clientSecret\": \"${GOOGLE_CLIENT_SECRET}\",\n        \"syncMode\"\
+    : \"IMPORT\"\n      },\n      \"displayName\": \"Google\",\n      \"enabled\"\
+    : false,\n      \"firstBrokerLoginFlowAlias\": \"first broker login\",\n     \
+    \ \"providerId\": \"google\"\n    }\n  ],\n  \"loginWithEmailAllowed\": true,\n\
+    \  \"maxDeltaTimeSeconds\": 43200,\n  \"maxFailureWaitSeconds\": 900,\n  \"passwordPolicy\"\
+    : \"length(8) and notUsername\",\n  \"realm\": \"awing\",\n  \"registrationAllowed\"\
+    : false,\n  \"rememberMe\": false,\n  \"resetPasswordAllowed\": true,\n  \"roles\"\
+    : {\n    \"realm\": [\n      {\n        \"description\": \"Tài khoản AWING — role\
+    \ mặc định cho mọi user mới (xem defaultRoles). BE gán/thu hồi qua Keycloak Admin\
+    \ API; phân quyền 3 lớp vẫn do BE quản lý server-side, Keycloak chỉ gánh phía\
+    \ Tài khoản qua role này và customer.\",\n        \"name\": \"account\"\n    \
+    \  },\n      {\n        \"description\": \"Khách hàng AWING — BE gán qua Keycloak\
+    \ Admin API khi lead chuyển thành tài khoản (KHÔNG phải role mặc định).\",\n \
+    \       \"name\": \"customer\"\n      }\n    ]\n  },\n  \"sslRequired\": \"external\"\
+    ,\n  \"supportedLocales\": [\n    \"vi\",\n    \"en\"\n  ],\n  \"users\": [\n\
+    \    {\n      \"clientRoles\": {\n        \"realm-management\": [\n          \"\
+    manage-users\",\n          \"query-users\",\n          \"view-users\"\n      \
+    \  ]\n      },\n      \"enabled\": true,\n      \"serviceAccountClientId\": \"\
+    awing-be\",\n      \"username\": \"service-account-awing-be\"\n    }\n  ],\n \
+    \ \"verifyEmail\": false,\n  \"waitIncrementSeconds\": 60\n}\n"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: pmo
+  labels:
+    app: keycloak
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: keycloak
+        image: quay.io/keycloak/keycloak:26.8.2
+        command:
+        - start
+        - --import-realm
+        env:
+        - name: KC_DB
+          value: postgres
+        - name: KC_DB_URL_HOST
+          value: keycloak-db
+        - name: KC_DB_URL_DATABASE
+          value: keycloak
+        - name: KC_DB_USERNAME
+          value: keycloak
+        - name: KC_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-secret
+              key: KEYCLOAK_DB_PASSWORD
+        - name: KC_BOOTSTRAP_ADMIN_USERNAME
+          value: admin
+        - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-secret
+              key: KEYCLOAK_ADMIN_PASSWORD
+        - name: KC_HOSTNAME
+          value: https://auth.awifi.vn
+        - name: KC_HOSTNAME_STRICT
+          value: 'true'
+        - name: KC_HTTP_ENABLED
+          value: 'true'
+        - name: KC_HEALTH_ENABLED
+          value: 'true'
+        - name: KC_PROXY_HEADERS
+          value: xforwarded
+        - name: GOOGLE_CLIENT_ID
+          value: ''
+        - name: GOOGLE_CLIENT_SECRET
+          value: ''
+        ports:
+        - containerPort: 8080
+          name: http
+        - containerPort: 9000
+          name: management
+        readinessProbe:
+          httpGet:
+            path: /health/ready
+            port: 9000
+          initialDelaySeconds: 60
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /health/ready
+            port: 9000
+          initialDelaySeconds: 60
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: '1'
+            memory: 2Gi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: realm
+          mountPath: /opt/keycloak/data/import
+          readOnly: true
+      volumes:
+      - name: realm
+        configMap:
+          name: keycloak-realm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: pmo
+  labels:
+    app: keycloak
+spec:
+  selector:
+    app: keycloak
+  ports:
+  - name: http
+    port: 8080
+    targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  namespace: pmo
+  labels:
+    app: keycloak
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: haproxy
+  tls:
+  - hosts:
+    - auth.awifi.vn
+    secretName: keycloak-tls
+  rules:
+  - host: auth.awifi.vn
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: keycloak
+            port:
+              number: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-be
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: awing-be
+  template:
+    metadata:
+      labels:
+        app: awing-be
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+      - name: registry-dev-secret
+      containers:
+      - name: be
+        image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+          name: http
+        envFrom:
+        - configMapRef:
+            name: be-config
+        - secretRef:
+            name: be-secret
+        env:
+        - name: EXPORTS_DIR
+          value: /data/exports
+        - name: UPLOADS_DIR
+          value: /data/uploads
+        - name: PORT
+          value: '8000'
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: be-data
+          mountPath: /data
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: be-data
+        persistentVolumeClaim:
+          claimName: be-data
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-be
+spec:
+  type: ClusterIP
+  selector:
+    app: awing-be
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-be
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: haproxy
+  tls:
+  - hosts:
+    - api.awifi.vn
+    secretName: be-tls
+  rules:
+  - host: api.awifi.vn
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: be
+            port:
+              number: 8000

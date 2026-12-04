@@ -1,0 +1,115 @@
+# Deployment BE (FastAPI + Postgres) — xem docs/docker-k8s.md.
+#
+# RÀNG BUỘC QUAN TRỌNG (đừng tự đổi):
+# - replicas: 1 + strategy: Recreate. Worker nền (CRM, export) chạy trong
+#   tiến trình — 2 pod cùng lúc double-run worker. KHÔNG RollingUpdate/HPA
+#   trừ khi tách worker ra service riêng.
+# - DATABASE_URL (Secret): DB shared schema awing — role SELECT fact/MV + ghi bảng nghiệp vụ.
+# - Image: registry riêng `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER`
+#   (tag = số build CI; CI thay `$BUILD_NUMBER` bằng số thật trước khi
+#   apply — sed trên k8s/all-prod.yaml hoặc all-staging.yaml sau render.py). Pod kéo image bằng
+#   `imagePullSecrets: registry-dev-secret` (Secret tạo tay).
+# - Secret phải được tạo với giá trị THẬT trước khi apply (xem
+#   k8s/secret.yaml — file đó chỉ là template placeholder).
+# - Keycloak/Redis đã có manifest riêng trong k8s/ (keycloak.yaml,
+#   keycloak-db.yaml, redis.yaml) — BE trỏ tới service keycloak/
+#   redis-be trong cluster (xem ConfigMap).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-be
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: awing-be
+  template:
+    metadata:
+      labels:
+        app: awing-be
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+        - name: registry-dev-secret
+      # Fallback OIDC khi hairpin không chạy được (xem docs §OIDC):
+      # Bỏ comment block hostAliases dưới đây + điền IP ClusterIP của
+      # INGRESS CONTROLLER (haproxy-ingress; lấy bằng:
+      # kubectl get svc -A | grep -i haproxy, rồi
+      # kubectl get svc -n <namespace> <tên-service> -o jsonpath='{.spec.clusterIP}').
+      # LƯU Ý — KHÔNG map sang ClusterIP của service keycloak: BE gọi
+      # Keycloak bằng https://auth.awing.cloud (discovery quảng cáo theo
+      # KC_HOSTNAME), tức là BE nói TLS tới cổng 443; service keycloak
+      # chỉ có cổng 8080 HTTP (TLS nằm ở Ingress) nên map thẳng vào đó
+      # sẽ gửi TLS handshake vào cổng HTTP thuần và fail. Chỉ Ingress
+      # controller mới terminate TLS (cert-manager) rồi route sang
+      # keycloak:8080. IP ClusterIP có thể đổi khi cài lại controller
+      # nên đây chỉ là fallback, không phải mặc định.
+      # hostAliases:
+      #   - ip: "10.43.0.10"  # <-- ClusterIP của haproxy-ingress controller
+      #     hostnames:
+      #       - "auth.awing.cloud"
+      containers:
+        - name: be
+          # Registry riêng, tag $BUILD_NUMBER (dev/staging). CI thay số thật sau render.
+          image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+              name: http
+          envFrom:
+            - configMapRef:
+                name: be-config
+            - secretRef:
+                name: be-secret
+          env:
+            - name: EXPORTS_DIR
+              value: /data/exports
+            - name: UPLOADS_DIR
+              value: /data/uploads
+            - name: PORT
+              value: "8000"
+          # GET / trả {"status": "ok"} (app/main.py: health).
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: be-data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: be-data
+          persistentVolumeClaim:
+            claimName: be-data
+        - name: tmp
+          emptyDir: {}
