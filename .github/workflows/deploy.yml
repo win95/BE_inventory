@@ -1,0 +1,81 @@
+name: Deploy to server
+
+on:
+  push:
+    branches: [r2]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-BE_inventory
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DEPLOY_DIR: /home/ubuntux99/awing-web/BE_inventory
+  PUBLIC_SWITCH_DIR: /home/ubuntux99/awing-web/public-switch
+  DEPLOY_BRANCH: r2
+  COMPOSE_PROJECT: be_inventory
+  LOCAL_URL: http://localhost:8000/
+  PUBLIC_URL: https://api.awing.cloud/
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    steps:
+      # Deploy in the existing server directory (not the runner workspace):
+      # it keeps its own .env and its SSH remote, so no secrets/GITHUB_TOKEN are needed here.
+      - name: Update deploy dir (fast-forward only)
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          test "$(git rev-parse --abbrev-ref HEAD)" = "$DEPLOY_BRANCH" || { echo "::error::deploy dir is not on $DEPLOY_BRANCH"; exit 1; }
+          if ! git diff --quiet HEAD; then
+            echo "::error::tracked local changes in $DEPLOY_DIR, refusing to deploy"
+            git status --short --untracked-files=no
+            exit 1
+          fi
+          OLD_SHA=$(git rev-parse HEAD)
+          git fetch origin "$DEPLOY_BRANCH"
+          git merge --ff-only "origin/$DEPLOY_BRANCH"
+          NEW_SHA=$(git rev-parse HEAD)
+          echo "OLD_SHA=$OLD_SHA" >> "$GITHUB_ENV"
+          echo "NEW_SHA=$NEW_SHA" >> "$GITHUB_ENV"
+          echo "Deploy dir: $OLD_SHA -> $NEW_SHA"
+          git log --oneline "$OLD_SHA..$NEW_SHA" | head -20
+
+      - name: Build and restart be
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_DIR"
+          docker compose -p "$COMPOSE_PROJECT" \
+            -f docker-compose.yml -f "$PUBLIC_SWITCH_DIR/be-public.override.yml" \
+            up -d --build be
+
+      - name: Health checks
+        run: |
+          set -uo pipefail
+          check() {
+            for i in $(seq 1 24); do
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" || true)
+              if [ "$code" = "200" ]; then echo "OK   $1 (200)"; return 0; fi
+              echo "wait $1 -> ${code:-000} ($i/24)"; sleep 5
+            done
+            echo "::error::health check failed: $1"
+            return 1
+          }
+          fail=0
+          check "$LOCAL_URL" || fail=1
+          check "$PUBLIC_URL" || fail=1
+          if [ "$fail" -ne 0 ]; then
+            cd "$DEPLOY_DIR"
+            docker compose -p "$COMPOSE_PROJECT" -f docker-compose.yml -f "$PUBLIC_SWITCH_DIR/be-public.override.yml" ps || true
+            docker logs --tail 80 "${COMPOSE_PROJECT}-be-1" 2>&1 || true
+            exit 1
+          fi
+
+      - name: Cleanup dangling images
+        if: success()
+        run: docker image prune -f
