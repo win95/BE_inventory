@@ -6,7 +6,7 @@ Dùng lại ``app/repositories/acm_functions.py`` (Params/Row Pydantic đã có;
 Row model (serialize sang dict).
 
 - `root` là truy cập TRỰC TIẾP, KHÔNG qua tier /v1 (không qua
-  check_metric/403 views=lead) — đó chính là định nghĩa của mức này.
+  check_metric/403 của /v1) — đó chính là định nghĩa của mức này.
   Vẫn read-only (function đều STABLE, session ACM read-only).
 - ACMBASE_URL chưa set → fallback dùng app engine (hành vi hiện tại):
   function ``reporting.*`` không tồn tại trên app DB → tool raise lỗi

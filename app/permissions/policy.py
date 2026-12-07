@@ -34,12 +34,17 @@ THRESHOLD_MIN_CONNECTIONS = 1000
 
 # --- Chỉ số: tầng tối thiểu để xem ---------------------------------------
 # M1-M4 (connections, venues, partners) + dẫn xuất: Khách.
-# M5 views: Lead (khung §1). connections_per_venue: Lead.
+# M5 views: Khách — quyết định tran 2026-12-07 (mở views cho cả 3 tầng,
+# guest/lead/account đều xem được; đảo ngược quyết định khóa 2026-12-04
+# và ma trận cũ "views = lead"). Phân biệt tầng còn lại ở cửa sổ tối đa
+# (guest 30 / lead 90 / account 365 ngày) và các chiều khóa riêng
+# (venue_type, industry/format, hexes).
+# connections_per_venue: Lead.
 METRIC_MIN_TIER = {
     "connections": "guest",
     "venues": "guest",
     "partners": "guest",
-    "views": "lead",
+    "views": "guest",
     "connections_per_venue": "lead",
     "growth_pct": "guest",
     "share_pct": "guest",

@@ -50,7 +50,7 @@ data:
   FRONTEND_ORIGIN: https://awing.cloud
   FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
   STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
-  DATA_CACHE_VERSION: '4'
+  DATA_CACHE_VERSION: '5'
   EMAIL_PROVIDER: fake
   EMAIL_FROM: no-reply@awing.cloud
   OTP_TTL_MINUTES: '10'

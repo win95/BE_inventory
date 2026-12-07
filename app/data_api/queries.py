@@ -170,8 +170,8 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
     khác partners = null + note (không cộng partners từ bảng daily vì
     workspace ở nhiều tỉnh sẽ bị đếm trùng).
     growth_pct/per_day/per_minute tính trên views (không còn connections).
-    `include_views=False` (router đã check_metric "views" thất bại):
-    ẩn views + nhãn views — khách vẫn xem places/partners.
+    `include_views=False` không còn xảy ra với views (views mở cho cả 3
+    tầng từ quyết định 2026-12-07) — tham số giữ lại cho tương thích.
     Bảng chuẩn tran 2026-12-04 15:32 (mục 1–5): views + growth_pct (1),
     per_day + per_minute (2), places + places_prev (3), partners +
     partners_prev (4), provinces_covered + provinces_total (5).
@@ -534,8 +534,8 @@ async def places_by_category_mien(
 ) -> dict:
     """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien).
 
-    Tier: views = lead (quyết định 2026-12-04 — khóa B2/B3/B4 cho guest):
-    guest 403 ở router (check_metric "views", cùng pattern B1 breakdown).
+    Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
+    khóa B2/B3/B4 cho guest 2026-12-04).
     Ngày mặc định = ngày mới nhất của chính bảng này; ngày yêu cầu kẹp
     vào cửa sổ tầng như hexes (clamp_date).
     """
@@ -557,8 +557,8 @@ async def top_partners(
     """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync
     (acm_top_partners_window).
 
-    Tier: views = lead (quyết định 2026-12-04 — khóa B2/B3/B4 cho guest):
-    guest 403 ở router (check_metric "views", cùng pattern B1 breakdown).
+    Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
+    khóa B2/B3/B4 cho guest 2026-12-04).
     window_days chỉ nhận 30/90/365
     (đúng 3 cửa sổ sync); as_of = ngày sync mới nhất của cửa sổ đó.
     """
@@ -587,8 +587,8 @@ async def top_provinces(
     Bảng chuẩn tran 2026-12-04 15:32 (mục 7): rank tính lại từ tổng
     views cửa sổ (rank 1 = views cao nhất), KHÔNG lấy rank ngày lẻ.
     Cửa sổ mặc định 30 ngày gần nhất (như breakdown), kẹp theo tầng.
-    Tier: views = lead (quyết định 2026-12-04 — khóa B2/B3/B4 cho guest):
-    guest 403 ở router (check_metric "views", cùng pattern B1 breakdown).
+    Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
+    khóa B2/B3/B4 cho guest 2026-12-04).
     limit đã clamp 1..34 ở router (34 tỉnh).
     """
     latest = await acm_read_repo.latest_province_daily_date(session)

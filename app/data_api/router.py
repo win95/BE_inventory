@@ -318,8 +318,8 @@ async def get_places_by_category_mien(
     date: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B2 — ma trận địa điểm theo loại × miền (views = lead: guest 403,
-    quyết định 2026-12-04 — khóa B2/B3/B4 cho guest)."""
+    """B2 — ma trận địa điểm theo loại × miền (views mở cho cả 3 tầng,
+    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -355,8 +355,8 @@ async def get_partners_top(
     window_days: int = Query(30),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B3 — top đối tác hạ tầng theo lượt xem (views = lead: guest 403,
-    quyết định 2026-12-04 — khóa B2/B3/B4 cho guest)."""
+    """B3 — top đối tác hạ tầng theo lượt xem (views mở cho cả 3 tầng,
+    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -394,9 +394,10 @@ async def get_provinces_top(
     limit: int = Query(10, ge=1, le=34),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views = lead:
-    guest 403, quyết định 2026-12-04 — khóa B2/B3/B4 cho guest). Rank tính
-    lại từ tổng views cửa sổ (mục 7 bảng chuẩn tran)."""
+    """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views mở
+    cho cả 3 tầng, quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho
+    guest 2026-12-04). Rank tính lại từ tổng views cửa sổ
+    (mục 7 bảng chuẩn tran)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:

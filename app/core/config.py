@@ -53,7 +53,7 @@ DB_AUTO_MIGRATE = os.environ.get("DB_AUTO_MIGRATE", "true").strip().lower() not 
 # Phần B (2026-12-04): breakdown by=region đổi nguồn sang acm_mien_daily -> bump 2 -> 3.
 # Bảng chuẩn tran 2026-12-04 15:32: snapshot thêm places_prev/partners_prev/
 # provinces_total + provinces/top đổi sang cửa sổ -> bump 3 -> 4.
-DATA_CACHE_VERSION = os.environ.get("DATA_CACHE_VERSION", "4")
+DATA_CACHE_VERSION = os.environ.get("DATA_CACHE_VERSION", "5")
 PORT = int(os.environ.get("PORT", "8000"))
 
 # Biến env trước đây đọc lẻ ngoài config (wave 1A gom về đây, plan §2 D-7):
