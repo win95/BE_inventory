@@ -30,6 +30,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
 COPY scripts/ ./scripts/
+# Schema DDL: app/migrate.py áp file này lúc boot (và `python -m app.migrate`).
+COPY db/ ./db/
 
 USER appuser
 

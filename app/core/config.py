@@ -43,6 +43,11 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "")
 # layer Phase 1.5/2, không phải wave này).
 ACMBASE_URL = os.environ.get("ACMBASE_URL", "")
 DB_SCHEMA = os.environ.get("DB_SCHEMA", "awing")
+# Tự áp db/awing_schema.sql lúc boot (app/migrate.py). Mặc định bật; đặt
+# false khi DDL do nền tảng áp tay / role BE không phải owner bảng.
+DB_AUTO_MIGRATE = os.environ.get("DB_AUTO_MIGRATE", "true").strip().lower() not in (
+    "0", "false", "no", "off",
+)
 # Bump sau deploy đổi shape JSON / pipeline — prefix cache key (invalidate không SCAN).
 # Phase 1.5: /v1 đổi nguồn đọc sang bảng acm_* (đồng bộ từ ACM) -> bump 1 -> 2.
 # Phần B (2026-12-04): breakdown by=region đổi nguồn sang acm_mien_daily -> bump 2 -> 3.

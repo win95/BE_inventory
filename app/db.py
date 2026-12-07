@@ -39,11 +39,17 @@ logger = logging.getLogger("awing.backend.db")
 
 
 async def init_db() -> None:
-    """Không DDL lúc boot — chỉ seed lookup idempotent (nếu có file CSV).
+    """Áp schema (app/migrate.py) rồi seed lookup idempotent.
 
-    Phase 2B: async — `services/seed.ensure_seed` async, commit/close
-    đều await. Service KHÔNG commit (như cũ): init_db commit sau khi seed.
+    Schema: ``db/awing_schema.sql`` được áp mỗi lần boot (idempotent, advisory
+    lock, 1 transaction) — DB cũ tự nhận cột/bảng mới; lỗi thì raise để BE
+    không khởi động. Tắt bằng ``DB_AUTO_MIGRATE=false``.
+    Seed: `services/seed.ensure_seed` async; service KHÔNG commit (như cũ),
+    init_db commit sau khi seed.
     """
+    from . import migrate as _migrate
+
+    await _migrate.apply_schema()
     from .services import seed as _seed
 
     session = connect()
