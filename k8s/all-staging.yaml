@@ -727,18 +727,30 @@ spec:
           name: http
         - containerPort: 9000
           name: management
+        startupProbe:
+          httpGet:
+            path: /health/started
+            port: 9000
+            scheme: HTTP
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 30
         readinessProbe:
           httpGet:
             path: /health/ready
             port: 9000
-          initialDelaySeconds: 60
+            scheme: HTTP
           periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         livenessProbe:
           httpGet:
-            path: /health/ready
+            path: /health/live
             port: 9000
-          initialDelaySeconds: 60
+            scheme: HTTP
           periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         resources:
           requests:
             cpu: 500m

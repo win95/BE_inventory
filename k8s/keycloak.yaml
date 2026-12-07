@@ -151,7 +151,9 @@ data:
 # - KC_HOSTNAME_STRICT=true: Keycloak chỉ phục vụ đúng hostname public
 #   (auth.awing.cloud); KC_PROXY_HEADERS=xforwarded để tin X-Forwarded-*
 #   từ Ingress (TLS terminate ở Ingress, Keycloak nhận HTTP nội bộ).
-# - KC_HEALTH_ENABLED=true: probe /health/ready ở cổng quản trị 9000.
+# - KC_HEALTH_ENABLED=true: 3 probe HTTP ở cổng quản trị 9000 —
+#   startup /health/started (tối đa 30×10s = 300s cho lần khởi động
+#   đầu + import realm), readiness /health/ready, liveness /health/live.
 # - GOOGLE_CLIENT_ID/SECRET để trống (IdP google TẮT trong realm) —
 #   khi bật IdP thì điền vào keycloak-secret + đổi 2 env dưới sang
 #   secretKeyRef (xem comment).
@@ -231,18 +233,30 @@ spec:
               name: http
             - containerPort: 9000
               name: management
+          startupProbe:
+            httpGet:
+              path: /health/started
+              port: 9000
+              scheme: HTTP
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /health/ready
               port: 9000
-            initialDelaySeconds: 60
+              scheme: HTTP
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           livenessProbe:
             httpGet:
-              path: /health/ready
+              path: /health/live
               port: 9000
-            initialDelaySeconds: 60
+              scheme: HTTP
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           resources:
             requests:
               cpu: 500m
