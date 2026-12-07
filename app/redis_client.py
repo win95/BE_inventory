@@ -161,9 +161,14 @@ async def rget(key: str):
     return (await rget_status(key))[1]
 
 
-async def rset(key: str, value: str, ttl: int | None = None) -> bool:
-    """SET key (str), TTL giây (None = không hết hạn). False khi tắt/lỗi."""
-    if not _available():
+async def rset(
+    key: str, value: str, ttl: int | None = None, force: bool = False
+) -> bool:
+    """SET key (str), TTL giây (None = không hết hạn). False khi tắt/lỗi.
+
+    ``force=True`` bỏ qua circuit breaker 10s (vẫn cần Redis được bật) —
+    dùng cho thao tác hiếm và quan trọng như đổi generation cache."""
+    if not (_available() or (force and enabled())):
         return False
     try:
         await get_client().set(_full_key(key), value, ex=ttl)
@@ -223,3 +228,40 @@ async def count_by_prefix(prefix: str) -> int:
         _note_failure()
         _warn_throttled("count", "Redis COUNT %s thất bại: %s", prefix, exc)
         return 0
+
+
+async def delete_by_prefix_except(
+    prefix: str, keep_prefixes: tuple[str, ...] = (), force: bool = False
+) -> tuple[bool, int]:
+    """Xoá key theo ``prefix`` NHƯNG giữ key bắt đầu bằng ``keep_prefixes``.
+
+    SCAN (không KEYS) + UNLINK theo lô 500 (không có UNLINK thì DEL).
+    Chỉ chạm key khớp ``awing:be:<prefix>*`` — Redis dùng chung với họ key
+    khác (Keycloak cache, rate limit...) nên không bao giờ FLUSHDB.
+    Trả ``(ok, số key đã xoá)``; ok=False khi Redis tắt/lỗi (caller log
+    warning, không raise). ``force=True`` bỏ qua circuit breaker 10s.
+    """
+    if not (_available() or (force and enabled())):
+        return False, 0
+    deleted = 0
+    try:
+        client = get_client()
+        if client is None:
+            return False, 0
+        keep = tuple(_full_key(k) for k in keep_prefixes)
+        remove = getattr(client, "unlink", None) or client.delete
+        batch: list[str] = []
+        async for key in client.scan_iter(match=_full_key(prefix) + "*", count=200):
+            if keep and str(key).startswith(keep):
+                continue
+            batch.append(key)
+            if len(batch) >= 500:
+                deleted += int(await remove(*batch) or 0)
+                batch = []
+        if batch:
+            deleted += int(await remove(*batch) or 0)
+        return True, deleted
+    except Exception as exc:  # noqa: BLE001
+        _note_failure()
+        _warn_throttled("scan", "Redis SCAN %s thất bại: %s", prefix, exc)
+        return False, deleted

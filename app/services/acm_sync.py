@@ -87,6 +87,21 @@ async def _upsert(
     return len(rows)
 
 
+async def _invalidate_data_cache() -> None:
+    """Xoá cache /v1 sau khi sync đã ghi dòng (mọi đường: worker, lần chạy
+    lúc khởi động, CLI). Không bao giờ làm sync fail — lỗi chỉ log."""
+    try:
+        from ..data_api import cache
+
+        n = await cache.clear()
+        logger.info("ACM sync: đã xoá cache /v1 (%d mục)", n)
+    except Exception:
+        logger.warning(
+            "ACM sync: xoá cache /v1 lỗi (dữ liệu sẽ tươi lại khi hết TTL)",
+            exc_info=True,
+        )
+
+
 async def run_sync_once(
     days: int | None = None, windows: tuple[int, ...] | None = None
 ) -> dict:
@@ -358,6 +373,8 @@ async def run_sync_once(
             functions_called,
             rows_written,
         )
+        if rows_written > 0:
+            await _invalidate_data_cache()
         return {
             "status": status,
             "functions_called": functions_called,

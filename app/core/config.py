@@ -217,10 +217,12 @@ KC_DISCOVERY_CACHE_TTL_SECONDS = int(
 # R2-1 — Data API (BE 27-38, Docs §6/§8.3). ETL ở ngoài BE (pipeline/DWH);
 # BE chỉ đọc fact/dim qua Postgres, không còn ETL scheduler trên BE.
 # Cache Data API trên Redis (backend chính từ 01/12/2026, xem
-# app/data_api/cache.py): Khách 24h, Lead/Tài khoản 1h; invalidate bằng
-# TTL hoặc bump DATA_CACHE_VERSION (cache.clear() chưa nối trigger nào).
+# app/data_api/cache.py): Khách và Lead/Tài khoản đều 1h (3600s); invalidate bằng
+# TTL, bump DATA_CACHE_VERSION, hoặc tự động: sau mỗi lần sync ACM có ghi
+# dòng (worker định kỳ, lần chạy lúc khởi động, CLI sync_acm) BE gọi
+# cache.clear() — xoá data:* trên Redis + dict, giữ data:stale:*.
 DATA_API_GUEST_CACHE_TTL_SECONDS = int(
-    os.environ.get("DATA_API_GUEST_CACHE_TTL_SECONDS", "86400")
+    os.environ.get("DATA_API_GUEST_CACHE_TTL_SECONDS", "3600")
 )
 DATA_API_LEAD_CACHE_TTL_SECONDS = int(
     os.environ.get("DATA_API_LEAD_CACHE_TTL_SECONDS", "3600")
