@@ -50,7 +50,7 @@ data:
   FRONTEND_ORIGIN: https://awing.cloud
   FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
   STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
-  DATA_CACHE_VERSION: '1'
+  DATA_CACHE_VERSION: '4'
   EMAIL_PROVIDER: fake
   EMAIL_FROM: no-reply@awing.cloud
   OTP_TTL_MINUTES: '10'
@@ -471,9 +471,12 @@ data:
     \ lưu plaintext key; key trả 1 lần\n-- lúc generate. Thu hồi = set revoked_at\
     \ (soft, giữ audit).\nCREATE TABLE IF NOT EXISTS mcp_api_keys (\n    id UUID PRIMARY\
     \ KEY DEFAULT gen_random_uuid(),\n    name TEXT NOT NULL,\n    role TEXT NOT NULL\
-    \ CHECK (role IN ('user', 'root')),\n    key_id TEXT NOT NULL UNIQUE,\n    revoked_at\
-    \ TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
-    );\n"
+    \ CHECK (role IN ('user', 'root')),\n    key_id TEXT NOT NULL UNIQUE,\n    expires_at\
+    \ TIMESTAMPTZ,\n    revoked_at TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL\
+    \ DEFAULT CURRENT_TIMESTAMP\n);\n-- BLOCK-3 (2026-12-04): hạn sống khóa — DB đã\
+    \ tồn tại (bảng tạo trước\n-- khi có cột này) nhận cột qua ALTER dưới đây trong\
+    \ cùng 1 lần apply\n-- `psql -f db/awing_schema.sql` (IF NOT EXISTS nên chạy lại\
+    \ an toàn).\nALTER TABLE mcp_api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;\n"
 ---
 apiVersion: apps/v1
 kind: StatefulSet

@@ -215,10 +215,15 @@ Cả 3 file Secret trong `k8s/` chỉ là template placeholder
 kubectl create secret generic be-secret -n pmo \
   --from-literal=DATABASE_URL="postgresql+asyncpg://awing:<mat-khau>@be-db.pmo.svc.cluster.local:5432/awing" \
   --from-literal=ACMBASE_URL="postgresql+asyncpg://<acm-user>:<mat-khau>@<acm-host>:5432/acm" \
+  --from-literal=BE_DB_PASSWORD="<mat-khau-postgres-be>" \
   --from-literal=JWT_SECRET="$(openssl rand -base64 32)" \
+  --from-literal=MCP_ADMIN_KEY="$(openssl rand -base64 32)" \
   --from-literal=KEYCLOAK_CLIENT_SECRET="..." \
   --from-literal=KEYCLOAK_SERVICE_CLIENT_SECRET="..." \
-  --from-literal=REDIS_URL="redis://:<mat-khau>@redis-be.pmo.svc.cluster.local:6379/0"
+  --from-literal=REDIS_URL="redis://:<mat-khau>@redis-be.pmo.svc.cluster.local:6379/0" \
+  --from-literal=STRAPI_WEBHOOK_SECRET="<trung-voi-fe>" \
+  --from-literal=REVALIDATE_SECRET="<trung-voi-fe>" \
+  --from-literal=TURNSTILE_SECRET=""
 kubectl create secret generic redis-secret -n pmo \
   --from-literal=REDIS_BE_PASSWORD="<cung-mat-khau-nhu-trong-REDIS_URL>"
 kubectl create secret generic keycloak-secret -n pmo \
