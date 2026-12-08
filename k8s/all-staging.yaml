@@ -684,7 +684,7 @@ spec:
       containers:
       - name: keycloak
         image: quay.io/keycloak/keycloak:26.8.2
-        command:
+        args:
         - start
         - --import-realm
         env:
