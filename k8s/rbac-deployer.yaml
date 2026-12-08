@@ -1,0 +1,67 @@
+# Role + RoleBinding cho nguoi deploy (staging) — APPLY 1 LAN DUY NHAT
+# bang quyen cluster-admin. File nay KHONG nam trong bundle all-*.yaml
+# (render.py chi gom file trong kustomization.yaml `resources`).
+#
+# Vi sao can: user ducpmo (Keycloak k8s-realm, staging awifi.vn) hien
+# khong co quyen doc ConfigMap trong namespace pmo nen `kubectl apply`
+# bundle that bai (loi 2026-12-07: configmaps "be-db-schema" is forbidden).
+# Khong co quyen nay thi ConfigMap keycloak-realm, be-db-schema... khong
+# bao gio len duoc cluster -> Keycloak CreateContainerError, BE khong
+# apply duoc, fix views khong len staging.
+#
+# Cluster-admin chay 1 lan tren cluster staging:
+#   kubectl apply -f k8s/rbac-deployer.yaml
+# Kiem tra (duoi quyen ducpmo):
+#   kubectl auth can-i get configmaps -n pmo        # -> yes
+#   kubectl auth can-i create deployments -n pmo    # -> yes
+# Neu van "no" thi username o subject ben duoi khong khop dung username
+# OIDC cluster tra ve — lay dung chuoi trong thong bao loi cu
+# (kubectl auth whoami hoac loi "User ... is forbidden").
+#
+# Prod: can ban tuong tu nhung subject khac (user/issuer cua cluster
+# prod) — KHONG dung file nay cho prod.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deployer
+  namespace: pmo
+  labels:
+    app: awing-deploy
+rules:
+  # Doc/ghi cac object app can de apply bundle, rollout, exec, logs.
+  # Secrets: khong cho `delete` (xoa nham be-secret/keycloak-secret
+  # se gay BE/Keycloak) — apply chi can create/update/patch.
+  - apiGroups: [""]
+    resources: [pods, pods/log, pods/exec, services, configmaps, persistentvolumeclaims, serviceaccounts]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, replicasets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deployer-ducpmo
+  namespace: pmo
+  labels:
+    app: awing-deploy
+subjects:
+  # Username OIDC dung nhu trong loi 2026-12-07:
+  # User "https://keycloak.awifi.vn/realms/k8s-realm#ducpmo"
+  # (neu cluster map theo group thi bind theo group thay vi user).
+  - kind: User
+    name: "https://keycloak.awifi.vn/realms/k8s-realm#ducpmo"
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: deployer
+  apiGroup: rbac.authorization.k8s.io
