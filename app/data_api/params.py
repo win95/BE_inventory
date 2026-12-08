@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.exceptions import ParamValidationError
 from ..permissions import policy
-from ..repositories import dims_repo
+from ..repositories import acm_read_repo, dims_repo
 from ..repositories import provinces as provinces_repo
+from ..utils.fold import norm
 
 # Re-export để router bắt params.ParamValidationError như cũ (class gốc ở core).
 __all__ = ["ParamValidationError"]
@@ -114,17 +115,62 @@ def normalize_date(value: str | None, *, required: bool = False) -> str | None:
         raise ParamValidationError("INVALID_DATE", "Ngày phải dạng YYYY-MM-DD.") from exc
 
 
+_ACM_NAME_PREFIXES = ("thanhpho", "tinh")
+
+
+def _strip_acm_prefix(name: str) -> str:
+    """Bỏ tiền tố hành chính khỏi tên tỉnh ACM ("Thành phố X" / "Tỉnh X"
+    -> "X") để so khớp với tên tỉnh app (không tiền tố, vd "Ho Chi Minh").
+    So khớp trên norm() — đã gập dấu và BỎ khoảng trắng — nên tiền tố
+    cũng ở dạng đã norm ("thanhpho", "tinh")."""
+    folded = norm(name)
+    for prefix in _ACM_NAME_PREFIXES:
+        if folded.startswith(prefix):
+            return folded[len(prefix):]
+    return folded
+
+
+async def _code_for_province_name(session: AsyncSession, app_name: str) -> str | None:
+    """Map tên tỉnh app ("Ha Noi", "Ho Chi Minh") -> mã tỉnh ACM
+    ("100001", "100079") qua province_name của acm_province_daily.
+    So khớp bằng norm() sau khi bỏ tiền tố hành chính — không hardcode
+    tên tỉnh nào. None khi ACM chưa có tỉnh đó."""
+    want = norm(app_name)
+    for row in await acm_read_repo.list_province_code_names(session):
+        if norm(row["province_name"]) == want:
+            return row["province_code"]
+        if _strip_acm_prefix(row["province_name"]) == want:
+            return row["province_code"]
+    return None
+
+
 async def normalize_province(session: AsyncSession, province: str | None) -> str | None:
+    """Chuẩn hóa filter tỉnh, TRẢ VỀ MÃ TỈNH (province_code của ACM).
+
+    Nhận cả mã ("100079", theo /v1/meta dimensions.provinces[].code —
+    FE gửi mã) lẫn tên ("Ha Noi", alias "TP.HCM"). Trước fix này chỉ
+    nhận tên và trả nguyên tên -> mọi truy vấn ACM dùng nó làm
+    province_code đều rỗng, và mã "100079" bị 400 INVALID_PROVINCE
+    (xác minh live staging 2026-12-08 22:47).
+    """
     if province is None or not str(province).strip():
         return None
     raw = str(province).strip()
     if len(raw) > _MAX_STR:
         raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
-    if await provinces_repo.exists(session, raw):
+    # 1. Mã tỉnh ACM (đường chính — FE gửi mã).
+    if await acm_read_repo.province_code_exists(session, raw):
         return raw
-    resolved = await provinces_repo.resolve_province(session, raw)
-    if resolved:
-        return resolved
+    # 2. Tên tỉnh app -> mã ACM (giữ tương thích tên cũ).
+    app_name = None
+    if await provinces_repo.exists(session, raw):
+        app_name = raw
+    else:
+        app_name = await provinces_repo.resolve_province(session, raw)
+    if app_name:
+        code = await _code_for_province_name(session, app_name)
+        if code:
+            return code
     raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
 
 

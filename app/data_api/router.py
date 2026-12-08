@@ -148,6 +148,8 @@ async def get_meta(
 async def get_snapshot(
     request: Request,
     days: int = Query(7, ge=1, le=366),
+    region: str | None = Query(None),
+    province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
@@ -159,6 +161,8 @@ async def get_snapshot(
         return limited
     try:
         days_n = v1_params.normalize_snapshot_days(days)
+        region_n = v1_params.normalize_region(region)
+        province_n = await v1_params.normalize_province(session, province)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     # Như timeseries/breakdown: kiểm tra quyền từng metric trả về.
@@ -170,11 +174,14 @@ async def get_snapshot(
         return await _cached_or_query(
             identity,
             "snapshot",
-            v1_params.cache_params(days=days_n),
+            v1_params.cache_params(days=days_n, region=region_n, province=province_n),
             # show_views chỉ phụ thuộc tầng; cache scope đã tách theo
             # tầng (guest / lead[...] / account) nên bản cache không
             # lẫn views giữa các tầng.
-            lambda: queries.snapshot(session, identity, days_n, include_views=show_views),
+            lambda: queries.snapshot(
+                session, identity, days_n, include_views=show_views,
+                region=region_n, province=province_n,
+            ),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
@@ -316,10 +323,15 @@ async def get_breakdown(
 async def get_places_by_category_mien(
     request: Request,
     date: str | None = Query(None),
+    region: str | None = Query(None),
+    province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     """B2 — ma trận địa điểm theo loại × miền (views mở cho cả 3 tầng,
-    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04)."""
+    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04).
+    region thu hẹp cột miền; province được nhận (validate) nhưng bảng
+    nguồn không có chiều tỉnh nên không thu hẹp — xem note trong response.
+    """
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -329,6 +341,8 @@ async def get_places_by_category_mien(
         return limited
     try:
         date_n = v1_params.normalize_date(date)
+        region_n = v1_params.normalize_region(region)
+        province_n = await v1_params.normalize_province(session, province)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -338,8 +352,10 @@ async def get_places_by_category_mien(
     try:
         return await _cached_or_query(
             identity, "places_by_category_mien",
-            v1_params.cache_params(date=date_n),
-            lambda: queries.places_by_category_mien(session, identity, date_n),
+            v1_params.cache_params(date=date_n, region=region_n, province=province_n),
+            lambda: queries.places_by_category_mien(
+                session, identity, date_n, region=region_n, province=province_n,
+            ),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
@@ -353,10 +369,15 @@ async def get_places_by_category_mien(
 async def get_partners_top(
     request: Request,
     window_days: int = Query(30),
+    region: str | None = Query(None),
+    province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     """B3 — top đối tác hạ tầng theo lượt xem (views mở cho cả 3 tầng,
-    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04)."""
+    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04).
+    region/province được nhận (validate) nhưng bảng nguồn không có
+    chiều miền/tỉnh nên số liệu vẫn toàn quốc — xem note trong response.
+    """
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -366,6 +387,8 @@ async def get_partners_top(
         return limited
     try:
         window_n = v1_params.normalize_window_days(window_days)
+        region_n = v1_params.normalize_region(region)
+        province_n = await v1_params.normalize_province(session, province)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -375,8 +398,10 @@ async def get_partners_top(
     try:
         return await _cached_or_query(
             identity, "partners_top",
-            v1_params.cache_params(window_days=window_n),
-            lambda: queries.top_partners(session, identity, window_n),
+            v1_params.cache_params(window_days=window_n, region=region_n, province=province_n),
+            lambda: queries.top_partners(
+                session, identity, window_n, region=region_n, province=province_n,
+            ),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
@@ -392,12 +417,15 @@ async def get_provinces_top(
     from_: str | None = Query(None, alias="from"),
     to: str | None = Query(None),
     limit: int = Query(10, ge=1, le=34),
+    region: str | None = Query(None),
+    province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views mở
     cho cả 3 tầng, quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho
     guest 2026-12-04). Rank tính lại từ tổng views cửa sổ
-    (mục 7 bảng chuẩn tran)."""
+    (mục 7 bảng chuẩn tran). region: chỉ tỉnh trong miền đó; province:
+    chỉ tỉnh đó (mã tỉnh)."""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -408,9 +436,11 @@ async def get_provinces_top(
     try:
         from_n = v1_params.normalize_date(from_)
         to_n = v1_params.normalize_date(to)
+        region_n = v1_params.normalize_region(region)
+        province_n = await v1_params.normalize_province(session, province)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
-    cache_p = v1_params.cache_params(to=to_n, limit=limit)
+    cache_p = v1_params.cache_params(to=to_n, limit=limit, region=region_n, province=province_n)
     if from_n is not None:
         cache_p["from"] = from_n
     try:
@@ -420,7 +450,10 @@ async def get_provinces_top(
     try:
         return await _cached_or_query(
             identity, "provinces_top", cache_p,
-            lambda: queries.top_provinces(session, identity, from_n, to_n, limit),
+            lambda: queries.top_provinces(
+                session, identity, from_n, to_n, limit,
+                region=region_n, province=province_n,
+            ),
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))

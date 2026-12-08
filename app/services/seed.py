@@ -1,8 +1,8 @@
 """Service seed lookup (dời nguyên từ app/data_api/labels.py).
 
 Chỉ chứa seed logic dời từ labels.py, không viết thêm:
-- ensure_seed: seed data_labels + province_aliases từ CSV, rồi
-  normalize_provinces, rồi backfill provinces.region.
+- ensure_seed: seed data_labels + province_aliases + region_mappings từ
+  CSV, rồi normalize_provinces, rồi backfill provinces.region.
 - normalize_provinces: đưa bảng `provinces` về 34 tỉnh/thành sau sắp
   xếp 2025 (NQ 202/2025/QH15), idempotent.
 - Gọi từ db.init_db(). Thiếu file CSV thì bỏ qua lặng lẽ (label
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..repositories import labels as labels_repo
 from ..repositories import provinces as provinces_repo
+from ..repositories import region_mappings as region_mappings_repo
 from ..utils.fold import norm
 
 DATA_DIR = Path(__file__).resolve().parent.parent.parent / "scripts" / "data"
@@ -43,6 +44,10 @@ async def ensure_seed(session: AsyncSession) -> None:
         )
     for row in _load_csv("province_aliases.csv"):
         await provinces_repo.seed_alias(session, row["alias"], row["province"])
+    for row in _load_csv("region_mappings.csv"):
+        await region_mappings_repo.seed_mapping(
+            session, row["region"], row["region_name"]
+        )
     await normalize_provinces(session)
     # Backfill provinces.region từ provinces.csv (chỉ dòng đang NULL).
     for row in _load_csv("provinces.csv"):

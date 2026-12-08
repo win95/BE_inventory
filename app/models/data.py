@@ -70,6 +70,16 @@ class ProvinceAlias(Base):
     province: Mapped[str] = mapped_column(String)
 
 
+class RegionMapping(Base):
+    """Miền 3 miền -> tên miền địa lý của ACM (seed từ
+    scripts/data/region_mappings.csv)."""
+
+    __tablename__ = "region_mappings"
+
+    region: Mapped[str] = mapped_column(String, primary_key=True)
+    region_name: Mapped[str] = mapped_column(String, primary_key=True)
+
+
 class DataLabel(Base):
     __tablename__ = "data_labels"
 

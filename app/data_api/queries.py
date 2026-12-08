@@ -10,7 +10,11 @@ facts_repo/dims_repo giữ lại làm code cũ, quyết xóa sau.
   (clamp cửa sổ, lọc region) chứ không tự quyết quyền.
 - Không endpoint nào trả tọa độ thô hay doanh thu.
 - Identity/normalize/labels giữ app DB như cũ (resolve_identity,
-  normalize_*, labels_repo, dims_repo.province_region/provinces_in_region).
+  normalize_*, labels_repo, dims_repo.list_provinces/list_industries/
+  list_ad_formats). Lọc region trên ACM resolve qua region_mappings
+  (DATA) + acm_province_daily.region_name — KHÔNG dùng
+  dims_repo.provinces_in_region/province_region (tra theo tên tỉnh,
+  sai từ vựng với mã tỉnh ACM).
 
 CONTRACT views-centric (C1 chưa có đáp án tran — quyết định rewire, xem
 báo cáo Phase 1.5): 7 function ACM chỉ trả views/places/partners nên
@@ -41,6 +45,7 @@ from ..dependencies.auth import Identity
 from ..permissions import policy
 from ..repositories import acm_read_repo, dims_repo
 from ..repositories import labels as labels_repo
+from ..repositories import region_mappings as region_mappings_repo
 from . import hexes as hexes_lib
 
 # Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
@@ -151,17 +156,59 @@ def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
 async def _region_province_codes(
     session: AsyncSession, region: str | None
 ) -> list[str] | None:
-    """region (Bac/Trung/Nam) -> mã tỉnh theo app DB (dims_repo).
+    """region (Bac/Trung/Nam) -> mã tỉnh ACM (province_code).
 
-    Lọc region trên số liệu ACM luôn resolve qua bảng provinces của app
-    (không giả định từ vựng region_name/mien của ACM).
+    Resolve qua BẢNG MAPPING region_mappings (DATA, seed từ
+    scripts/data/region_mappings.csv) rồi tra mã tỉnh theo
+    region_name trong acm_province_daily:
+      region -> [tên miền địa lý] -> [mã tỉnh].
+    ĐÃ SỬA 2026-12-08: bản cũ dùng dims_repo.provinces_in_region =
+    select(Province.province).where(Province.region == region) —
+    Province.region đã đúng là Bac/Trung/Nam (provinces.csv: 15/8/11),
+    nhưng hàm trả TÊN tỉnh ("Ha Noi") trong khi mọi truy vấn ACM lọc
+    theo province_code ("100001") nên không khớp gì và lọc region
+    luôn rỗng.
+    None = không lọc; [] = lọc không khớp tỉnh nào (fail-closed).
     """
     if region is None:
         return None
-    return await dims_repo.provinces_in_region(session, region)
+    names = await region_mappings_repo.names_for_region(session, region)
+    if not names:
+        return []
+    return await acm_read_repo.province_codes_by_region_names(session, names)
 
 
-async def snapshot(session: AsyncSession, identity: Identity, days: int, include_views: bool = True) -> dict:
+async def _filter_codes(
+    session: AsyncSession, region: str | None, province: str | None,
+) -> list[str] | None:
+    """Tập mã tỉnh hiệu lực cho filter region/province (snapshot, B4).
+
+    - không lọc -> None (toàn quốc, đi đường nhanh cũ).
+    - chỉ region -> mã tỉnh của miền đó.
+    - chỉ province -> [mã tỉnh đó] (province đã normalize ra mã).
+    - cả hai -> giao: [province] nếu tỉnh thuộc miền, [] nếu không.
+    """
+    if region is None and province is None:
+        return None
+    codes = await _region_province_codes(session, region)
+    if province is None:
+        return codes
+    if codes is None:
+        return [province]
+    return [province] if province in codes else []
+
+
+async def _mien_label(session: AsyncSession, region: str) -> str | None:
+    """Nhãn mien của 1 miền theo data_labels (vd Bac -> "Miền Bắc").
+    None khi chưa seed nhãn — caller phải xử lý, không đoán nhãn."""
+    return await labels_repo.get_label_or_none(session, "region", region)
+
+
+async def snapshot(
+    session: AsyncSession, identity: Identity, days: int,
+    include_views: bool = True,
+    region: str | None = None, province: str | None = None,
+) -> dict:
     """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32).
 
     Nguồn ACM: views cộng theo ngày; places = tổng places cuối cửa sổ;
@@ -178,6 +225,13 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
     places_prev/partners_prev/provinces_total lấy từ dòng KPI khi có;
     đường daily: places_prev = places cuối kỳ trước, partners_prev =
     null (không có nguồn), provinces_total = số tỉnh chuẩn app DB (34).
+
+    region/province (đã normalize — region Bac/Trung/Nam, province là
+    mã tỉnh): thu hẹp views/places/provinces_covered theo tập tỉnh đó
+    (tính từ acm_province_daily). partners là chỉ số TOÀN QUỐC (chỉ có
+    trong acm_kpi_window, không có chiều tỉnh) nên khi lọc trả null +
+    note, KHÔNG bịa số. Đường nhanh kpi_window cũng là toàn quốc nên
+    khi lọc luôn đi đường daily.
     """
     latest = await _require_data(session)
     max_days = policy.max_days(identity.tier)
@@ -191,7 +245,10 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
     prev_end = start - datetime.timedelta(days=1)
     prev_start = prev_end - datetime.timedelta(days=days - 1)
 
-    kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
+    codes = await _filter_codes(session, region, province)
+    kpi = None
+    if codes is None:
+        kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
     if kpi is not None:
         cur_views = int(kpi["views"] or 0)
         places = int(kpi["places"] or 0)
@@ -206,22 +263,33 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
         per_minute = round(float(kpi["views_per_minute"] or 0), 2)
     else:
         cur_views = await acm_read_repo.views_total(
-            session, start.isoformat(), end.isoformat()
+            session, start.isoformat(), end.isoformat(),
+            province_codes=codes,
         )
         prev_views = await acm_read_repo.views_total(
-            session, prev_start.isoformat(), prev_end.isoformat()
+            session, prev_start.isoformat(), prev_end.isoformat(),
+            province_codes=codes,
         )
-        places = await acm_read_repo.places_on(session, end.isoformat())
-        places_prev = await acm_read_repo.places_on(session, prev_end.isoformat())
+        places = await acm_read_repo.places_on(
+            session, end.isoformat(), province_codes=codes
+        )
+        places_prev = await acm_read_repo.places_on(
+            session, prev_end.isoformat(), province_codes=codes
+        )
         partners = None
         partners_prev = None
-        provinces_total = len(await dims_repo.list_provinces(session))
+        provinces_total = (
+            len(codes) if codes is not None
+            else len(await dims_repo.list_provinces(session))
+        )
         growth = None
         if prev_views:
             growth = round((cur_views - prev_views) * 100.0 / prev_views, 2)
         per_day = round(cur_views / days, 2) if days else 0
         per_minute = round(per_day / 1440, 2)
-    cov_val = await acm_read_repo.provinces_covered_on(session, end.isoformat())
+    cov_val = await acm_read_repo.provinces_covered_on(
+        session, end.isoformat(), province_codes=codes
+    )
     labels = {
         "places": await labels_repo.get_label(session, "metric", "places"),
         "partners": await labels_repo.get_label(session, "metric", "partners"),
@@ -232,6 +300,13 @@ async def snapshot(session: AsyncSession, identity: Identity, days: int, include
         "tới cuối kỳ (kể cả không chạy QC), khác venues cũ. partners "
         "(distinct toàn cửa sổ) chỉ có cho cửa sổ 30/90/365 đã đồng bộ."
     )
+    if codes is not None:
+        note += (
+            " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (views/places/"
+            "provinces_covered tính theo tỉnh trong phạm vi); partners là "
+            "chỉ số toàn quốc, không có nguồn phân tách theo tỉnh nên "
+            "trả null khi lọc."
+        )
     out = {
         "asOf": await asof(session),
         "window_days": days,
@@ -488,12 +563,21 @@ async def hexes(
     date = clamp_date(identity, latest, date_s)
     if identity.tier == "guest" or res is None:
         rows = await acm_read_repo.province_bubbles(session, date)
+        # Lọc region/province theo MÃ TỈNH (province_bubbles group theo
+        # province_code). ĐÃ SỬA 2026-12-08: bản cũ gọi
+        # dims_repo.province_region(session, code) theo từng dòng —
+        # hàm đó tra theo TÊN tỉnh nên luôn trả None với mã tỉnh, mọi
+        # bong bóng bị loại khi lọc region; đồng thời là N+1 query.
+        # Tính tập mã 1 lần qua _region_province_codes (mapping DATA).
+        region_codes = None
+        if region:
+            region_codes = set(
+                await _region_province_codes(session, region) or []
+            )
         raw = []
         for r in rows:
-            if region:
-                reg = await dims_repo.province_region(session, r["province"])
-                if not reg or reg != region:
-                    continue
+            if region_codes is not None and r["province"] not in region_codes:
+                continue
             if province and r["province"] != province:
                 continue
             raw.append({
@@ -531,6 +615,7 @@ async def hexes(
 
 async def places_by_category_mien(
     session: AsyncSession, identity: Identity, date_s: str | None,
+    region: str | None = None, province: str | None = None,
 ) -> dict:
     """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien).
 
@@ -538,21 +623,51 @@ async def places_by_category_mien(
     khóa B2/B3/B4 cho guest 2026-12-04).
     Ngày mặc định = ngày mới nhất của chính bảng này; ngày yêu cầu kẹp
     vào cửa sổ tầng như hexes (clamp_date).
+
+    region: thu hẹp cột miền — mien = nhãn data_labels của miền đó
+    (vd Bac -> "Miền Bắc"). province: KHÔNG có chiều tỉnh trong bảng
+    nguồn (chỉ có ngày/loại/miền) nên param được nhận (validate) nhưng
+    không thu hẹp số liệu — trả note nói rõ, không bịa.
     """
     latest = await acm_read_repo.latest_places_category_mien_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu địa điểm theo loại × miền trong DB.")
     date = clamp_date(identity, latest, date_s)
-    rows = await acm_read_repo.places_by_category_mien(session, date)
-    return {
+    notes: list[str] = []
+    if region is None:
+        rows = await acm_read_repo.places_by_category_mien(session, date)
+    else:
+        mien = await _mien_label(session, region)
+        if mien is None:
+            rows = []
+            notes.append(
+                f"Không có nhãn miền cho region={region} trong data_labels "
+                "(chưa seed) nên ma trận trả rỗng."
+            )
+        else:
+            rows = await acm_read_repo.places_by_category_mien(
+                session, date, mien=mien
+            )
+    if province is not None:
+        notes.append(
+            "Ma trận loại × miền không có chiều tỉnh — bảng nguồn "
+            "acm_places_category_mien chỉ có (ngày, loại, miền). Lọc tỉnh "
+            "được nhận nhưng không thu hẹp số liệu; muốn xem 1 tỉnh hãy "
+            "dùng B4 / breakdown by=province."
+        )
+    out = {
         "asOf": await asof(session),
         "date": date,
         "rows": rows,
     }
+    if notes:
+        out["note"] = " ".join(notes)
+    return out
 
 
 async def top_partners(
     session: AsyncSession, identity: Identity, window_days: int,
+    region: str | None = None, province: str | None = None,
 ) -> dict:
     """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync
     (acm_top_partners_window).
@@ -561,6 +676,11 @@ async def top_partners(
     khóa B2/B3/B4 cho guest 2026-12-04).
     window_days chỉ nhận 30/90/365
     (đúng 3 cửa sổ sync); as_of = ngày sync mới nhất của cửa sổ đó.
+
+    region/province: KHÔNG scope được — bảng nguồn không có chiều
+    miền/tỉnh (chỉ có window_days, as_of, workspace...). Param được
+    nhận (validate) nhưng số liệu trả về vẫn là toàn quốc + note nói
+    rõ; muốn đối tác theo miền cần thêm function ACM mới.
     """
     if window_days not in (30, 90, 365):
         raise invalid_param("window_days chỉ nhận 30|90|365.")
@@ -570,17 +690,26 @@ async def top_partners(
             f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
         )
     partners = await acm_read_repo.top_partners(session, window_days, as_of)
-    return {
+    out = {
         "asOf": await asof(session),
         "window_days": window_days,
         "as_of": as_of,
         "partners": partners,
     }
+    if region is not None or province is not None:
+        out["note"] = (
+            "Top đối tác là chỉ số toàn quốc — bảng nguồn "
+            "acm_top_partners_window không có chiều miền/tỉnh nên lọc "
+            "region/province được nhận nhưng không thu hẹp số liệu. Muốn "
+            "đối tác theo miền cần thêm function ACM mới."
+        )
+    return out
 
 
 async def top_provinces(
     session: AsyncSession, identity: Identity, from_s: str | None,
     to_s: str | None, limit: int,
+    region: str | None = None, province: str | None = None,
 ) -> dict:
     """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (acm_province_daily).
 
@@ -590,13 +719,17 @@ async def top_provinces(
     Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
     khóa B2/B3/B4 cho guest 2026-12-04).
     limit đã clamp 1..34 ở router (34 tỉnh).
+
+    region: chỉ các tỉnh trong miền đó; province: chỉ tỉnh đó (mã tỉnh
+    đã normalize); cả hai: giao của hai tập.
     """
     latest = await acm_read_repo.latest_province_daily_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu tỉnh trong DB.")
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
+    codes = await _filter_codes(session, region, province)
     provinces = await acm_read_repo.top_provinces_window(
-        session, from_d, to_d, limit
+        session, from_d, to_d, limit, province_codes=codes
     )
     out = {
         "asOf": await asof(session),

@@ -94,13 +94,28 @@ async def etl_status_payload(session: AsyncSession) -> dict:
     }
 
 
-async def views_total(session: AsyncSession, start: str, end: str) -> int:
-    """Tổng views toàn quốc trong [start, end] (cộng theo ngày)."""
-    value = await session.scalar(
-        select(func.coalesce(func.sum(AcmTimeseriesDaily.views), 0)).where(
-            AcmTimeseriesDaily.period_date.between(_as_date(start), _as_date(end))
+async def views_total(
+    session: AsyncSession, start: str, end: str,
+    province_codes: list[str] | None = None,
+) -> int:
+    """Tổng views trong [start, end] (cộng theo ngày). Không lọc: tổng
+    toàn quốc từ acm_timeseries_daily. Có province_codes: tổng theo
+    tỉnh từ acm_province_daily (phục vụ snapshot có filter region /
+    province — province_daily phân hoạch theo tỉnh nên tổng bằng tổng
+    toàn quốc khi codes = đủ 34 tỉnh)."""
+    if province_codes is None:
+        value = await session.scalar(
+            select(func.coalesce(func.sum(AcmTimeseriesDaily.views), 0)).where(
+                AcmTimeseriesDaily.period_date.between(_as_date(start), _as_date(end))
+            )
         )
-    )
+    else:
+        value = await session.scalar(
+            select(func.coalesce(func.sum(AcmProvinceDaily.views), 0)).where(
+                AcmProvinceDaily.day.between(_as_date(start), _as_date(end)),
+                AcmProvinceDaily.province_code.in_(province_codes),
+            )
+        )
     return int(value or 0)
 
 
@@ -117,28 +132,38 @@ async def kpi_window(
     )
 
 
-async def places_on(session: AsyncSession, day: str) -> int:
-    """Tổng places cuối ngày (cộng theo tỉnh — mỗi địa điểm thuộc 1 tỉnh)."""
-    value = await session.scalar(
-        select(func.coalesce(func.sum(AcmProvinceDaily.places), 0)).where(
-            AcmProvinceDaily.day == _as_date(day)
-        )
+async def places_on(
+    session: AsyncSession, day: str,
+    province_codes: list[str] | None = None,
+) -> int:
+    """Tổng places cuối ngày (cộng theo tỉnh — mỗi địa điểm thuộc 1 tỉnh).
+    province_codes=None: toàn quốc; có: chỉ các tỉnh đó."""
+    stmt = select(func.coalesce(func.sum(AcmProvinceDaily.places), 0)).where(
+        AcmProvinceDaily.day == _as_date(day)
     )
+    if province_codes is not None:
+        stmt = stmt.where(AcmProvinceDaily.province_code.in_(province_codes))
+    value = await session.scalar(stmt)
     return int(value or 0)
 
 
-async def provinces_covered_on(session: AsyncSession, day: str) -> int:
+async def provinces_covered_on(
+    session: AsyncSession, day: str,
+    province_codes: list[str] | None = None,
+) -> int:
     """Số tỉnh có số liệu trong ngày (views > 0 hoặc places > 0).
 
     fn_reach_by_province trả đủ 34 tỉnh, tỉnh không số liệu = 0, nên
-    phải lọc — đếm thô số dòng sẽ luôn ra 34.
+    phải lọc — đếm thô số dòng sẽ luôn ra 34. province_codes=None:
+    toàn quốc; có: chỉ đếm trong tập đó.
     """
-    value = await session.scalar(
-        select(func.count()).where(
-            AcmProvinceDaily.day == _as_date(day),
-            (AcmProvinceDaily.views > 0) | (AcmProvinceDaily.places > 0),
-        )
+    stmt = select(func.count()).where(
+        AcmProvinceDaily.day == _as_date(day),
+        (AcmProvinceDaily.views > 0) | (AcmProvinceDaily.places > 0),
     )
+    if province_codes is not None:
+        stmt = stmt.where(AcmProvinceDaily.province_code.in_(province_codes))
+    value = await session.scalar(stmt)
     return int(value or 0)
 
 
@@ -313,6 +338,58 @@ async def breakdown_views(
     return out
 
 
+async def province_codes_by_region_names(
+    session: AsyncSession, region_names: list[str],
+) -> list[str]:
+    """Mã tỉnh có region_name thuộc danh sách (từ acm_province_daily —
+    tên miền địa lý là dữ liệu ACM, không phải dim app).
+
+    Dùng để resolve filter region=Bac|Trung|Nam: region_mappings (DATA)
+    cho tên miền địa lý, hàm này cho mã tỉnh. DISTINCT toàn bảng (tên
+    miền của 1 tỉnh không đổi theo ngày); rỗng khi chưa sync hoặc
+    mapping chưa seed — caller coi như tập rỗng (fail-closed).
+    """
+    if not region_names:
+        return []
+    stmt = (
+        select(AcmProvinceDaily.province_code)
+        .where(AcmProvinceDaily.region_name.in_(region_names))
+        .distinct()
+        .order_by(AcmProvinceDaily.province_code)
+    )
+    return [r for (r,) in (await session.execute(stmt)).all()]
+
+
+async def province_code_exists(session: AsyncSession, code: str) -> bool:
+    """Mã tỉnh có trong dữ liệu ACM không (acm_province_daily)."""
+    return (
+        (await session.execute(
+            select(AcmProvinceDaily.province_code)
+            .where(AcmProvinceDaily.province_code == code)
+            .limit(1)
+        )).first()
+        is not None
+    )
+
+
+async def list_province_code_names(session: AsyncSession) -> list[dict]:
+    """Cặp (province_code, province_name) phân biệt trong
+    acm_province_daily — phục vụ map tên tỉnh app -> mã ACM khi
+    normalize_province nhận TÊN (vd "Ha Noi" -> "100001")."""
+    stmt = (
+        select(
+            AcmProvinceDaily.province_code,
+            AcmProvinceDaily.province_name,
+        )
+        .distinct()
+        .order_by(AcmProvinceDaily.province_code)
+    )
+    return [
+        {"province_code": code, "province_name": name}
+        for code, name in (await session.execute(stmt)).all()
+    ]
+
+
 async def province_bubbles(session: AsyncSession, day: str) -> list[dict]:
     """Bong bóng tỉnh 1 ngày: {province, views, places} ORDER BY views DESC."""
     views = func.sum(AcmProvinceDaily.views).label("views")
@@ -371,10 +448,14 @@ async def latest_places_category_mien_date(session: AsyncSession) -> str | None:
         str(value) if value is not None else None)
 
 
-async def places_by_category_mien(session: AsyncSession, day: str) -> list[dict]:
+async def places_by_category_mien(
+    session: AsyncSession, day: str, mien: str | None = None,
+) -> list[dict]:
     """Ma trận loại × miền 1 ngày: {business_category, mien, places}.
 
     '' -> None (NULL phía function) ở cả 2 khóa, như breakdown/meta.
+    mien=None: đủ 3 miền; có: chỉ miền đó (filter region của B2 —
+    nhãn mien lấy từ data_labels, vd region=Bac -> "Miền Bắc").
     """
     stmt = (
         select(
@@ -388,6 +469,8 @@ async def places_by_category_mien(session: AsyncSession, day: str) -> list[dict]
             AcmPlacesCategoryMien.mien,
         )
     )
+    if mien is not None:
+        stmt = stmt.where(AcmPlacesCategoryMien.mien == mien)
     return [
         {"business_category": _empty_to_none(r["business_category"]),
          "mien": _empty_to_none(r["mien"]),
@@ -444,7 +527,8 @@ async def latest_province_daily_date(session: AsyncSession) -> str | None:
 
 
 async def top_provinces_window(
-    session: AsyncSession, start: str, end: str, limit: int
+    session: AsyncSession, start: str, end: str, limit: int,
+    province_codes: list[str] | None = None,
 ) -> list[dict]:
     """Top tỉnh trong 1 CỬA SỔ (B4 theo bảng chuẩn tran 2026-12-04 15:32,
     mục 7): rank tính lại từ TỔNG views cửa sổ, KHÔNG lấy rank ngày lẻ.
@@ -457,20 +541,25 @@ async def top_provinces_window(
       không parse — A6).
     - rank 1 = views cửa sổ cao nhất; tỉnh không có dòng views trong
       cửa sổ không vào danh sách.
+    - province_codes=None: toàn quốc; có: chỉ các tỉnh đó (filter
+      region/province của /v1/provinces/top).
     """
     start_d, end_d = _as_date(start), _as_date(end)
+    views_stmt = (
+        select(
+            AcmProvinceDaily.province_code,
+            func.sum(AcmProvinceDaily.views).label("v"),
+        )
+        .where(AcmProvinceDaily.day.between(start_d, end_d))
+        .group_by(AcmProvinceDaily.province_code)
+    )
+    if province_codes is not None:
+        views_stmt = views_stmt.where(
+            AcmProvinceDaily.province_code.in_(province_codes)
+        )
     views_rows = {
         r["province_code"]: int(r["v"] or 0)
-        for r in (
-            await session.execute(
-                select(
-                    AcmProvinceDaily.province_code,
-                    func.sum(AcmProvinceDaily.views).label("v"),
-                )
-                .where(AcmProvinceDaily.day.between(start_d, end_d))
-                .group_by(AcmProvinceDaily.province_code)
-            )
-        ).mappings().all()
+        for r in (await session.execute(views_stmt)).mappings().all()
     }
     if not views_rows:
         return []

@@ -47,6 +47,21 @@ CREATE TABLE IF NOT EXISTS province_aliases (
     province TEXT NOT NULL
 );
 
+-- Ánh xạ miền 3 miền (Bac/Trung/Nam, theo /v1/meta) -> tên miền địa lý
+-- của ACM (region_name trong acm_province_daily, vd "Đông Nam Bộ").
+-- Dùng để resolve filter region -> mã tỉnh: tên địa lý là DATA (seed
+-- từ scripts/data/region_mappings.csv), không hardcode trong code.
+-- Đã kiểm chứng 2026-12-08 trên meta staging (34 tỉnh): Bắc =
+-- Đông Bắc Bộ 5 + Tây Bắc Bộ 4 + Đồng bằng sông Hồng 6 = 15;
+-- Trung = Bắc Trung Bộ 5 + Duyên hải Nam Trung Bộ 4 + Tây Nguyên 2 = 11;
+-- Nam = Đông Nam Bộ 3 + Đồng bằng sông Cửu Long 5 = 8 — khớp số
+-- provinces của breakdown by=region (15/8/11).
+CREATE TABLE IF NOT EXISTS region_mappings (
+    region TEXT NOT NULL,
+    region_name TEXT NOT NULL,
+    PRIMARY KEY (region, region_name)
+);
+
 -- === Facts (pipeline ghi) ===
 
 CREATE TABLE IF NOT EXISTS fact_daily_metrics (

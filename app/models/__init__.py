@@ -23,6 +23,7 @@ from .data import (
     IndustryStat,
     Province,
     ProvinceAlias,
+    RegionMapping,
     VenueType,
 )
 from .interactions import (
@@ -77,6 +78,7 @@ __all__ = [
     "NewsletterSubscriber",
     "Province",
     "ProvinceAlias",
+    "RegionMapping",
     "SavedView",
     "UnlockGrant",
     "VenueType",
