@@ -288,6 +288,30 @@ async def run_sync_once(
 
         # Window: KPI + top partners không tách được theo ngày (distinct
         # toàn cửa sổ) nên sync snapshot theo từng cửa sổ chuẩn.
+        # Danh sách tỉnh cho call top-partners theo tỉnh: distinct mã
+        # tỉnh đã sync trong acm_province_daily (daily chạy trước trong
+        # cùng lần sync nên đủ 34 tỉnh ngay từ lần sync đầu; chỉ khi
+        # daily không ra tỉnh nào mới chỉ sync hàng toàn quốc).
+        try:
+            province_codes = list(
+                (
+                    await app_session.execute(
+                        select(AcmProvinceDaily.province_code)
+                        .distinct()
+                        .order_by(AcmProvinceDaily.province_code)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        except Exception:
+            await app_session.rollback()
+            logger.warning(
+                "ACM sync: không lấy được danh sách tỉnh cho top-partners "
+                "theo tỉnh — chỉ sync hàng toàn quốc",
+                exc_info=True,
+            )
+            province_codes = []
         for window in win_days:
             win_from = as_of - datetime.timedelta(days=window - 1)
             await _run_step(
@@ -320,6 +344,11 @@ async def run_sync_once(
                     ]
                 ),
             )
+            # Top partners: giữ call toàn quốc (province_code '' — phục vụ
+            # view không lọc) + thêm 1 call / tỉnh (limit 100 để re-rank
+            # theo miền được chính xác: top-10 mỗi tỉnh có thể sót
+            # workspace đứng #11 ở từng tỉnh nhưng top theo tổng miền).
+            # Chi phí: 3 cửa sổ x (1 + số tỉnh) call thay vì 3 call.
             await _run_step(
                 f"fn_top_partners({window}d)",
                 lambda wf=win_from: acm_fn.top_partners(
@@ -329,11 +358,12 @@ async def run_sync_once(
                     ),
                 ),
                 AcmTopPartnersWindow,
-                ("window_days", "as_of", "workspace_id"),
+                ("window_days", "as_of", "province_code", "workspace_id"),
                 lambda rows, w=window: [
                     {
                         "window_days": w,
                         "as_of": as_of,
+                        "province_code": "",
                         "workspace_id": r.workspace_id,
                         "rank": r.rank,
                         "workspace_name": r.workspace_name,
@@ -345,6 +375,34 @@ async def run_sync_once(
                     for r in rows
                 ],
             )
+            for code in province_codes:
+                await _run_step(
+                    f"fn_top_partners({window}d, {code})",
+                    lambda wf=win_from, c=code: acm_fn.top_partners(
+                        acm_session,
+                        acm_fn.FnTopPartnersParams(
+                            from_date=wf, to_date=as_of, limit=100,
+                            province_code=c,
+                        ),
+                    ),
+                    AcmTopPartnersWindow,
+                    ("window_days", "as_of", "province_code", "workspace_id"),
+                    lambda rows, w=window, c=code: [
+                        {
+                            "window_days": w,
+                            "as_of": as_of,
+                            "province_code": c,
+                            "workspace_id": r.workspace_id,
+                            "rank": r.rank,
+                            "workspace_name": r.workspace_name,
+                            "workspace_class": r.workspace_class,
+                            "business_category": _blank(r.business_category),
+                            "views": r.views,
+                            "places": r.places,
+                        }
+                        for r in rows
+                    ],
+                )
 
         if errors and functions_called == 0:
             status = "failed"

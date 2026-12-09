@@ -375,8 +375,8 @@ async def get_partners_top(
 ):
     """B3 — top đối tác hạ tầng theo lượt xem (views mở cho cả 3 tầng,
     quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04).
-    region/province được nhận (validate) nhưng bảng nguồn không có
-    chiều miền/tỉnh nên số liệu vẫn toàn quốc — xem note trong response.
+    region/province thu hẹp theo tỉnh trong phạm vi (BE cộng views/places
+    theo tỉnh, xếp hạng lại top 10) — xem note trong response.
     """
     try:
         identity = await _identity(request, session)

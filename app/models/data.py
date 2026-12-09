@@ -218,10 +218,20 @@ class AcmKpiWindow(Base):
 
 
 class AcmTopPartnersWindow(Base):
+    """Top đối tác 1 cửa sổ — 1 dòng / (cửa sổ, as_of, tỉnh, workspace).
+
+    province_code '' = hàng toàn quốc (call sync không truyền tỉnh);
+    province_code = mã tỉnh ACM = hàng top-100 của riêng tỉnh đó
+    (sync gọi fn_top_partners theo từng tỉnh, limit 100 để re-rank
+    theo miền được chính xác). API lọc theo tỉnh chỉ đọc hàng có
+    province_code, cộng views/places theo workspace rồi xếp hạng lại.
+    """
+
     __tablename__ = "acm_top_partners_window"
 
     window_days: Mapped[int] = mapped_column(Integer, primary_key=True)
     as_of: Mapped[str] = mapped_column(Date, primary_key=True)
+    province_code: Mapped[str] = mapped_column(String, primary_key=True, default="")
     workspace_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     rank: Mapped[int] = mapped_column(BigInteger)
     workspace_name: Mapped[str | None] = mapped_column(String, nullable=True)

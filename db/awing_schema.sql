@@ -406,6 +406,7 @@ CREATE TABLE IF NOT EXISTS acm_kpi_window (
 CREATE TABLE IF NOT EXISTS acm_top_partners_window (
     window_days INTEGER NOT NULL,
     as_of DATE NOT NULL,
+    province_code TEXT NOT NULL DEFAULT '',
     workspace_id BIGINT NOT NULL,
     rank BIGINT NOT NULL,
     workspace_name TEXT,
@@ -414,8 +415,17 @@ CREATE TABLE IF NOT EXISTS acm_top_partners_window (
     views BIGINT NOT NULL DEFAULT 0,
     places BIGINT NOT NULL DEFAULT 0,
     synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (window_days, as_of, workspace_id)
+    PRIMARY KEY (window_days, as_of, province_code, workspace_id)
 );
+-- 2026-12-09: partners theo tỉnh — province_code '' = hàng toàn quốc
+-- (sync toàn quốc không truyền tỉnh, theo quy ước '' = NULL phía
+-- function như business_category/mien). DB đã tồn tại (bảng tạo trước
+-- khi có cột này) nhận cột + PK mới qua 2 câu dưới đây trong cùng 1 lần
+-- apply (ADD COLUMN IF NOT EXISTS nên chạy lại an toàn; khối DO chỉ
+-- đổi PK khi PK cũ chưa có province_code — viết 1 dòng để splitter
+-- tách câu `;` + newline của test/conftest không cắt nhầm bên trong).
+ALTER TABLE acm_top_partners_window ADD COLUMN IF NOT EXISTS province_code TEXT NOT NULL DEFAULT '';
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'acm_top_partners_window_pkey' AND pg_get_constraintdef(oid) LIKE '%province_code%') THEN ALTER TABLE acm_top_partners_window DROP CONSTRAINT acm_top_partners_window_pkey; ALTER TABLE acm_top_partners_window ADD PRIMARY KEY (window_days, as_of, province_code, workspace_id); END IF; END $$;
 
 CREATE TABLE IF NOT EXISTS acm_sync_runs (
     id SERIAL PRIMARY KEY,

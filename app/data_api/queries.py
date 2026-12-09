@@ -228,10 +228,11 @@ async def snapshot(
 
     region/province (đã normalize — region Bac/Trung/Nam, province là
     mã tỉnh): thu hẹp views/places/provinces_covered theo tập tỉnh đó
-    (tính từ acm_province_daily). partners là chỉ số TOÀN QUỐC (chỉ có
-    trong acm_kpi_window, không có chiều tỉnh) nên khi lọc trả null +
-    note, KHÔNG bịa số. Đường nhanh kpi_window cũng là toàn quốc nên
-    khi lọc luôn đi đường daily.
+    (tính từ acm_province_daily). partners cũng thu hẹp: đếm distinct
+    workspace từ hàng top-partners theo tỉnh đã sync (chỉ có cho cửa
+    sổ 30/90/365; các cửa sổ khác partners = null + note). partners_prev
+    chưa có nguồn theo tỉnh nên khi lọc luôn null + note (không bịa số).
+    Đường nhanh kpi_window cũng là toàn quốc nên khi lọc luôn đi đường daily.
     """
     latest = await _require_data(session)
     max_days = policy.max_days(identity.tier)
@@ -247,6 +248,7 @@ async def snapshot(
 
     codes = await _filter_codes(session, region, province)
     kpi = None
+    partners_note: str | None = None
     if codes is None:
         kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
     if kpi is not None:
@@ -278,6 +280,44 @@ async def snapshot(
         )
         partners = None
         partners_prev = None
+        if days in (30, 90, 365):
+            if not codes:
+                # Miền/tỉnh không khớp: views/places đã = 0 theo đường
+                # daily với codes=[] nên partners = 0 cho nhất quán.
+                partners = 0
+                partners_note = (
+                    "Miền/tỉnh đã chọn không khớp nhau (tỉnh không thuộc "
+                    "miền) nên không có đối tác trong phạm vi."
+                )
+            else:
+                as_of_p = await acm_read_repo.latest_top_partners_asof(
+                    session, days, province_codes=codes
+                )
+                if as_of_p is not None:
+                    partners = await acm_read_repo.count_partners_in_scope(
+                        session, days, as_of_p, codes
+                    )
+                elif await acm_read_repo.latest_province_partners_asof(
+                    session, days
+                ) is not None:
+                    # Đã sync theo tỉnh nhưng phạm vi này không có
+                    # đối tác nào (vd tỉnh không có workspace).
+                    partners = 0
+                    partners_note = (
+                        "Không có đối tác trong phạm vi đã chọn cho cửa sổ "
+                        f"{days} ngày."
+                    )
+                else:
+                    partners_note = (
+                        "Chưa có dữ liệu đối tác theo tỉnh cho cửa sổ "
+                        f"{days} ngày (đồng bộ theo tỉnh chưa chạy) nên "
+                        "partners trả null."
+                    )
+        else:
+            partners_note = (
+                "partners (distinct toàn cửa sổ) chỉ có cho cửa sổ "
+                "30/90/365 đã đồng bộ nên trả null với cửa sổ này."
+            )
         provinces_total = (
             len(codes) if codes is not None
             else len(await dims_repo.list_provinces(session))
@@ -301,12 +341,22 @@ async def snapshot(
         "(distinct toàn cửa sổ) chỉ có cho cửa sổ 30/90/365 đã đồng bộ."
     )
     if codes is not None:
-        note += (
-            " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (views/places/"
-            "provinces_covered tính theo tỉnh trong phạm vi); partners là "
-            "chỉ số toàn quốc, không có nguồn phân tách theo tỉnh nên "
-            "trả null khi lọc."
-        )
+        if partners is not None:
+            note += (
+                " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (views/places/"
+                "provinces_covered/partners tính theo tỉnh trong phạm vi; "
+                "partners = số workspace distinct từ dữ liệu top đối tác "
+                "theo tỉnh đã đồng bộ, partners_prev chưa có nguồn theo "
+                "tỉnh nên trả null)."
+            )
+            if partners_note:
+                note += " " + partners_note
+        else:
+            note += (
+                " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (views/places/"
+                "provinces_covered tính theo tỉnh trong phạm vi). "
+                + (partners_note or "")
+            )
     out = {
         "asOf": await asof(session),
         "window_days": days,
@@ -677,33 +727,81 @@ async def top_partners(
     window_days chỉ nhận 30/90/365
     (đúng 3 cửa sổ sync); as_of = ngày sync mới nhất của cửa sổ đó.
 
-    region/province: KHÔNG scope được — bảng nguồn không có chiều
-    miền/tỉnh (chỉ có window_days, as_of, workspace...). Param được
-    nhận (validate) nhưng số liệu trả về vẫn là toàn quốc + note nói
-    rõ; muốn đối tác theo miền cần thêm function ACM mới.
+    region/province: thu hẹp theo tỉnh trong phạm vi — cộng views/places
+    của mỗi workspace theo tỉnh rồi xếp hạng lại theo tổng views
+    (top 10). Không lọc: hàng toàn quốc, rank đã sync. Miền/tỉnh không
+    khớp nhau hoặc chưa sync theo tỉnh -> partners rỗng + note (không
+    rơi về toàn quốc).
     """
     if window_days not in (30, 90, 365):
         raise invalid_param("window_days chỉ nhận 30|90|365.")
-    as_of = await acm_read_repo.latest_top_partners_asof(session, window_days)
+    if region is None and province is None:
+        as_of = await acm_read_repo.latest_top_partners_asof(session, window_days)
+        if as_of is None:
+            raise NoDataError(
+                f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
+            )
+        return {
+            "asOf": await asof(session),
+            "window_days": window_days,
+            "as_of": as_of,
+            "partners": await acm_read_repo.top_partners(session, window_days, as_of),
+        }
+    codes = await _filter_codes(session, region, province)
+    as_of = await acm_read_repo.latest_top_partners_asof(
+        session, window_days, province_codes=codes
+    )
     if as_of is None:
-        raise NoDataError(
-            f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
+        # Chưa có hàng theo tỉnh trong phạm vi: phân biệt 'phạm vi thật
+        # sự không có đối tác' (đã sync theo tỉnh) với 'chưa sync theo
+        # tỉnh' (chỉ có hàng toàn quốc của sync cũ) — partners rỗng cả
+        # hai trường hợp, không rơi về toàn quốc.
+        as_of_any_prov = await acm_read_repo.latest_province_partners_asof(
+            session, window_days
         )
-    partners = await acm_read_repo.top_partners(session, window_days, as_of)
-    out = {
+        as_of_national = await acm_read_repo.latest_top_partners_asof(
+            session, window_days
+        )
+        as_of = as_of_any_prov or as_of_national
+        if as_of is None:
+            raise NoDataError(
+                f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
+            )
+        if not codes:
+            note = (
+                "Miền/tỉnh đã chọn không khớp nhau (tỉnh không thuộc "
+                "miền) nên không có đối tác trong phạm vi."
+            )
+        elif as_of_any_prov is not None:
+            note = (
+                "Không có đối tác trong phạm vi đã chọn cho cửa sổ này."
+            )
+        else:
+            note = (
+                "Chưa có dữ liệu đối tác theo tỉnh cho cửa sổ này "
+                "(đồng bộ theo tỉnh chưa chạy) nên trả rỗng."
+            )
+        return {
+            "asOf": await asof(session),
+            "window_days": window_days,
+            "as_of": as_of,
+            "partners": [],
+            "note": note,
+        }
+    partners = await acm_read_repo.top_partners(
+        session, window_days, as_of, province_codes=codes
+    )
+    return {
         "asOf": await asof(session),
         "window_days": window_days,
         "as_of": as_of,
         "partners": partners,
+        "note": (
+            "Top đối tác đã thu hẹp theo miền/tỉnh đã chọn: cộng "
+            "views/places của mỗi workspace theo tỉnh trong phạm vi rồi "
+            "xếp hạng lại theo tổng views (top 10)."
+        ),
     }
-    if region is not None or province is not None:
-        out["note"] = (
-            "Top đối tác là chỉ số toàn quốc — bảng nguồn "
-            "acm_top_partners_window không có chiều miền/tỉnh nên lọc "
-            "region/province được nhận nhưng không thu hẹp số liệu. Muốn "
-            "đối tác theo miền cần thêm function ACM mới."
-        )
-    return out
 
 
 async def top_provinces(

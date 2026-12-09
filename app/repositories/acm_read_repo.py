@@ -16,9 +16,11 @@ Giới hạn nguồn (quyết định rewire, xem app/data_api/queries.py):
   KHÔNG có connections / venues-theo-ngày / connections_per_venue / H3.
 - places là SỐ TỒN (stock) cuối kỳ, không cộng dồn theo ngày: breakdown
   theo cửa sổ lấy places ở NGÀY CUỐI cửa sổ, views thì cộng theo ngày.
-- partners cũng là số distinct: chỉ lấy từ acm_kpi_window (cửa sổ
-  30/90/365 đã sync), không cộng từ bảng daily (workspace ở nhiều tỉnh
-  sẽ bị đếm trùng).
+- partners cũng là số distinct: không lọc thì lấy từ acm_kpi_window
+  (cửa sổ 30/90/365 đã sync); có lọc region/province thì đếm distinct
+  workspace từ hàng top-partners theo tỉnh (acm_top_partners_window,
+  province_code trong phạm vi) — không cộng từ bảng daily (workspace ở
+  nhiều tỉnh sẽ bị đếm trùng).
 """
 
 from __future__ import annotations
@@ -480,12 +482,40 @@ async def places_by_category_mien(
 
 
 async def latest_top_partners_asof(
-    session: AsyncSession, window_days: int
+    session: AsyncSession, window_days: int,
+    province_codes: list[str] | None = None,
 ) -> str | None:
-    """as_of mới nhất đã sync của acm_top_partners_window cho 1 cửa sổ."""
+    """as_of mới nhất đã sync của acm_top_partners_window cho 1 cửa sổ.
+
+    province_codes=None: hàng toàn quốc (province_code=''); có: hàng
+    theo tỉnh trong tập đó (None khi chưa sync theo tỉnh — caller
+    trả rỗng + note, không rơi về hàng toàn quốc).
+    """
+    stmt = select(func.max(AcmTopPartnersWindow.as_of)).where(
+        AcmTopPartnersWindow.window_days == window_days
+    )
+    if province_codes is None:
+        stmt = stmt.where(AcmTopPartnersWindow.province_code == "")
+    else:
+        stmt = stmt.where(
+            AcmTopPartnersWindow.province_code.in_(province_codes)
+        )
+    value = await session.scalar(stmt)
+    return value.isoformat() if isinstance(value, datetime.date) else (
+        str(value) if value is not None else None)
+
+
+async def latest_province_partners_asof(
+    session: AsyncSession, window_days: int,
+) -> str | None:
+    """as_of mới nhất có hàng theo tỉnh (province_code != '') của 1 cửa
+    sổ — None khi cửa sổ chưa được sync theo tỉnh (phân biệt 'phạm vi
+    thật sự không có đối tác' với 'chưa sync theo tỉnh': sync cũ chỉ
+    có hàng toàn quốc)."""
     value = await session.scalar(
         select(func.max(AcmTopPartnersWindow.as_of)).where(
-            AcmTopPartnersWindow.window_days == window_days
+            AcmTopPartnersWindow.window_days == window_days,
+            AcmTopPartnersWindow.province_code != "",
         )
     )
     return value.isoformat() if isinstance(value, datetime.date) else (
@@ -493,30 +523,93 @@ async def latest_top_partners_asof(
 
 
 async def top_partners(
-    session: AsyncSession, window_days: int, as_of: str
+    session: AsyncSession, window_days: int, as_of: str,
+    province_codes: list[str] | None = None,
 ) -> list[dict]:
-    """Top đối tác 1 cửa sổ: xếp theo rank đã sync (không tính lại)."""
+    """Top đối tác 1 cửa sổ.
+
+    province_codes=None: hàng toàn quốc, xếp theo rank đã sync
+    (không tính lại). Có: gộp hàng theo tỉnh trong tập đó theo
+    workspace (views/places cộng — 1 địa điểm chỉ thuộc 1 tỉnh nên
+    cộng places theo tỉnh không trùng), xếp hạng lại theo tổng views,
+    trả top 10 + rank mới.
+    """
+    if province_codes is None:
+        stmt = (
+            select(AcmTopPartnersWindow)
+            .where(
+                AcmTopPartnersWindow.window_days == window_days,
+                AcmTopPartnersWindow.as_of == _as_date(as_of),
+                AcmTopPartnersWindow.province_code == "",
+            )
+            .order_by(AcmTopPartnersWindow.rank)
+        )
+        rows = (await session.execute(stmt)).scalars().all()
+        return [
+            {
+                "rank": int(r.rank),
+                "workspace_id": int(r.workspace_id),
+                "workspace_name": r.workspace_name,
+                "workspace_class": r.workspace_class,
+                "business_category": _empty_to_none(r.business_category),
+                "views": int(r.views or 0),
+                "places": int(r.places or 0),
+            }
+            for r in rows
+        ]
     stmt = (
-        select(AcmTopPartnersWindow)
+        select(
+            AcmTopPartnersWindow.workspace_id,
+            func.max(AcmTopPartnersWindow.workspace_name).label("workspace_name"),
+            func.max(AcmTopPartnersWindow.workspace_class).label("workspace_class"),
+            func.max(AcmTopPartnersWindow.business_category).label("business_category"),
+            func.sum(AcmTopPartnersWindow.views).label("views"),
+            func.sum(AcmTopPartnersWindow.places).label("places"),
+        )
         .where(
             AcmTopPartnersWindow.window_days == window_days,
             AcmTopPartnersWindow.as_of == _as_date(as_of),
+            AcmTopPartnersWindow.province_code.in_(province_codes),
         )
-        .order_by(AcmTopPartnersWindow.rank)
+        .group_by(AcmTopPartnersWindow.workspace_id)
+        .order_by(desc(func.sum(AcmTopPartnersWindow.views)))
+        .limit(10)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = (await session.execute(stmt)).mappings().all()
     return [
         {
-            "rank": int(r.rank),
-            "workspace_id": int(r.workspace_id),
-            "workspace_name": r.workspace_name,
-            "workspace_class": r.workspace_class,
-            "business_category": _empty_to_none(r.business_category),
-            "views": int(r.views or 0),
-            "places": int(r.places or 0),
+            "rank": i,
+            "workspace_id": int(r["workspace_id"]),
+            "workspace_name": r["workspace_name"],
+            "workspace_class": r["workspace_class"],
+            "business_category": _empty_to_none(r["business_category"]),
+            "views": int(r["views"] or 0),
+            "places": int(r["places"] or 0),
         }
-        for r in rows
+        for i, r in enumerate(rows, start=1)
     ]
+
+
+async def count_partners_in_scope(
+    session: AsyncSession, window_days: int, as_of: str,
+    province_codes: list[str],
+) -> int:
+    """Số workspace distinct trong phạm vi (tỉnh) từ hàng top-partners
+    theo tỉnh đã sync — phục vụ snapshot.partners khi lọc.
+
+    Chỉ là cận dưới đúng của distinct thật: workspace đứng ngoài
+    top-100 ở mọi tỉnh trong phạm vi sẽ sót (sync theo tỉnh gọi
+    fn_top_partners với limit=100). Thực tế toàn quốc chỉ ~395
+    workspace nên top-100/tỉnh bao gần hết.
+    """
+    value = await session.scalar(
+        select(func.count(func.distinct(AcmTopPartnersWindow.workspace_id))).where(
+            AcmTopPartnersWindow.window_days == window_days,
+            AcmTopPartnersWindow.as_of == _as_date(as_of),
+            AcmTopPartnersWindow.province_code.in_(province_codes),
+        )
+    )
+    return int(value or 0)
 
 
 async def latest_province_daily_date(session: AsyncSession) -> str | None:
