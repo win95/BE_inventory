@@ -1,10 +1,4 @@
-"""Hồ sơ tài khoản — GET / PATCH /v1/me (tách từ routers/me.py, wave 3B).
-
-Thứ tự xử lý giữ nguyên: require_account (401/403 + rate limit GET
-5/phút) -> PATCH: rate limit riêng 5/phút -> Keycloak update TRƯỚC
-(503 khi KC lỗi, không ghi DB nửa vời) -> mirror lead + consents +
-grants tích lũy + CRM trong 1 transaction PG.
-"""
+"""Hồ sơ tài khoản — GET / PATCH /v1/me (tách từ routers/me.py, wave 3B)."""
 
 import json
 import logging

@@ -1,10 +1,4 @@
-"""Cấu hình backend từ biến môi trường (xem backend/.env.example).
-
-Dời từ app/config.py (wave 1A; shim đã xóa ở wave 3C).
-Mọi tên/giá trị mặc định giữ nguyên — không đổi tên, không đổi giá trị
-biến env nào. TTL JWT user giữ hardcode 24h trong app/tokens.py
-(plan D-7), không đọc env, không có biến config tương ứng.
-"""
+"""Cấu hình backend từ biến môi trường (xem backend/.env.example)."""
 
 import logging
 import os
@@ -20,8 +14,7 @@ logger = logging.getLogger("awing.backend.config")
 
 
 def _int_env(name: str, default: int) -> int:
-    """Đọc biến env dạng int; giá trị rác -> default (giữ hành vi cũ tại
-    chỗ đọc lẻ trước đây: TRUSTED_PROXY_HOPS, DATA_STALE_DAYS)."""
+    """Đọc biến env dạng int; giá trị rác -> default (giữ hành vi cũ tại"""
     try:
         return int(os.environ.get(name, str(default)))
     except (TypeError, ValueError):

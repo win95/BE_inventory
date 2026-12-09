@@ -1,12 +1,4 @@
-"""Admin API cho khóa MCP (POST/GET/DELETE /v1/admin/mcp-keys).
-
-Auth TẠM (plan §6 BLOCK-1 — chờ tran chốt cơ chế admin lâu dài):
-service-key env riêng ``MCP_ADMIN_KEY``, header ``X-MCP-Admin-Key``,
-so sánh ``hmac.compare_digest``. KHÔNG bịa role Keycloak mới.
-Để trống ``MCP_ADMIN_KEY`` thì mọi endpoint trả 503 (fail-closed).
-Key JWT chỉ trả 1 lần duy nhất lúc generate (POST 201); GET list chỉ
-trả metadata, không bao giờ trả key.
-"""
+"""Admin API cho khóa MCP (POST/GET/DELETE /v1/admin/mcp-keys)."""
 
 from __future__ import annotations
 

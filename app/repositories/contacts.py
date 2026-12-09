@@ -1,12 +1,4 @@
-"""Repository — contact_messages.
-
-Câu SQL gốc:
-- create: `INSERT INTO contact_messages (type, name, email, phone,
-  message) VALUES (?, ?, ?, ?, ?)` (routers/leads.py:402-403).
-- anonymize_email: `UPDATE contact_messages SET email = ?, name =
-  '[Đã xoá]', phone = '', message = '' WHERE email = ?`
-  (routers/me.py:862, DELETE). Bảng không có endpoint đọc.
-"""
+"""Repository — contact_messages."""
 
 from __future__ import annotations
 

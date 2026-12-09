@@ -1,10 +1,4 @@
-"""Nhận webhook publish từ Strapi (Plan §7.3).
-
-Strapi bắn sự kiện khi editor publish/unpublish/update nội dung. Backend
-ghi nhận sự kiện rồi đẩy ngay một sự kiện `content-updated` qua SSE để
-Frontend fetch lại nội dung từ Strapi. Webhook chỉ mang tín hiệu — Strapi
-vẫn là nguồn sự thật cho nội dung, backend không lưu copy nội dung.
-"""
+"""Nhận webhook publish từ Strapi (Plan §7.3)."""
 
 import hmac
 import json

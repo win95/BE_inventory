@@ -1,9 +1,4 @@
-"""ORM models — tương tác công khai (newsletter, contact, event, job).
-
-Map đúng db/awing_schema.sql (newsletter_subscribers, contact_messages,
-event_registrations, job_applications). Không bảng nào có FK trong DDL
-nên không có relationship.
-"""
+"""ORM models — tương tác công khai (newsletter, contact, event, job)."""
 
 from __future__ import annotations
 

@@ -1,16 +1,4 @@
-"""Dependencies xác thực/phiên (wave 1A).
-
-Dời từ ``data_api/tiers.py`` (``Identity``, ``resolve_identity``) và
-``routers/me.py`` (``require_account``) và ``routers/leads.py``
-(``check_lead_token``) — giữ nguyên chữ ký + logic, chỉ đổi import path.
-Router đã chuyển sang Depends mới ở wave 3; các file cũ (shim) đã xóa
-ở wave 3C.
-
-- ``get_session``: session DB app (DATABASE_URL), Phase 2A là
-  ``AsyncSession`` qua ``db.get_app_session`` (AsyncSession chỉ còn là
-  vỏ compat cho resolve_identity/require_account — Wave 2B xóa).
-- ``get_acm_session``: session đọc cho API v1 (ACMBASE_URL, read-only).
-"""
+"""Dependencies xác thực/phiên (wave 1A)."""
 
 from __future__ import annotations
 
@@ -103,21 +91,7 @@ async def resolve_identity(
     check_tombstone: bool = True,
     check_revoked: bool = True,
 ) -> Identity:
-    """Token -> Identity. Không header = guest. Token sai = 401.
-
-    BE 40c fix (M1): token của tài khoản đã xoá (tombstone
-    `deleted_accounts`) bị từ chối ngay ở đây, nên mọi endpoint /v1/*
-    đều 401 với token cũ — không chỉ /v1/me. Lead tier kiểm tra theo
-    email (phòng thủ sâu: token lead cũ có thể còn hạn dù email đã xoá).
-    `check_tombstone=False` chỉ dùng cho chính handler DELETE /v1/me
-    (retry dọn dẹp idempotent — xem me.delete_me).
-
-    Redis `redis-be` (01/12/2026): token đã thu hồi (logout, DELETE —
-    denylist `revoked:<jti>`) bị từ chối ngay ở đây, kể cả khi chưa hết
-    hạn. Token không có `jti` (phát trước khi có jti) thì check bỏ qua.
-    Tài khoản bị disable trên Keycloak thì 401 khi profile đã có trong
-    cache (enabled=false); chưa có trong cache thì cho qua (fail-open,
-    không gọi Keycloak chỉ để kiểm tra cờ này)."""
+    """Token -> Identity. Không header = guest. Token sai = 401."""
     payload = _decode_token(request)
     if payload is None:
         return Identity(tier="guest")
@@ -184,15 +158,7 @@ async def require_account(
     session: AsyncSession,
     allow_tombstone: bool = False,
 ) -> tuple[Identity | None, JSONResponse | None]:
-    """Trả (identity, None) khi là tài khoản hợp lệ; (None, response lỗi)
-    khi không. Lead token → 403 (không vào được /account — phải đăng ký
-    xong mới có user token, kiến trúc §7). Tài khoản đã xoá (tombstone
-    deleted_accounts) → 401.
-
-    `allow_tombstone=True` chỉ dùng cho chính handler DELETE /v1/me
-    (BE 40c fix M3): token của user đã có tombstone vẫn được vào để
-    dọn dẹp idempotent khi lần xoá trước dở dang (BE đã ẩn danh nhưng
-    xoá Keycloak chưa xong). Các endpoint /v1/me/* khác vẫn 401."""
+    """Trả (identity, None) khi là tài khoản hợp lệ; (None, response lỗi)"""
     try:
         identity = await resolve_identity(request, session, check_tombstone=not allow_tombstone)
     except InvalidTokenError as exc:
@@ -223,11 +189,7 @@ async def require_account(
 
 
 def check_lead_token(request: Request, lead_id: int) -> bool:
-    """Bearer lead token có đúng lead_id này không.
-
-    Dời từ routers/leads.py `_check_lead_token`: KHÔNG kiểm tra
-    denylist/tombstone (giữ nguyên) — token sai/hết hạn đều từ chối.
-    """
+    """Bearer lead token có đúng lead_id này không."""
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         return False
@@ -239,11 +201,7 @@ def check_lead_token(request: Request, lead_id: int) -> bool:
 
 
 async def get_session() -> AsyncIterator[AsyncSession]:
-    """Session DB app (DATABASE_URL) — Phase 2A: AsyncSession.
-
-    Routers vẫn annotate ``session: AsyncSession`` (Wave 2B sửa annotation
-    + ``await`` khi chuyển routers sang async).
-    """
+    """Session DB app (DATABASE_URL) — Phase 2A: AsyncSession."""
     async for session in db.get_app_session():
         yield session
 
@@ -252,19 +210,7 @@ _acm_fallback_logged = False
 
 
 async def get_acm_session() -> AsyncIterator[AsyncSession]:
-    """Session đọc cho API v1 (ACM, read-only).
-
-    DECIDED (tran 2026-12-03 23:25): ACMBASE_URL chưa set -> fallback dùng
-    chung app engine (DATABASE_URL) — biến tùy chọn, không fail-closed.
-    ACM là read-only nên đường ghi của /v1 (data_access_log, bản ghi
-    export) vẫn ở lại DATABASE_URL. Stale-serving khi mất kết nối ACM là
-    việc của cache layer (Phase 1.5/2), không ở đây.
-    Wave 1A CHƯA rewire router nào sang dependency này — mọi thứ vẫn chạy
-    trên DATABASE_URL cho tới khi bind repo /v1 sang ACM.
-
-    Engine duy nhất sống ở ``db``/``pg_conn`` (D-12) — hàm này chỉ log
-    fallback 1 lần rồi delegate, không tự tạo engine.
-    """
+    """Session đọc cho API v1 (ACM, read-only)."""
     global _acm_fallback_logged
     if not db.acm_url_configured() and not _acm_fallback_logged:
         _acm_fallback_logged = True

@@ -1,39 +1,4 @@
-"""Đăng ký tài khoản từ lead (BE 40, ACC-01) + đăng nhập mật khẩu (BE 39; BE 40c).
-
-BE 40c: Keycloak làm hết identity, BE không lưu user nữa.
-
-POST /v1/accounts — chuyển đổi lead → tài khoản Keycloak trong MỘT
-transaction DB (link lead bằng converted_keycloak_sub + seed grants +
-queue CRM account_created UPDATE + audit). Logic chuyển đổi nằm ở
-app/accounts_service.py::convert_lead — endpoint này và pipeline sau OTP
-verify (BE 40b) cùng gọi, không copy logic.
-
-POST /v1/auth/login — BE kiểm tra mật khẩu bằng cách gọi Keycloak token
-endpoint với grant `password` (direct grant, client awing-web) rồi gọi
-userinfo để lấy email + roles → phát BE JWT 24h. BE không hash mật khẩu
-nữa. Direct grant đã deprecated ở OAuth 2.1 — chọn mẫu này để giữ nguyên
-form đăng nhập của FE (xem docs/r2-3-auth.md §BE 40c); phương án thay thế
-là redirect sang trang đăng nhập Keycloak (luồng OIDC đã có).
-
-Sai mật khẩu / user không có credential mật khẩu / không có tài khoản
-đều → 401 INVALID_CREDENTIALS (không lộ user tồn tại hay không).
-Keycloak chưa cấu hình hoặc gọi lỗi → 503 KEYCLOAK_UNAVAILABLE.
-
-Luật gộp (kiến trúc Lead↔User §5):
-- Lead đã xác thực + chưa có user Keycloak + có password → tạo user mới
-  qua Admin API với mật khẩu đó.
-- Lead đã xác thực + chưa có user + không password → tạo tài khoản
-  Keycloak không đặt mật khẩu (đăng nhập mật khẩu trả 401
-  INVALID_CREDENTIALS cho tới khi đặt mật khẩu qua link kích hoạt;
-  đăng nhập OIDC vẫn được).
-- Lead đã xác thực + đã có user → LINK (200), không tạo mới.
-- Lead chưa xác thực → 403 LEAD_NOT_VERIFIED (không tự chuyển đổi;
-  OTP đã chứng minh sở hữu email mới được link).
-- Gọi lại sau khi lead đã chuyển đổi (pipeline BE 40b đã chuyển lúc
-  verify) → LŨY ĐẲNG: trả tài khoản đã có (linked:true), không 409.
-  Kèm password thì đặt lại mật khẩu Keycloak.
-  Tài khoản đã xoá → 403 ACCOUNT_DELETED (xoá là cuối cùng, NĐ 13).
-"""
+"""Đăng ký tài khoản từ lead (BE 40, ACC-01) + đăng nhập mật khẩu (BE 39; BE 40c)."""
 
 import logging
 import time
@@ -68,10 +33,7 @@ def _kc_unavailable():
 
 
 def _get_http_client() -> httpx.AsyncClient:
-    """Factory để test monkeypatch được (httpx MockTransport).
-
-    trust_env=False: bỏ qua biến proxy của host (xem keycloak_admin).
-    """
+    """Factory để test monkeypatch được (httpx MockTransport)."""
     return httpx.AsyncClient(timeout=15.0, trust_env=False)
 
 
@@ -82,12 +44,7 @@ async def _lead_id_for_sub(session: AsyncSession, keycloak_sub: str) -> int | No
 
 
 async def _account_type_for_sub(keycloak_sub: str) -> str:
-    """account_type từ role realm của user (có `customer` → customer).
-
-    BE 40c fix (Minor 2): roles đọc lỗi thì FAIL-CLOSED — để
-    KeycloakUnavailable lan ra cho caller trả 503, KHÔNG đoán mò
-    "prospect" rồi phát JWT với account_type sai (quyền dữ liệu theo
-    account_type sẽ sai theo)."""
+    """account_type từ role realm của user (có `customer` → customer)."""
     roles = await keycloak_admin.get_roles(keycloak_sub)
     return keycloak_admin.account_type_from_roles(roles)
 
@@ -221,19 +178,7 @@ async def post_login(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """Đăng nhập bằng mật khẩu (BE 39; BE 40c: direct grant Keycloak).
-
-    BE POST grant `password` tới Keycloak token endpoint (client
-    awing-web) → Keycloak kiểm tra mật khẩu → BE gọi userinfo lấy email
-    + roles → phát BE JWT 24h. Không kiểm tra `email_verified`: tài
-    khoản pipeline tạo ra đăng nhập được bằng mật khẩu ngẫu nhiên ngay cả
-    khi chưa click link kích hoạt (quyết định tran 30/11/2026).
-
-    Không lộ user tồn tại hay không: Keycloak trả 400/401 (sai mật khẩu,
-    user không có credential mật khẩu, user không tồn tại, user bị
-    disable) đều → 401 INVALID_CREDENTIALS. Keycloak 5xx / lỗi mạng /
-    chưa cấu hình → 503 KEYCLOAK_UNAVAILABLE.
-    """
+    """Đăng nhập bằng mật khẩu (BE 39; BE 40c: direct grant Keycloak)."""
     # BE 40c fix (M5): key đăng nhập = email + IP — các POST công khai
     # khác (lead/contact/newsletter/đăng ký sự kiện) cũng giới hạn theo
     # email nhưng CHUNG key "email:<addr>" (mẫu cũ R1); login đếm riêng
@@ -325,19 +270,7 @@ async def post_logout(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """Đăng xuất: thu hồi BE JWT hiện tại (Redis `redis-be`, 01/12/2026).
-
-    Ghi `jti` của token vào denylist với TTL = thời gian còn lại của JWT
-    — token cũ 401 ngay ở cả `/v1/me/*` lẫn `/v1/*` (check trong
-    `dependencies/auth.py: resolve_identity`). Không token / token sai / token hết hạn →
-    401 (không có gì để thu hồi). Token hợp lệ nhưng không có `jti`
-    (token cũ phát trước khi có jti) → vẫn 200, không có gì để thu hồi.
-    Logout lũy đẳng: gọi lại với token đã thu hồi vẫn 200 (bỏ qua check
-    denylist khi xác thực ở đây — token hết hạn thật thì decode fail
-    → 401 như thường).
-    Redis tắt/chết → ghi vào fallback bộ nhớ (chỉ có tác dụng trên
-    worker này; đa worker bắt buộc Redis — xem docs/r2-3-auth.md §Redis).
-    """
+    """Đăng xuất: thu hồi BE JWT hiện tại (Redis `redis-be`, 01/12/2026)."""
     try:
         identity = await resolve_identity(
             request, session, check_tombstone=False, check_revoked=False

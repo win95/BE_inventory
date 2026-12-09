@@ -1,8 +1,4 @@
-"""Xuất dữ liệu cá nhân — GET /v1/me/export (tách từ routers/me.py).
-
-Tổng hợp toàn bộ dữ liệu cá nhân (NĐ 13): hồ sơ, đồng ý, view, lịch sử,
-tài liệu, đăng ký, hồ sơ ứng tuyển, newsletter. Cap 1000 dòng/nhóm.
-"""
+"""Xuất dữ liệu cá nhân — GET /v1/me/export (tách từ routers/me.py)."""
 
 import csv
 import datetime
@@ -35,8 +31,7 @@ router = APIRouter()
 async def _export_aggregate(
     session: AsyncSession, identity: Identity, account_type: str = "prospect"
 ) -> dict:
-    """Tổng hợp toàn bộ dữ liệu cá nhân (NĐ 13): hồ sơ, đồng ý, view,
-    lịch sử, tài liệu, đăng ký, hồ sơ ứng tuyển, newsletter."""
+    """Tổng hợp toàn bộ dữ liệu cá nhân (NĐ 13): hồ sơ, đồng ý, view,"""
     email_norm = (identity.email or "").strip().lower()
     profile = await _profile(session, identity, account_type)
     consents = await consents_repo.list_by_email(session, email_norm, _EXPORT_LIST_CAP)

@@ -1,9 +1,4 @@
-"""File .ics cho email xác nhận đăng ký sự kiện (BE 15, EVT-02).
-
-Tạo chuỗi VCALENDAR/VEVENT tối giản theo RFC 5545 từ ngày giờ ISO mà FE
-gửi kèm (sự kiện nằm ở Strapi, backend không tự tra lịch). Nếu thiếu ngày
-thì trả None — email gửi không kèm lịch.
-"""
+"""File .ics cho email xác nhận đăng ký sự kiện (BE 15, EVT-02)."""
 
 import datetime
 import re

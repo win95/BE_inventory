@@ -71,8 +71,7 @@ class ProvinceAlias(Base):
 
 
 class RegionMapping(Base):
-    """Miền 3 miền -> tên miền địa lý của ACM (seed từ
-    scripts/data/region_mappings.csv)."""
+    """Miền 3 miền -> tên miền địa lý của ACM (seed từ"""
 
     __tablename__ = "region_mappings"
 
@@ -90,11 +89,7 @@ class DataLabel(Base):
 
 
 class IndustryStat(Base):
-    """Một dòng / ngành — đủ cột theo db/awing_schema.sql.
-
-    Trước đây chỉ map cột `industry` (PK); 3 cột số dùng cho seed/ETL
-    ngoài BE, BE chỉ đọc tên ngành qua dims_repo.
-    """
+    """Một dòng / ngành — đủ cột theo db/awing_schema.sql."""
 
     __tablename__ = "industry_stats"
 
@@ -105,11 +100,7 @@ class IndustryStat(Base):
 
 
 class AdFormat(Base):
-    """Một dòng / định dạng quảng cáo — đủ cột theo db/awing_schema.sql.
-
-    Trước đây chỉ map `id, name`; 4 cột còn lại dùng cho seed/ETL
-    ngoài BE, BE chỉ đọc tên định dạng qua dims_repo.
-    """
+    """Một dòng / định dạng quảng cáo — đủ cột theo db/awing_schema.sql."""
 
     __tablename__ = "ad_formats"
 
@@ -120,7 +111,6 @@ class AdFormat(Base):
     duration_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-# --- ACM sync (Phase 1.5) — bảng đồng bộ từ ACMBASE_URL -------------------
 # Một model / function reporting.* (xem Function_define_data_network_acm.sql).
 # business_category / mien NULL phía function được sync ghi '' (khóa chính
 # không chứa NULL); API map '' lại thành NULL khi trả về.
@@ -267,14 +257,7 @@ class AcmKpiWindow(Base):
 
 
 class AcmTopPartnersWindow(Base):
-    """Top đối tác 1 cửa sổ — 1 dòng / (cửa sổ, as_of, tỉnh, workspace).
-
-    province_code '' = hàng toàn quốc (call sync không truyền tỉnh);
-    province_code = mã tỉnh ACM = hàng top-100 của riêng tỉnh đó
-    (sync gọi fn_top_partners theo từng tỉnh, limit 100 để re-rank
-    theo miền được chính xác). API lọc theo tỉnh chỉ đọc hàng có
-    province_code, cộng views/places theo workspace rồi xếp hạng lại.
-    """
+    """Top đối tác 1 cửa sổ — 1 dòng / (cửa sổ, as_of, tỉnh, workspace)."""
 
     __tablename__ = "acm_top_partners_window"
 

@@ -1,11 +1,4 @@
-"""MCP server /mcp — auth middleware (ASGI dispatcher).
-
-Middleware ASGI quanh app ``/mcp``: check ``Authorization: Bearer <key>``
-TRƯỚC khi MCP app nhận request; sai → 401 JSON, không vào session.
-Chỉ chấp nhận ``type=mcp`` (JWT user/lead → 401 — token user rò rỉ
-không mở được /mcp). Role đã xác thực chọn server (user/root) ở
-dispatcher (``app/mcp_server/__init__.py``).
-"""
+"""MCP server /mcp — auth middleware (ASGI dispatcher)."""
 
 from __future__ import annotations
 
@@ -15,11 +8,7 @@ from ..services.mcp_keys import McpApiKey, McpKeyError
 
 
 async def authenticate_bearer(authorization: str) -> McpApiKey:
-    """``Authorization: Bearer <key>`` -> row khóa còn hiệu lực.
-
-    Sai định dạng / sai chữ ký / sai type / không có row / đã revoke
-    đều raise ``McpKeyError`` (dispatcher map thành 401).
-    """
+    """``Authorization: Bearer <key>`` -> row khóa còn hiệu lực."""
     if not authorization.startswith("Bearer "):
         raise McpKeyError("Thiếu Authorization: Bearer <khóa MCP>.")
     token = authorization[7:].strip()

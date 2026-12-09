@@ -1,28 +1,4 @@
-"""Repository — newsletter_subscribers.
-
-Câu SQL gốc (routers/leads.py:426-443, registrations.py:238-268,
-routers/me.py:618-619, 670, 848):
-- get_by_email: `SELECT * FROM newsletter_subscribers WHERE email = ?`
-  (leads.py:427). Cũng phủ `SELECT status, locale, confirmed_at ...
-  WHERE email = ?` ở me.py:618-619 (tab newsletter) và me.py:670
-  (export) — cùng WHERE, chỉ khác cột SELECT.
-- get_by_token_hash: `SELECT * FROM newsletter_subscribers WHERE
-  confirm_token_hash = ?` (registrations.py:238).
-- create_pending: `INSERT INTO newsletter_subscribers (email, locale,
-  status, confirm_token_hash, confirm_token_created_at) VALUES (?, ?,
-  'pending', ?, datetime('now'))` (leads.py:435).
-  Lưu ý compat: plain INSERT vào bảng này được sql_adapt gắn
-  `ON CONFLICT (email) DO NOTHING` nên tạo trùng lặng lẽ không chèn;
-  repo giữ bằng on_conflict_do_nothing() và trả None khi bị bỏ qua.
-- refresh_token: `UPDATE newsletter_subscribers SET locale = ?,
-  confirm_token_hash = ?, confirm_token_created_at = datetime('now')
-  WHERE id = ?` (leads.py:442).
-- confirm: `UPDATE newsletter_subscribers SET status = 'confirmed',
-  confirmed_at = datetime('now'), confirm_token_hash = NULL WHERE id =
-  ?` (registrations.py:263-265).
-- anonymize_email: `UPDATE newsletter_subscribers SET email = ?
-  WHERE email = ?` (me.py:848, DELETE).
-"""
+"""Repository — newsletter_subscribers."""
 
 from __future__ import annotations
 

@@ -1,31 +1,4 @@
-"""PostgreSQL — async engine + session (SQLAlchemy 2.0 async, asyncpg).
-
-Phase 2B: lớp kết nối cũ đã xóa — mọi caller dùng ``AsyncSession``
-thuần (``connect()`` trả session trực tiếp; dependency FastAPI là
-``db.get_app_session`` / ``db.get_acm_session``).
-
-Driver scheme cho cả 2 URL là ``postgresql+asyncpg://`` (xem
-``app/core/config.py`` + ``.env.example`` + ``k8s/secret.yaml``). URL cũ
-còn scheme ``+psycopg`` được đổi lặng sang ``+asyncpg`` kèm 1 dòng log
-cảnh báo — Secret thật trên deploy vẫn chạy cho tới khi tran đổi scheme.
-
-2 database (tran chốt 2026-12-03 23:25):
-- App engine (DATABASE_URL): dữ liệu nghiệp vụ + mọi WRITE.
-- ACM engine (ACMBASE_URL): Postgres EXTERNAL ngoài cụm — CHỈ phục vụ
-  API v1 (facts/aggregates) và CHỈ ĐỌC. ACMBASE_URL là biến tùy chọn:
-  chưa set thì ACM engine fallback dùng chung app engine (giữ hành vi
-  hiện tại cho deploy cũ/dev).
-QUY TẮC BẮT BUỘC: không bao giờ write vào ACM. Phân biệt theo SESSION
-ROLE (read vs write), không theo engine object — vì fallback có thể
-khiến read session trùng app engine: write session luôn lấy từ app
-engine (connect/get_app_session), read session analytics lấy từ ACM
-engine (connect_acm/get_acm_session). Khi mất kết nối ACM thì đường
-đọc /v1 dùng dữ liệu cũ trong cache (stale-serving, không 503 nếu cache
-còn dữ liệu) — hành vi đó thuộc tầng router/service khi bind /v1 sang
-ACM (Phase 1.5), không thuộc file này.
-Phase 1 giữ nguyên hành vi: mọi repo vẫn nhận session từ DATABASE_URL;
-chưa repo nào bind sang ACM.
-"""
+"""PostgreSQL — async engine + session (SQLAlchemy 2.0 async, asyncpg)."""
 
 from __future__ import annotations
 
@@ -53,8 +26,7 @@ _acm_is_fallback: bool | None = None
 
 
 def _normalize_url(url: str) -> str:
-    """Scheme sync cũ (+psycopg) hoặc không ghi driver (postgresql://,
-    mặc định psycopg sync) -> +asyncpg, kèm cảnh báo 1 lần/URL."""
+    """Scheme sync cũ (+psycopg) hoặc không ghi driver (postgresql://,"""
     if "+psycopg" in url:
         logger.warning(
             "DATABASE_URL còn scheme postgresql+psycopg (sync) — Phase 2 "
@@ -115,8 +87,7 @@ def acm_url_configured() -> bool:
 
 
 def _ensure_acm_engine() -> None:
-    """Khởi tạo ACM engine (lazy): ACMBASE_URL set thì engine riêng,
-    chưa set thì fallback dùng chung app engine (không fail-closed)."""
+    """Khởi tạo ACM engine (lazy): ACMBASE_URL set thì engine riêng,"""
     global _acm_engine, _AcmSessionLocal, _acm_is_fallback
     if _acm_engine is not None:
         return
@@ -142,10 +113,7 @@ def acm_is_fallback() -> bool:
 
 
 def connect() -> AsyncSession:
-    """Session nghiệp vụ mới (write + đọc app) — luôn từ app engine.
-
-    Caller tự đóng: ``await session.close()`` (thường trong finally).
-    """
+    """Session nghiệp vụ mới (write + đọc app) — luôn từ app engine."""
     _ensure_engine()
     assert _SessionLocal is not None
     return _SessionLocal()
@@ -157,8 +125,7 @@ def connect_app() -> AsyncSession:
 
 
 def connect_acm() -> AsyncSession:
-    """Session analytics CHỈ ĐỌC — từ ACM engine, hoặc fallback app engine
-    khi ACMBASE_URL chưa set. KHÔNG write qua session này (ACM read-only)."""
+    """Session analytics CHỈ ĐỌC — từ ACM engine, hoặc fallback app engine"""
     _ensure_acm_engine()
     assert _AcmSessionLocal is not None
     return _AcmSessionLocal()
@@ -183,10 +150,7 @@ async def get_app_conn() -> AsyncIterator[AsyncSession]:
 
 
 async def get_acm_conn() -> AsyncIterator[AsyncSession]:
-    """Dependency FastAPI: session analytics CHỈ ĐỌC (ACM/fallback).
-
-    Không commit/write qua session này (ACM read-only).
-    """
+    """Dependency FastAPI: session analytics CHỈ ĐỌC (ACM/fallback)."""
     session = connect_acm()
     try:
         yield session

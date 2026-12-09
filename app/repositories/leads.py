@@ -1,26 +1,4 @@
-"""Repository — leads.
-
-Câu SQL gốc (raw qua lớp kết nối cũ, xem phase0 §3.5):
-- get_by_id: `SELECT * FROM leads WHERE id = ?` (D7, 5 call sites:
-  routers/leads.py:104, routers/accounts.py:129, data_api/tiers.py:142,
-  data_api/exports.py:126, accounts_service.py:329).
-- get_by_converted_sub: `SELECT * FROM leads WHERE converted_keycloak_sub
-  = ?` (routers/me.py:103) / `SELECT id ...` (routers/accounts.py:83).
-- get_recent_unverified_by_email: `SELECT id FROM leads WHERE email = ?
-  AND verified = 0 AND created_at > datetime('now', '-10 minutes')
-  ORDER BY id DESC LIMIT 1` (routers/leads.py:137-146).
-- create: INSERT 16 cột (routers/leads.py:171-172).
-- update_duplicate: UPDATE 15 cột (routers/leads.py:146-170).
-- patch: `UPDATE leads SET {assignments} WHERE id = ?` (D13, f-string —
-  repo thay bằng Core update với whitelist cột, D-10).
-- mark_verified: `UPDATE leads SET verified = 1, verified_at =
-  datetime('now') WHERE id = ?` (routers/leads.py:265-266).
-- mark_converted: `UPDATE leads SET converted_keycloak_sub = ?,
-  converted_at = datetime('now') WHERE id = ?` (accounts_service.py:211).
-- set_consent_marketing: `UPDATE leads SET consent_marketing = ?
-  WHERE id = ?` (routers/me.py:322).
-- anonymize_for_delete: UPDATE ẩn danh (routers/me.py:828-834).
-"""
+"""Repository — leads."""
 
 from __future__ import annotations
 
@@ -157,11 +135,7 @@ async def update_duplicate(
 
 
 async def patch(session: AsyncSession, lead_id: int, updates: dict) -> int:
-    """PATCH động: chỉ cột trong PATCHABLE_COLUMNS được cập nhật.
-
-    Key lạ (không trong whitelist) bị bỏ qua lặng — tương đương code cũ
-    chỉ ghép assignments từ các field đã kiểm tra ở router.
-    """
+    """PATCH động: chỉ cột trong PATCHABLE_COLUMNS được cập nhật."""
     values = {k: v for k, v in updates.items() if k in PATCHABLE_COLUMNS}
     if not values:
         return 0
@@ -201,11 +175,7 @@ async def set_consent_marketing(session: AsyncSession, lead_id: int, granted: bo
 async def anonymize_for_delete(
     session: AsyncSession, anon_email: str, email: str, keycloak_sub: str
 ) -> int:
-    """Ẩn danh TẤT CẢ lead row theo email + row đã convert theo sub.
-
-    message = '' (không NULL): comment gốc ở me.py — DB tạo từ schema
-    cũ có leads.message NOT NULL; giữ nguyên giá trị cũ.
-    """
+    """Ẩn danh TẤT CẢ lead row theo email + row đã convert theo sub."""
     result = await session.execute(
         update(Lead)
         .where(

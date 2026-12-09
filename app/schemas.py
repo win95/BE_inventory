@@ -1,18 +1,8 @@
-"""Schema Pydantic — nguồn sự thật cho kiểu dữ liệu (Plan §6).
-
-FastAPI tự sinh OpenAPI từ các schema này; Frontend sinh kiểu TypeScript
-từ OpenAPI đó. Mọi con số đều nullable: chưa có dữ liệu thì trả null để
-Frontend hiện "—" / trạng thái rỗng, không tự điền số thay thế.
-
-Tổ chức theo miền (wave 3B, D-6): chung / lead / tài khoản-auth / me /
-nội dung-tương tác / data API. Chỉ document — KHÔNG wire response_model
-ở Phase 1 (tier-conditional keys như snapshot `views`).
-"""
+"""Schema Pydantic — nguồn sự thật cho kiểu dữ liệu (Plan §6)."""
 
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# --- Chung -----------------------------------------------------------------
 
 
 class ErrorBody(BaseModel):
@@ -24,7 +14,6 @@ class ErrorResponse(BaseModel):
     error: ErrorBody
 
 
-# --- Lead ------------------------------------------------------------------
 
 
 class LeadPayload(BaseModel):
@@ -73,7 +62,6 @@ class LeadProfilePayload(BaseModel):
     consentMarketing: bool | None = None
 
 
-# --- Tài khoản / auth -------------------------------------------------------
 
 
 class AccountCreatePayload(BaseModel):
@@ -117,7 +105,6 @@ class EmailOnlyPayload(BaseModel):
     email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
 
 
-# --- Me ---------------------------------------------------------------------
 
 
 class MePatchPayload(BaseModel):
@@ -142,7 +129,6 @@ class SavedViewCreatePayload(BaseModel):
     filters: dict = Field(default_factory=dict)
 
 
-# --- Nội dung / tương tác ----------------------------------------------------
 
 
 class NewsletterPayload(BaseModel):
@@ -189,7 +175,6 @@ class StrapiWebhookPayload(BaseModel):
     entry: dict | None = None
 
 
-# --- Data API (/v1) ----------------------------------------------------------
 
 
 class ExportRequest(BaseModel):

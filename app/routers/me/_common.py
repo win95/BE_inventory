@@ -1,9 +1,4 @@
-"""Helper dùng chung cho package routers/me (wave 3B).
-
-Tách từ routers/me.py — giữ nguyên logic + thứ tự, chỉ đổi nguồn đọc
-sang repositories (Session từ session, dict kiểu native: datetime
-thay vì chuỗi ISO của PgRow cũ — FastAPI serialize ra ISO như trước).
-"""
+"""Helper dùng chung cho package routers/me (wave 3B)."""
 
 import datetime
 import json
@@ -27,19 +22,12 @@ _EXPORT_LIST_CAP = 1000
 
 
 async def _lead_for_identity(session: AsyncSession, identity: Identity):
-    """Lead đã link với tài khoản này (theo converted_keycloak_sub).
-
-    BE 40c fix (Minor 8): KHÔNG còn fallback "lead mới nhất cùng email"
-    — fallback đó có thể gắn nhầm lead row không liên quan (PATCH mirror
-    + CRM update sang lead của người khác; create_view ghi lead_id lạ).
-    Tài khoản chỉ-OIDC (không có lead) → None, caller phải chịu được.
-    """
+    """Lead đã link với tài khoản này (theo converted_keycloak_sub)."""
     return await leads_repo.get_by_converted_sub(session, identity.keycloak_sub)
 
 
 async def _kc_user(identity: Identity) -> dict | None:
-    """User Keycloak (best-effort): Keycloak lỗi thì trả None để hồ sơ
-    fallback sang lead mirror — đọc hồ sơ không được fail vì KC lag."""
+    """User Keycloak (best-effort): Keycloak lỗi thì trả None để hồ sơ"""
     try:
         return await keycloak_admin.get_user(identity.keycloak_sub)
     except KeycloakUnavailable:
@@ -65,9 +53,7 @@ async def _profile(
     identity: Identity,
     account_type: str = "prospect",
 ) -> dict:
-    """Hồ sơ: Keycloak attributes là nguồn thật; trường liên hệ chưa có
-    trên Keycloak thì fallback từ lead đã link. account_type lấy từ claim
-    trong BE JWT (caller truyền vào)."""
+    """Hồ sơ: Keycloak attributes là nguồn thật; trường liên hệ chưa có"""
     email_norm = (identity.email or "").strip().lower()
     kc = await _kc_user(identity)
     attrs = (kc or {}).get("attributes") or {}
@@ -156,8 +142,7 @@ def _page(limit: int, offset: int) -> tuple[int, int]:
 
 
 def _account_type_from_request(request: Request) -> str:
-    """account_type từ claim trong BE JWT (đã xác thực ở require_account
-    nên ở đây chỉ giải mã lại để lấy claim, không xác thực lại)."""
+    """account_type từ claim trong BE JWT (đã xác thực ở require_account"""
     try:
         auth = request.headers.get("Authorization", "")
         payload = jwt.decode(auth[7:], config.JWT_SECRET, algorithms=["HS256"])

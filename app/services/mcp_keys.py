@@ -1,22 +1,4 @@
-"""Khóa JWT cho MCP server /mcp (2026-12-04).
-
-- Ký HS256 bằng ``config.JWT_SECRET`` (cùng secret với JWT user/lead).
-- Claims: ``{type: "mcp", jti: <key_id uuid>, role: "user"|"root",
-  iat: <epoch>, exp: <epoch>}`` — ``exp`` theo hạn sống lúc tạo
-  (BLOCK-3, tran chốt 2026-12-04): mặc định 365 ngày; admin có thể chỉ
-  định ``expires_at`` (ISO) hoặc ``ttl_days``. Khóa tạo TRƯỚC khi có
-  expiry có ``expires_at`` NULL + JWT không ``exp`` (không hạn) — vẫn
-  dùng được, không bắt backfill (xem plan §6 BLOCK-3).
-- Chỉ lưu ``key_id`` (jti) trong DB, KHÔNG lưu plaintext key. Key trả về
-  1 lần duy nhất lúc generate.
-- Verify (mỗi request): check chữ ký → ``exp`` (PyJWT tự từ chối token
-  hết hạn) → row ``mcp_api_keys`` tồn tại theo ``key_id`` → ``revoked_at
-  IS NULL`` → ``expires_at`` của row chưa qua (phòng vệ kép: token và
-  row mang cùng 1 hạn, check cả 2). Không cache trạng thái revoke
-  (request MCP thưa, check DB trực tiếp là rẻ nhất và luôn đúng).
-- JWT user/lead (``type=user|lead``) KHÔNG phải khóa MCP — verify ở đây
-  từ chối ngay (middleware /mcp chỉ chấp nhận ``type=mcp``).
-"""
+"""Khóa JWT cho MCP server /mcp (2026-12-04)."""
 
 from __future__ import annotations
 
@@ -49,12 +31,7 @@ def _now_utc() -> datetime.datetime:
 def _resolve_expires_at(
     expires_at: datetime.datetime | None, ttl_days: int | None
 ) -> datetime.datetime:
-    """Hạn sống lúc tạo: 1 trong 2 cách, không cả 2, không bỏ trống.
-
-    - ``expires_at`` (ISO, naive hiểu là UTC) phải ở tương lai.
-    - ``ttl_days`` (số nguyên > 0) → now + ttl_days.
-    - Không chỉ định → mặc định ``DEFAULT_KEY_TTL_DAYS`` (365 ngày).
-    """
+    """Hạn sống lúc tạo: 1 trong 2 cách, không cả 2, không bỏ trống."""
     if expires_at is not None and ttl_days is not None:
         raise ValueError("Chỉ nhận 1 trong expires_at / ttl_days.")
     now = _now_utc()
@@ -80,12 +57,7 @@ async def mint_key(
     expires_at: datetime.datetime | None = None,
     ttl_days: int | None = None,
 ) -> tuple[McpApiKey, str]:
-    """Tạo khóa mới: ghi row (chỉ key_id + expires_at) + trả (row, JWT).
-
-    JWT chỉ trả 1 lần này — caller (admin API) trả cho admin rồi quên;
-    DB không giữ bản plaintext nào để đối soát lại. JWT mang ``exp``
-    bằng ``expires_at`` của row (cùng 1 hạn, verify check cả 2).
-    """
+    """Tạo khóa mới: ghi row (chỉ key_id + expires_at) + trả (row, JWT)."""
     if role not in MCP_ROLES:
         raise ValueError(f"role chỉ nhận {MCP_ROLES}.")
     resolved = _resolve_expires_at(expires_at, ttl_days)
@@ -135,10 +107,7 @@ async def verify_key(session: AsyncSession, token: str) -> McpApiKey:
 
 
 async def revoke_key(session: AsyncSession, key_uuid: uuid.UUID) -> bool:
-    """Set ``revoked_at = now()`` (soft revoke). Trả False khi id không có.
-
-    Idempotent: khóa đã revoke rồi thì vẫn True (không lỗi).
-    """
+    """Set ``revoked_at = now()`` (soft revoke). Trả False khi id không có."""
     row = await session.scalar(
         select(McpApiKey).where(McpApiKey.id == key_uuid)
     )

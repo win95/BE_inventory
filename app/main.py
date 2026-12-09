@@ -1,12 +1,4 @@
-"""AWING backend — FastAPI + Postgres (schema awing).
-
-Chạy trên host, ngoài Docker Compose, bằng Uvicorn:
-    uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-
-Định dạng lỗi thống nhất cho mọi endpoint (Plan §6):
-    {"error": {"code": "...", "message": "..."}}
-OpenAPI tự sinh tại /docs (schema Pydantic là nguồn sự thật cho kiểu dữ liệu).
-"""
+"""AWING backend — FastAPI + Postgres (schema awing)."""
 
 import logging
 from contextlib import asynccontextmanager

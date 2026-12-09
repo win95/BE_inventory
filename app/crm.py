@@ -1,15 +1,4 @@
-"""Đồng bộ CRM (BE 14) — hàng đợi trong tiến trình FastAPI (theo kế hoạch
-R1: không dùng BullMQ/Redis ở R1, thay bằng bảng crm_jobs + tác vụ nền,
-cùng mẫu vòng lặp nền đang chạy).
-
-Hiện GIẢ LẬP (tran cho phép fake API/data, 23/11/2026 — chưa chốt CRM nào,
-quyết định #1): "gửi" nghĩa là ghi log đầy đủ payload + thông báo sales,
-rồi đánh sent. Khi chốt CRM thật, thay thân hàm _send_to_crm bằng client
-thật (giữ nguyên tên hàm + chữ ký) — router và worker không đổi.
-
-Worker: mỗi 30 giây lấy job pending tới hạn, gửi, thất bại thì retry theo
-cấp số nhân (2^n phút), tối đa 5 lần rồi đánh failed để xem lại tay.
-"""
+"""Đồng bộ CRM (BE 14) — hàng đợi trong tiến trình FastAPI (theo kế hoạch"""
 
 import asyncio
 import datetime

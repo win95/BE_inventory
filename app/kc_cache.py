@@ -1,15 +1,4 @@
-"""Cache dữ liệu Keycloak trên Redis (fail-open, fallback bộ nhớ).
-
-Cái gì cache, TTL bao lâu, xoá khi nào — xem docs/r2-3-auth.md §Redis.
-
-- Đọc: Redis trước, miss/lỗi thì đọc fallback trong bộ nhớ.
-- Ghi: ghi CẢ Redis lẫn fallback (dual-write) — Redis chết thì fallback
-  vẫn có dữ liệu, BE chạy như cũ; multi-worker thì Redis là nguồn chia sẻ.
-- Xoá (invalidate): xoá cả hai nơi.
-- Fallback trong bộ nhớ có TTL như Redis (không giữ mãi); không dùng làm
-  nguồn thật khi chạy nhiều worker — lúc đó bắt buộc Redis (xem doc).
-- Không cache mật khẩu, secret, refresh token Keycloak (BE không dùng).
-"""
+"""Cache dữ liệu Keycloak trên Redis (fail-open, fallback bộ nhớ)."""
 
 import json
 import logging
@@ -71,9 +60,7 @@ def _discovery_ttl() -> int:
 
 
 async def _get_json(key: str):
-    """Redis trả lời được → dùng kết quả Redis (miss là miss, KHÔNG đọc
-    bộ nhớ — tránh bản cũ trên worker khác chưa bị invalidate). Redis
-    tắt/lỗi → đọc fallback bộ nhớ."""
+    """Redis trả lời được → dùng kết quả Redis (miss là miss, KHÔNG đọc"""
     ok, raw = await redis_client.rget_status(key)
     if not ok:
         return _mem_get(key)
@@ -140,10 +127,7 @@ async def set_roles(sub: str, roles: list[str]) -> None:
 
 
 async def profile_enabled(sub: str) -> bool | None:
-    """User có bị disable không — theo profile đã cache.
-
-    True/False khi có profile trong cache; None khi chưa cache (caller
-    cho qua — fail-open, không gọi Keycloak chỉ để kiểm tra cờ này)."""
+    """User có bị disable không — theo profile đã cache."""
     profile = await get_profile(sub)
     if profile is None:
         return None

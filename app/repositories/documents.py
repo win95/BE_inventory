@@ -1,22 +1,4 @@
-"""Repository — document_views.
-
-Câu SQL gốc (app/access_log.py:62-76 qua _insert f-string, D-10;
-routers/me.py:518-524, 655, 842):
-- insert: `INSERT INTO document_views (email, lead_id, resource_type,
-  resource_slug) VALUES (?, ?, ?, ?)` (log_document_view — hiện 0
-  caller trong app/, writer là dead code nhưng repo vẫn cung cấp để
-  wave 2 nối lại khi có endpoint ghi).
-- list_by_email: `SELECT resource_type, resource_slug, viewed_at FROM
-  document_views WHERE email = ? ORDER BY viewed_at DESC, id DESC
-  LIMIT ? OFFSET ?` (D12) — tab /v1/me/documents luôn rỗng trong
-  thực tế vì bảng không bao giờ được ghi.
-- count_by_email: `SELECT COUNT(*) AS n FROM document_views WHERE
-  email = ?`.
-- list_for_export: `SELECT resource_type, resource_slug, viewed_at
-  FROM document_views WHERE email = ? ORDER BY viewed_at DESC LIMIT ?`.
-- delete_by_email: `DELETE FROM document_views WHERE email = ?`
-  (me.py:842, DELETE).
-"""
+"""Repository — document_views."""
 
 from __future__ import annotations
 

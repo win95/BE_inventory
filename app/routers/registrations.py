@@ -1,11 +1,4 @@
-"""Đăng ký sự kiện (BE 15, EVT-02) + nộp CV (BE 16, JOB-02) + xác nhận
-newsletter (BE 17, double opt-in).
-
-Chế độ GIẢ LẬP (tran cho phép fake API/data, 23/11/2026): email xác nhận
-chỉ ghi log; đẩy CRM/HR qua hàng đợi crm_outbox (worker xử lý cùng vòng
-lặp CRM, BE 14); quét virus CV chỉ ghi log (chưa có ClamAV — xem ghi chú
-trong _fake_virus_scan).
-"""
+"""Đăng ký sự kiện (BE 15, EVT-02) + nộp CV (BE 16, JOB-02) + xác nhận"""
 
 import asyncio
 import datetime

@@ -1,15 +1,4 @@
-"""Envelope lỗi thống nhất + handlers tập trung (wave 1A, plan §2 D-5).
-
-``error_response()`` thay 7 bản ``_error()`` rải rác (routers/accounts,
-activation, auth_keycloak, leads, me, registrations + data_api/router);
-các file đó giờ import nó dưới tên ``_error`` nên mọi call site giữ nguyên.
-
-Handlers ``RequestValidationError`` → 422 và ``ParamValidationError`` →
-400 (kèm handler ``Exception`` → 500 vẫn nằm ở ``main.py``) gom về đây
-và đăng ký qua ``register_exception_handlers(app)`` — giữ nguyên thứ tự
-ưu tiên FastAPI/Starlette (handler của class cụ thể hơn thắng ``Exception``)
-và phạm vi path ``/v1`` hoặc ``/api`` cho 422 như cũ.
-"""
+"""Envelope lỗi thống nhất + handlers tập trung (wave 1A, plan §2 D-5)."""
 
 from __future__ import annotations
 

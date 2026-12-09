@@ -1,17 +1,4 @@
-"""Cầu revalidate sang Next.js (BE 8).
-
-Strapi publish/unpublish/update → webhook tới FastAPI → FastAPI gọi
-POST /api/revalidate của Frontend với secret chung, xóa tag cache
-`strapi:<collection>` (quy ước của src/lib/strapi.ts). Không trỏ webhook
-Strapi thẳng vào Next.js vì payload Strapi không mang secret/tag dạng này.
-
-Không bao giờ raise khi revalidate lỗi: webhook vẫn trả 200 (Strapi khỏi
-retry vô ích) và SSE content-updated đã đẩy nên Frontend vẫn fetch lại;
-lỗi chỉ ghi log để theo dõi.
-
-Phase 2B: async — gọi FE qua ``httpx.AsyncClient`` (timeout 10s giữ
-nguyên), không còn ``urllib`` chặn event loop.
-"""
+"""Cầu revalidate sang Next.js (BE 8)."""
 
 import logging
 

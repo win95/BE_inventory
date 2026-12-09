@@ -1,19 +1,4 @@
-"""Lead form R1-2 (LEAD-01) + Contact Us + Newsletter.
-
-POST /api/leads — lead form mới: validate E.164 + email (Pydantic),
-xác minh Turnstile (giả lập khi chưa có secret), lưu lead + UTM + nhật ký
-đồng ý theo mục đích, tạo OTP và gửi email giả lập (ghi log), chống trùng
-(email chưa xác thực trong 10 phút thì dùng lại lead cũ thay vì tạo mới),
-rate limit 5/phút/email.
-POST /api/leads/{id}/verify — xác thực OTP, cấp lead token (JWT 60 phút),
-đẩy lead vào hàng đợi CRM (chỉ lead ĐÃ xác thực mới vào CRM).
-POST /api/leads/{id}/resend — gửi lại OTP (cooldown 60s, tối đa 5 mã/ngày).
-PATCH /api/leads/{id} — bổ sung hồ sơ (FE 21), cần Bearer lead token.
-POST /api/contact — giữ nguyên (trang Contact).
-POST /api/newsletter — đăng ký nhận tin ở footer (FE 18); double opt-in
-(BE 17): lưu pending + gửi link xác nhận (token hash, hết hạn 7 ngày),
-xác nhận qua GET /api/newsletter/confirm?token=...
-"""
+"""Lead form R1-2 (LEAD-01) + Contact Us + Newsletter."""
 
 import datetime
 import hashlib

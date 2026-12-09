@@ -1,10 +1,4 @@
-"""Package routers/me — tách từ routers/me.py 932 dòng (wave 3B).
-
-Giữ nguyên 12 route + thứ tự đăng ký như file cũ để `main.py` không đổi
-import (`from .routers import me` rồi `app.include_router(me.router)`):
-profile (GET/PATCH /v1/me) -> views -> history -> documents -> activity
-(registrations/applications/newsletter) -> export -> delete.
-"""
+"""Package routers/me — tách từ routers/me.py 932 dòng (wave 3B)."""
 
 from fastapi import APIRouter
 

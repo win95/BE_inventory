@@ -26,15 +26,7 @@ def _stale_days() -> int:
 
 
 async def asof_payload(session: AsyncSession) -> dict:
-    """asOf suy ra từ chính dữ liệu trong Postgres (BE không còn ETL/etl_runs).
-
-    - date: ngày fact mới nhất (max fact_daily_metrics.date).
-    - updated_at: pipeline ngoài BE không ghi thời điểm nạp, nên dùng mốc
-      "dữ liệu tới hết ngày đó" (23:59:59 giờ VN) — FE chỉ hiển thị ngày.
-    - status: "ok" khi ngày mới nhất không cũ hơn DATA_STALE_DAYS (mặc định
-      2) ngày so với hôm nay (giờ VN), "stale" khi cũ hơn, "empty" khi chưa
-      có dữ liệu. Không còn "reconcile_failed" (đối soát thuộc pipeline).
-    """
+    """asOf suy ra từ chính dữ liệu trong Postgres (BE không còn ETL/etl_runs)."""
     latest = await latest_fact_date(session)
     if latest is None:
         return {"date": None, "updated_at": None, "status": "empty"}
@@ -84,7 +76,6 @@ async def provinces_covered_on(session: AsyncSession, day: str) -> int:
     return int(row or 0)
 
 
-# --- Timeseries / breakdown / hexes (dời từ data_api/queries.py, wave 2B) ---
 # Whitelist nội bộ (D-10): metric / bucket / chiều chỉ lấy từ dict/hàm dưới
 # đây, không từ input thô — input đã qua normalize_* ở router trước khi
 # tới đây (metric lạ -> KeyError như câu SQL gốc _METRIC_SQL[metric]).
@@ -106,9 +97,7 @@ def _metric_expr(metric: str):
 
 
 def _bucket_expr(granularity: str):
-    """Bucket thời gian — đúng 3 literal SQLite cũ (queries.py:191,193):
-    day = f.date; week = date_trunc('week', f.date::date)::date;
-    month = to_char(f.date, 'YYYY-MM')."""
+    """Bucket thời gian — đúng 3 literal SQLite cũ (queries.py:191,193):"""
     if granularity == "day":
         return FactDailyMetrics.date
     if granularity == "week":
@@ -151,11 +140,7 @@ async def timeseries_points(
     region: str | None = None, province: str | None = None,
     venue_type: str | None = None,
 ) -> list[dict]:
-    """(period, value) cho 1 cửa sổ timeseries (kẻ gọi chạy 2 lần: kỳ này + kỳ trước).
-
-    period là kiểu native của driver: date (day/week) hoặc 'YYYY-MM'
-    (month) — PgRow cũ trả chuỗi 'YYYY-MM-DD' nên caller đổi date -> ISO.
-    """
+    """(period, value) cho 1 cửa sổ timeseries (kẻ gọi chạy 2 lần: kỳ này + kỳ trước)."""
     bucket = _bucket_expr(granularity)
     stmt = select(bucket.label("period"), _metric_expr(metric).label("v"))
     stmt = _fact_join(stmt)

@@ -1,19 +1,4 @@
-"""Repository — event_registrations.
-
-Câu SQL gốc (routers/registrations.py:65-72, routers/me.py:554-555,
-660, 854):
-- find_recent: `SELECT id FROM event_registrations WHERE event_slug = ?
-  AND email = ? AND created_at > datetime('now', '-1 day') ORDER BY id
-  DESC LIMIT 1` (chống trùng 24h).
-- create: INSERT 9 cột (registrations.py:72).
-- list_by_email: `SELECT id, event_slug, event_title, name, phone,
-  created_at FROM event_registrations WHERE email = ? ORDER BY
-  created_at DESC, id DESC LIMIT ? OFFSET ?` (me.py:554).
-- list_for_export: `SELECT event_slug, event_title, created_at FROM
-  event_registrations WHERE email = ? LIMIT ?` (me.py:660).
-- anonymize_email: `UPDATE event_registrations SET email = ?, name =
-  '[Đã xoá]', phone = NULL WHERE email = ?` (me.py:854, DELETE).
-"""
+"""Repository — event_registrations."""
 
 from __future__ import annotations
 

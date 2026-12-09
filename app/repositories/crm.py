@@ -1,22 +1,4 @@
-"""Repository — hàng đợi CRM (crm_jobs, crm_outbox).
-
-Câu SQL gốc (app/crm.py, accounts_service.py, routers/me.py):
-- queue_lead_sync: `INSERT INTO crm_jobs (lead_id, payload) VALUES
-  (?, ?)` (crm.py:29-30).
-- queue_outbox (D9 — gom 4 chỗ): `INSERT INTO crm_outbox (kind,
-  ref_id, payload) VALUES (?, ?, ?)` (crm.py:39-40;
-  accounts_service.py:222-223; routers/me.py:352-353, 870-871).
-  Hàm này KHÔNG commit: 3 trong 4 call site cũ chèn trong cùng
-  transaction với nghiệp vụ chính (convert_lead, PATCH /v1/me,
-  DELETE /v1/me) nên repo chỉ execute, service commit (D-3).
-- list_due_jobs / list_due_outbox: `SELECT * FROM crm_jobs|...
-  WHERE status = 'pending' AND next_retry_at <= datetime('now')
-  ORDER BY id LIMIT 20` (crm.py:126-127, 143-144).
-- mark_sent: `UPDATE crm_jobs|... SET status = 'sent', updated_at =
-  datetime('now') WHERE id = ?` (crm.py:134-136, 151-153).
-- mark_failed: `_mark_failed` (crm.py:102-121) dùng f-string tên bảng —
-  repo thay bằng whitelist 2 bảng (D-10) rồi Core update theo model.
-"""
+"""Repository — hàng đợi CRM (crm_jobs, crm_outbox)."""
 
 from __future__ import annotations
 
@@ -98,11 +80,7 @@ async def mark_failed(
     next_retry_at: datetime.datetime,
     last_error: str,
 ) -> int:
-    """Đánh job lỗi: attempts/status/next_retry_at/last_error + updated_at.
-
-    `table` chỉ nhận 'crm_jobs' | 'crm_outbox' (whitelist nội bộ);
-    tên khác -> ValueError.
-    """
+    """Đánh job lỗi: attempts/status/next_retry_at/last_error + updated_at."""
     model = _FAILED_TABLES.get(table)
     if model is None:
         raise ValueError(f"Bảng CRM không hỗ trợ: {table!r}")

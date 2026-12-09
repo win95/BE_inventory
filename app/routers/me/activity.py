@@ -1,12 +1,4 @@
-"""Hoạt động của tài khoản — GET /v1/me/registrations, /v1/me/applications,
-/v1/me/newsletter (tách từ routers/me.py).
-
-Ghi chú wave 3B: 3 endpoint này không có tên trong danh sách file của
-nhiệm vụ (chỉ liệt kê profile/views/history/documents/export/delete)
-nhưng thuộc me.py 12 route — gom vào module riêng thay vì bỏ sót
-(bỏ sẽ làm Gate A mất 3 route). registrations/applications KHÔNG trả
-`total` (khác views/history/documents) — giữ nguyên.
-"""
+"""Hoạt động của tài khoản — GET /v1/me/registrations, /v1/me/applications,"""
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession

@@ -1,9 +1,4 @@
-"""ORM models — tài khoản / hệ thống (activation, tombstone, webhook, export).
-
-Map đúng db/awing_schema.sql (account_activation_tokens,
-deleted_accounts, webhook_events, export_jobs). Không bảng nào có FK
-trong DDL nên không có relationship.
-"""
+"""ORM models — tài khoản / hệ thống (activation, tombstone, webhook, export)."""
 
 from __future__ import annotations
 

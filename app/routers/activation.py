@@ -1,29 +1,4 @@
-"""Kích hoạt tài khoản + đặt mật khẩu mới (BE 40b, pipeline lead → tài khoản;
-BE 40c: mật khẩu nằm ở Keycloak).
-
-GET /v1/auth/activate?token=... — kiểm tra link kích hoạt trong email:
-token hợp lệ/chưa dùng/chưa hết hạn → 200 {email} (FE mở trang
-/account/activate điền sẵn email); token lạ → 404, đã dùng → 410 USED,
-hết hạn → 410 EXPIRED.
-POST /v1/auth/activate {token, new_password} — kích hoạt: đặt mật khẩu
-mới qua Keycloak Admin API (reset-password) + lật emailVerified=true +
-đánh dấu token đã dùng. Keycloak lỗi → 503 KEYCLOAK_UNAVAILABLE (token
-vẫn chưa dùng, user thử lại được); mật khẩu vi phạm passwordPolicy của
-realm → 400 (Minor 7).
-POST /v1/auth/resend-activation {email} (M4) — gửi lại email kích hoạt:
-chỉ khi user Keycloak tồn tại VÀ emailVerified=false thì tạo mật khẩu
-ngẫu nhiên mới + token kích hoạt mới + gửi email. Không tồn tại hoặc đã
-kích hoạt rồi → vẫn 200 generic {ok: true}, không gửi gì (không lộ user
-có tồn tại không).
-POST /v1/auth/forgot-password {email} (M4) — quên mật khẩu: chỉ khi user
-Keycloak tồn tại thì tạo mật khẩu ngẫu nhiên mới + gửi email chứa mật
-khẩu mới (đăng nhập ngay được; đổi lại sau qua link kích hoạt). Không
-tồn tại → vẫn 200 generic {ok: true}.
-
-Rate limit 5/phút/IP cho activate (token là bí mật duy nhất trong request
-nên giới hạn theo IP — chống đoán token; khác login giới hạn theo email);
-5/phút/email cho resend-activation + forgot-password.
-"""
+"""Kích hoạt tài khoản + đặt mật khẩu mới (BE 40b, pipeline lead → tài khoản;"""
 
 import logging
 
@@ -115,13 +90,7 @@ async def resend_activation_email(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """Gửi lại email kích hoạt (M4).
-
-    Chỉ khi user Keycloak tồn tại VÀ emailVerified=false thì tạo mật khẩu
-    ngẫu nhiên mới + token kích hoạt mới + gửi email (mật khẩu + link).
-    Không tồn tại hoặc đã kích hoạt rồi → vẫn 200 generic {ok: true},
-    không gửi gì (không lộ user có tồn tại không).
-    """
+    """Gửi lại email kích hoạt (M4)."""
     email_norm = payload.email.strip().lower()
     if resp := await check_rate_limit(
         "resend-activation:" + rate_limit.email_key(email_norm),
@@ -158,13 +127,7 @@ async def forgot_password(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """Quên mật khẩu (M4).
-
-    Chỉ khi user Keycloak tồn tại thì tạo mật khẩu ngẫu nhiên mới + gửi
-    email chứa mật khẩu mới (đăng nhập ngay được; đổi lại sau qua link
-    kích hoạt — chưa có endpoint đổi mật khẩu riêng trong đợt này).
-    Không tồn tại → vẫn 200 generic {ok: true}, không gửi gì.
-    """
+    """Quên mật khẩu (M4)."""
     email_norm = payload.email.strip().lower()
     if resp := await check_rate_limit(
         "forgot-password:" + rate_limit.email_key(email_norm),

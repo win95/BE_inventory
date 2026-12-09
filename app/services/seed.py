@@ -1,14 +1,4 @@
-"""Service seed lookup (dời nguyên từ app/data_api/labels.py).
-
-Chỉ chứa seed logic dời từ labels.py, không viết thêm:
-- ensure_seed: seed data_labels + province_aliases + region_mappings từ
-  CSV, rồi normalize_provinces, rồi backfill provinces.region.
-- normalize_provinces: đưa bảng `provinces` về 34 tỉnh/thành sau sắp
-  xếp 2025 (NQ 202/2025/QH15), idempotent.
-- Gọi từ db.init_db(). Thiếu file CSV thì bỏ qua lặng lẽ (label
-  fallback về key, alias không có).
-- Service KHÔNG commit: db.init_db() commit sau khi gọi (như cũ).
-"""
+"""Service seed lookup (dời nguyên từ app/data_api/labels.py)."""
 
 from __future__ import annotations
 
@@ -58,15 +48,7 @@ async def ensure_seed(session: AsyncSession) -> None:
 
 
 async def normalize_provinces(session: AsyncSession) -> int:
-    """Đưa bảng `provinces` về 34 tỉnh/thành sau sắp xếp 2025 (NQ 202/2025/QH15).
-
-    Danh sách chuẩn = scripts/data/provinces.csv. Dòng tên cũ (vd "Binh
-    Duong", "Bien Hoa") gộp vào tỉnh mới theo province_aliases (venues
-    cộng dồn, level lấy cao hơn) rồi xóa; tỉnh chuẩn còn thiếu thì thêm từ
-    CSV. Idempotent. Gọi từ ensure_seed (khởi động) và ETL (_load_source)
-    — fact cũ mang tên cũ được ETL ghi lại theo tên mới.
-    Trả số dòng tên cũ đã gộp.
-    """
+    """Đưa bảng `provinces` về 34 tỉnh/thành sau sắp xếp 2025 (NQ 202/2025/QH15)."""
     canonical = {row["province"]: row for row in _load_csv("provinces.csv")}
     if not canonical:
         return 0

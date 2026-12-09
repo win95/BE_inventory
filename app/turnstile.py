@@ -1,13 +1,4 @@
-"""Xác minh Turnstile (BE 11, LEAD-01).
-
-Chưa có TURNSTILE_SECRET (quyết định #4 chưa chốt) thì chạy chế độ giả
-lập: chấp nhận mọi token (kể cả null) và ghi log — form không bị chặn.
-Khi có secret thì gọi siteverify thật của Cloudflare; token sai/mất thì
-từ chối.
-
-Phase 2B: async — siteverify qua ``httpx.AsyncClient`` (timeout 10s giữ
-nguyên), không còn ``urllib`` chặn event loop.
-"""
+"""Xác minh Turnstile (BE 11, LEAD-01)."""
 
 import logging
 

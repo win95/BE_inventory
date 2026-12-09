@@ -1,28 +1,4 @@
-"""Xoá tài khoản — DELETE /v1/me (tách từ routers/me.py, wave 3B).
-
-THỨ TỰ ĐÃ CHỌN (BE 40c fix M3 — BE trước, Keycloak sau), giữ nguyên
-tuyệt đối:
-1. Ghi tombstone + ẩn danh hoá BE trong 1 transaction TRƯỚC. Nếu
-   xoá Keycloak sau đó fail → 503, nhưng dữ liệu BE đã ẩn danh và
-   tombstone đã có; user đăng nhập lại được (user Keycloak còn) và
-   retry DELETE được — không còn trạng thái dở dang "Keycloak mất,
-   PII còn nguyên, không tombstone, không retry được" như thứ tự cũ.
-2. Xoá user Keycloak qua Admin API. Đã xoá rồi (404) thì coi như xong.
-- Tombstone INSERT OR IGNORE + mọi UPDATE/DELETE theo email/sub đều
-  idempotent nên DELETE retry bao nhiêu lần cũng an toàn; CRM chỉ
-  nhận 1 lần DELETE (kiểm tra tombstone đã có trước transaction).
-- BE: ghi tombstone vào `deleted_accounts` (token cũ hết hiệu lực
-  ngay + chặn tạo lại tài khoản bằng email này); TẤT CẢ lead row
-  theo email đều ẩn danh hoá (không chỉ row đã convert — giữ
-  converted_keycloak_sub); activation token rows XOÁ hẳn theo
-  email/sub; grants/views/history/docs: XOÁ hẳn; consents GIỮ LẠI
-  dạng ẩn danh (nghĩa vụ lưu nhật ký đồng ý); newsletter/event/job/
-  contact: ẩn danh email/tên/SĐT; export_jobs của người này: xoá
-  row + file (sau commit, best-effort).
-- CRM nhận DELETE qua crm_outbox.
-- Cả `export_jobs` và `data_access_log` đều ở lại DATABASE_URL
-  (ACM read-only) nên cascade vẫn 1 transaction như cũ.
-"""
+"""Xoá tài khoản — DELETE /v1/me (tách từ routers/me.py, wave 3B)."""
 
 import hashlib
 import json

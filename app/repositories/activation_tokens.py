@@ -1,17 +1,4 @@
-"""Repository — account_activation_tokens.
-
-Câu SQL gốc (accounts_service.py:266-267, 282-283, 305-306;
-routers/me.py:836):
-- create: `INSERT INTO account_activation_tokens (email,
-  keycloak_sub, token_hash, expires_at) VALUES (?, ?, ?, ?)` — chỉ
-  lưu SHA-256 hash, không lưu token gốc.
-- get_by_token_hash: `SELECT * FROM account_activation_tokens WHERE
-  token_hash = ?`.
-- mark_used: `UPDATE account_activation_tokens SET used_at = ?
-  WHERE id = ?` (single-use).
-- delete_by_email_or_sub: `DELETE FROM account_activation_tokens
-  WHERE email = ? OR keycloak_sub = ?` (me.py:836, DELETE).
-"""
+"""Repository — account_activation_tokens."""
 
 from __future__ import annotations
 

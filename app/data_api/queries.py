@@ -1,40 +1,4 @@
-"""Tầng truy vấn dữ liệu cho /v1/* (BE 31-35) — REWIRE Phase 1.5 sang bảng acm_*.
-
-Nguồn số liệu: bảng acm_* trong DATABASE_URL (đồng bộ từ ACM, xem
-app/repositories/acm_read_repo.py). Đường đọc cũ (fact_daily_metrics /
-agg_national_daily / fact_hex qua facts_repo) KHÔNG còn được gọi ở đây —
-facts_repo/dims_repo giữ lại làm code cũ, quyết xóa sau.
-
-- Mọi hàm nhận `identity` đã xác thực; kiểm tra quyền ĐÃ XONG ở router
-  (permissions/data.py: check_*) TRƯỚC KHI gọi vào đây — hàm query chỉ áp giới hạn tầng
-  (clamp cửa sổ, lọc region) chứ không tự quyết quyền.
-- Không endpoint nào trả tọa độ thô hay doanh thu.
-- Identity/normalize/labels giữ app DB như cũ (resolve_identity,
-  normalize_*, labels_repo, dims_repo.list_provinces/list_industries/
-  list_ad_formats). Lọc region trên ACM resolve qua region_mappings
-  (DATA) + acm_province_daily.region_name — KHÔNG dùng
-  dims_repo.provinces_in_region/province_region (tra theo tên tỉnh,
-  sai từ vựng với mã tỉnh ACM).
-
-CONTRACT views-centric (C1 chưa có đáp án tran — quyết định rewire, xem
-báo cáo Phase 1.5): 7 function ACM chỉ trả views/places/partners nên
-- snapshot: views + places + partners (distinct, chỉ có cho cửa sổ
-  30/90/365 đã sync) + provinces_covered; connections/venues KHÔNG còn
-  trả (không có nguồn — không bịa số).
-- timeseries/breakdown với metric connections/venues/partners/
-  connections_per_venue (kể cả metric MẶC ĐỊNH connections): trả rỗng +
-  note, KHÔNG 400 (tên metric vẫn hợp lệ — 400 INVALID_METRIC chỉ cho
-  tên không tồn tại, đã chặn ở params.normalize_metric).
-- breakdown rows: value/views/places thay cho value/connections/venues;
-  ngưỡng gộp "Khác" áp theo cặp tương đương (places >= 5 VÀ views >= 1000).
-- hexes: bong bóng tỉnh phục vụ được (views/places theo ngày); ô H3
-  res 7/8 trả rỗng + note (không có nguồn).
-- split_by (chiều thứ 2) và lọc joint tỉnh/miền×loại: trả rỗng + note
-  (bảng sync không có joint theo views).
-- by=venue_type <- business_category (C3 chưa chốt: map thẳng, giá trị
-  ACM có thể khác venue_types.csv); by=region <- mien (C4 chưa chốt:
-  group acm_province_daily theo mien).
-"""
+"""Tầng truy vấn dữ liệu cho /v1/* (BE 31-35) — REWIRE Phase 1.5 sang bảng acm_*."""
 
 import datetime
 
@@ -112,11 +76,7 @@ def clamp_window(
     identity: Identity, latest: str, from_s: str | None, to_s: str | None,
     default_days: int,
 ) -> tuple[str, str, bool]:
-    """Cắt cửa sổ về giới hạn tầng (khung §0.2: clamp ở server, ghi log).
-
-    Trả (from_date, to_date, clamped). Neo theo ngày dữ liệu mới nhất
-    (không phải ngày wall-clock) để ETL chạy tay vẫn nhất quán.
-    """
+    """Cắt cửa sổ về giới hạn tầng (khung §0.2: clamp ở server, ghi log)."""
     latest_d = datetime.date.fromisoformat(latest)
     max_days = policy.max_days(identity.tier)
     to_d = _parse_date(to_s) or latest_d
@@ -143,10 +103,7 @@ def clamp_window(
 
 
 def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
-    """Một ngày (hexes ?date=) kẹp vào cửa sổ tầng [latest - max_days + 1, latest].
-
-    date_s sai định dạng -> AppError 400 INVALID_PARAM (router trả 400).
-    """
+    """Một ngày (hexes ?date=) kẹp vào cửa sổ tầng [latest - max_days + 1, latest]."""
     latest_d = datetime.date.fromisoformat(latest)
     if not date_s:
         return latest
@@ -160,20 +117,7 @@ def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
 async def _region_province_codes(
     session: AsyncSession, region: str | None
 ) -> list[str] | None:
-    """region (Bac/Trung/Nam) -> mã tỉnh ACM (province_code).
-
-    Resolve qua BẢNG MAPPING region_mappings (DATA, seed từ
-    scripts/data/region_mappings.csv) rồi tra mã tỉnh theo
-    region_name trong acm_province_daily:
-      region -> [tên miền địa lý] -> [mã tỉnh].
-    ĐÃ SỬA 2026-12-08: bản cũ dùng dims_repo.provinces_in_region =
-    select(Province.province).where(Province.region == region) —
-    Province.region đã đúng là Bac/Trung/Nam (provinces.csv: 15/8/11),
-    nhưng hàm trả TÊN tỉnh ("Ha Noi") trong khi mọi truy vấn ACM lọc
-    theo province_code ("100001") nên không khớp gì và lọc region
-    luôn rỗng.
-    None = không lọc; [] = lọc không khớp tỉnh nào (fail-closed).
-    """
+    """region (Bac/Trung/Nam) -> mã tỉnh ACM (province_code)."""
     if region is None:
         return None
     names = await region_mappings_repo.names_for_region(session, region)
@@ -185,13 +129,7 @@ async def _region_province_codes(
 async def _filter_codes(
     session: AsyncSession, region: str | None, province: str | None,
 ) -> list[str] | None:
-    """Tập mã tỉnh hiệu lực cho filter region/province (snapshot, B4).
-
-    - không lọc -> None (toàn quốc, đi đường nhanh cũ).
-    - chỉ region -> mã tỉnh của miền đó.
-    - chỉ province -> [mã tỉnh đó] (province đã normalize ra mã).
-    - cả hai -> giao: [province] nếu tỉnh thuộc miền, [] nếu không.
-    """
+    """Tập mã tỉnh hiệu lực cho filter region/province (snapshot, B4)."""
     if region is None and province is None:
         return None
     codes = await _region_province_codes(session, region)
@@ -203,8 +141,7 @@ async def _filter_codes(
 
 
 async def _mien_label(session: AsyncSession, region: str) -> str | None:
-    """Nhãn mien của 1 miền theo data_labels (vd Bac -> "Miền Bắc").
-    None khi chưa seed nhãn — caller phải xử lý, không đoán nhãn."""
+    """Nhãn mien của 1 miền theo data_labels (vd Bac -> "Miền Bắc")."""
     return await labels_repo.get_label_or_none(session, "region", region)
 
 
@@ -213,31 +150,7 @@ async def snapshot(
     include_views: bool = True,
     region: str | None = None, province: str | None = None,
 ) -> dict:
-    """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32).
-
-    Nguồn ACM: views cộng theo ngày; places = tổng places cuối cửa sổ;
-    partners = distinct toàn cửa sổ, CHỈ CÓ khi dòng acm_kpi_window của
-    đúng (days, ngày mới nhất) đã sync (cửa sổ 30/90/365) — các cửa sổ
-    khác partners = null + note (không cộng partners từ bảng daily vì
-    workspace ở nhiều tỉnh sẽ bị đếm trùng).
-    growth_pct/per_day/per_minute tính trên views (không còn connections).
-    `include_views=False` không còn xảy ra với views (views mở cho cả 3
-    tầng từ quyết định 2026-12-07) — tham số giữ lại cho tương thích.
-    Bảng chuẩn tran 2026-12-04 15:32 (mục 1–5): views + growth_pct (1),
-    per_day + per_minute (2), places + places_prev (3), partners +
-    partners_prev (4), provinces_covered + provinces_total (5).
-    places_prev/partners_prev/provinces_total lấy từ dòng KPI khi có;
-    đường daily: places_prev = places cuối kỳ trước, partners_prev =
-    null (không có nguồn), provinces_total = số tỉnh chuẩn app DB (34).
-
-    region/province (đã normalize — region Bac/Trung/Nam, province là
-    mã tỉnh): thu hẹp views/places/provinces_covered theo tập tỉnh đó
-    (tính từ acm_province_daily). partners cũng thu hẹp: đếm distinct
-    workspace từ hàng top-partners theo tỉnh đã sync (chỉ có cho cửa
-    sổ 30/90/365; các cửa sổ khác partners = null + note). partners_prev
-    chưa có nguồn theo tỉnh nên khi lọc luôn null + note (không bịa số).
-    Đường nhanh kpi_window cũng là toàn quốc nên khi lọc luôn đi đường daily.
-    """
+    """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32)."""
     latest = await _require_data(session)
     max_days = policy.max_days(identity.tier)
     clamped = False
@@ -392,12 +305,7 @@ async def timeseries(
     from_s: str | None, to_s: str | None, region: str | None,
     province: str | None, venue_type: str | None, granularity: str,
 ) -> dict:
-    """Chuỗi theo ngày/tuần/tháng + kỳ trước + chênh lệch % (BE 33).
-
-    Chỉ metric=views có nguồn (acm_timeseries_daily /
-    acm_province_daily / acm_category_daily); metric khác trả points
-    rỗng + note. Lọc joint tỉnh/miền + loại địa điểm trả rỗng + note.
-    """
+    """Chuỗi theo ngày/tuần/tháng + kỳ trước + chênh lệch % (BE 33)."""
     latest = await _require_data(session)
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     if granularity not in ("day", "week", "month"):
@@ -469,16 +377,7 @@ async def breakdown(
     split_by: str | None, from_s: str | None, to_s: str | None,
     region: str | None, province: str | None, venue_type: str | None,
 ) -> dict:
-    """Breakdown tổng quát: metric x chiều (+ lọc), suy từ bảng acm_*.
-
-    Chỉ metric=views có nguồn. by=province <- acm_province_daily,
-    by=venue_type <- acm_category_daily (business_category map thẳng,
-    C3 chưa chốt), by=region <- acm_mien_daily (B1: bảng tổng hợp sẵn,
-    trả thêm provinces). Ngành/định dạng, split_by, lọc joint và metric
-    không nguồn: trả rỗng + note (không bịa số).
-    Ngưỡng gộp "Khác" áp theo cặp tương đương ACM: places < 5 HOẶC
-    views < 1000 (hằng policy.THRESHOLD_* giữ nguyên tên).
-    """
+    """Breakdown tổng quát: metric x chiều (+ lọc), suy từ bảng acm_*."""
     latest = await _require_data(session)
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     if by in ("industry", "format"):
@@ -607,12 +506,7 @@ async def hexes(
     bbox: tuple[float, float, float, float] | None, province: str | None,
     region: str | None, date_s: str | None,
 ) -> dict:
-    """Heatmap (BE 35): Khách -> bong bóng theo tỉnh (views/places 1 ngày
-    từ acm_province_daily); Lead -> ô H3 res 7/8 (KHÔNG có nguồn -> rỗng
-    + note).
-
-    Không bao giờ trả tọa độ: tỉnh chỉ có province code + số liệu.
-    """
+    """Heatmap (BE 35): Khách -> bong bóng theo tỉnh (views/places 1 ngày"""
     latest = await _require_data(session)
     date = clamp_date(identity, latest, date_s)
     if identity.tier == "guest" or res is None:
@@ -671,18 +565,7 @@ async def places_by_category_mien(
     session: AsyncSession, identity: Identity, date_s: str | None,
     region: str | None = None, province: str | None = None,
 ) -> dict:
-    """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien).
-
-    Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
-    khóa B2/B3/B4 cho guest 2026-12-04).
-    Ngày mặc định = ngày mới nhất của chính bảng này; ngày yêu cầu kẹp
-    vào cửa sổ tầng như hexes (clamp_date).
-
-    region: thu hẹp cột miền — mien = nhãn data_labels của miền đó
-    (vd Bac -> "Miền Bắc"). province: KHÔNG có chiều tỉnh trong bảng
-    nguồn (chỉ có ngày/loại/miền) nên param được nhận (validate) nhưng
-    không thu hẹp số liệu — trả note nói rõ, không bịa.
-    """
+    """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien)."""
     latest = await acm_read_repo.latest_places_category_mien_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu địa điểm theo loại × miền trong DB.")
@@ -723,20 +606,7 @@ async def top_partners(
     session: AsyncSession, identity: Identity, window_days: int,
     region: str | None = None, province: str | None = None,
 ) -> dict:
-    """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync
-    (acm_top_partners_window).
-
-    Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
-    khóa B2/B3/B4 cho guest 2026-12-04).
-    window_days chỉ nhận 30/90/365
-    (đúng 3 cửa sổ sync); as_of = ngày sync mới nhất của cửa sổ đó.
-
-    region/province: thu hẹp theo tỉnh trong phạm vi — cộng views/places
-    của mỗi workspace theo tỉnh rồi xếp hạng lại theo tổng views
-    (top 10). Không lọc: hàng toàn quốc, rank đã sync. Miền/tỉnh không
-    khớp nhau hoặc chưa sync theo tỉnh -> partners rỗng + note (không
-    rơi về toàn quốc).
-    """
+    """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync"""
     if window_days not in (30, 90, 365):
         raise invalid_param("window_days chỉ nhận 30|90|365.")
     if region is None and province is None:
@@ -813,18 +683,7 @@ async def top_provinces(
     to_s: str | None, limit: int,
     region: str | None = None, province: str | None = None,
 ) -> dict:
-    """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (acm_province_daily).
-
-    Bảng chuẩn tran 2026-12-04 15:32 (mục 7): rank tính lại từ tổng
-    views cửa sổ (rank 1 = views cao nhất), KHÔNG lấy rank ngày lẻ.
-    Cửa sổ mặc định 30 ngày gần nhất (như breakdown), kẹp theo tầng.
-    Tier: views mở cho cả 3 tầng (quyết định 2026-12-07 — đảo ngược
-    khóa B2/B3/B4 cho guest 2026-12-04).
-    limit đã clamp 1..34 ở router (34 tỉnh).
-
-    region: chỉ các tỉnh trong miền đó; province: chỉ tỉnh đó (mã tỉnh
-    đã normalize); cả hai: giao của hai tập.
-    """
+    """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (acm_province_daily)."""
     latest = await acm_read_repo.latest_province_daily_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu tỉnh trong DB.")
@@ -849,13 +708,7 @@ async def top_provinces(
 
 
 async def meta(session: AsyncSession, locale: str = "vi") -> dict:
-    """Danh sách chiều + nhãn.
-
-    Tỉnh + loại địa điểm lấy từ bảng sync ngày mới nhất (places ngày đó
-    làm count); ngành/định dạng giữ bảng app DB seed như cũ; metric list
-    + ngưỡng giữ hằng số policy.py. Không raise NoDataError khi chưa
-    sync (như cũ): tỉnh/loại trả rỗng, asOf status "empty".
-    """
+    """Danh sách chiều + nhãn."""
     latest = await _latest_date(session)
     if latest is None:
         venue_types: list[dict] = []

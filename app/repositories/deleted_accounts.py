@@ -1,16 +1,4 @@
-"""Repository — deleted_accounts (tombstone xoá tài khoản, NĐ 13).
-
-Gom D2 + D3 (một hàm mỗi chiều tra, thay 2 cặp hàm trùng nhau):
-- is_email_deleted: `SELECT 1 FROM deleted_accounts WHERE email = ?`
-  (accounts_service.py:67-75, data_api/tiers.py:89-98).
-- is_sub_deleted: `SELECT 1 FROM deleted_accounts WHERE keycloak_sub
-  = ?` (accounts_service.py:77-87, data_api/tiers.py:100-108,
-  routers/me.py:78-79, 790-791).
-- insert_tombstone: `INSERT OR IGNORE INTO deleted_accounts
-  (keycloak_sub, email) VALUES (?, ?)` (me.py:818) — hiệu lực sau
-  compat là ON CONFLICT (keycloak_sub) DO NOTHING; repo dùng
-  on_conflict_do_nothing() và trả None khi tombstone đã có.
-"""
+"""Repository — deleted_accounts (tombstone xoá tài khoản, NĐ 13)."""
 
 from __future__ import annotations
 

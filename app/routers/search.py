@@ -1,13 +1,4 @@
-"""Tìm kiếm (BE 18-20, SRCH-01/02/03).
-
-GET /api/search?q=...&locale=vi|en|all&market=vn|all&type=products,news
-    &page=1&pageSize=20
-Trả { results: [{type, slug, title, summary, url, locale, market, date}],
-      facets: {all, products, solutions, resources, events, news, jobs},
-      total, page, pageSize, source }.
-- source "strapi": chỉ mục đọc live từ Strapi (cache 5 phút).
-- source "fallback": Strapi không tới được — chỉ có 6 sản phẩm + 26 solution.
-"""
+"""Tìm kiếm (BE 18-20, SRCH-01/02/03)."""
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse

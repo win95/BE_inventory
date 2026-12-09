@@ -1,18 +1,4 @@
-"""Repository — unlock_grants.
-
-Câu SQL gốc (accounts_service.py:120-132, routers/me.py:143-144,
-336, 344, 839):
-- list_by_email: `SELECT dimension, value, source, granted_at FROM
-  unlock_grants WHERE email = ? ORDER BY dimension, value` (me.py:143).
-- seed_grant (D11 — gom 2 chiều industry/region ở seed_grants và
-  PATCH /v1/me): `INSERT OR IGNORE INTO unlock_grants (email,
-  dimension, value, source, lead_id) VALUES (?, 'industry'|'region',
-  ?, 'registration'|'profile_patch', ?)` — hiệu lực sau compat là
-  ON CONFLICT (email, dimension, value) DO NOTHING; repo dùng
-  on_conflict_do_nothing() và trả None khi đã có.
-- delete_by_email: `DELETE FROM unlock_grants WHERE email = ?`
-  (me.py:839, DELETE).
-"""
+"""Repository — unlock_grants."""
 
 from __future__ import annotations
 

@@ -1,27 +1,4 @@
-"""Read-only repository — bảng acm_* đã đồng bộ từ ACM (Phase 1.5 rewire).
-
-Nguồn đọc duy nhất của /v1/* sau rewire: các bảng acm_* trong DATABASE_URL
-(đồng bộ từ ACMBASE_URL bằng 7 function reporting.*, xem
-app/repositories/acm_functions.py + app/services/acm_sync.py).
-Không dùng text()/raw SQL — chỉ ORM Core như facts_repo/dims_repo.
-
-Quy ước trả về theo app/repositories/_common.py: 1 dòng -> dict|None,
-nhiều dòng -> list[dict], đếm -> int. '' (chuỗi rỗng) ở khóa chính
-business_category/mien là NULL phía function (sync ghi '' vì PK không
-chứa NULL) — repo map '' lại thành None ở các hàm breakdown/meta.
-
-Giới hạn nguồn (quyết định rewire, xem app/data_api/queries.py):
-- Chỉ có views (lượt xem) theo ngày + places (địa điểm đã tạo tới cuối
-  kỳ, kể cả không chạy QC) + partners distinct theo cửa sổ KPI.
-  KHÔNG có connections / venues-theo-ngày / connections_per_venue / H3.
-- places là SỐ TỒN (stock) cuối kỳ, không cộng dồn theo ngày: breakdown
-  theo cửa sổ lấy places ở NGÀY CUỐI cửa sổ, views thì cộng theo ngày.
-- partners cũng là số distinct: không lọc thì lấy từ acm_kpi_window
-  (cửa sổ 30/90/365 đã sync); có lọc region/province thì đếm distinct
-  workspace từ hàng top-partners theo tỉnh (acm_top_partners_window,
-  province_code trong phạm vi) — không cộng từ bảng daily (workspace ở
-  nhiều tỉnh sẽ bị đếm trùng).
-"""
+"""Read-only repository — bảng acm_* đã đồng bộ từ ACM (Phase 1.5 rewire)."""
 
 from __future__ import annotations
 
@@ -100,11 +77,7 @@ async def views_total(
     session: AsyncSession, start: str, end: str,
     province_codes: list[str] | None = None,
 ) -> int:
-    """Tổng views trong [start, end] (cộng theo ngày). Không lọc: tổng
-    toàn quốc từ acm_timeseries_daily. Có province_codes: tổng theo
-    tỉnh từ acm_province_daily (phục vụ snapshot có filter region /
-    province — province_daily phân hoạch theo tỉnh nên tổng bằng tổng
-    toàn quốc khi codes = đủ 34 tỉnh)."""
+    """Tổng views trong [start, end] (cộng theo ngày). Không lọc: tổng"""
     if province_codes is None:
         value = await session.scalar(
             select(func.coalesce(func.sum(AcmTimeseriesDaily.views), 0)).where(
@@ -138,8 +111,7 @@ async def places_on(
     session: AsyncSession, day: str,
     province_codes: list[str] | None = None,
 ) -> int:
-    """Tổng places cuối ngày (cộng theo tỉnh — mỗi địa điểm thuộc 1 tỉnh).
-    province_codes=None: toàn quốc; có: chỉ các tỉnh đó."""
+    """Tổng places cuối ngày (cộng theo tỉnh — mỗi địa điểm thuộc 1 tỉnh)."""
     stmt = select(func.coalesce(func.sum(AcmProvinceDaily.places), 0)).where(
         AcmProvinceDaily.day == _as_date(day)
     )
@@ -153,12 +125,7 @@ async def provinces_covered_on(
     session: AsyncSession, day: str,
     province_codes: list[str] | None = None,
 ) -> int:
-    """Số tỉnh có số liệu trong ngày (views > 0 hoặc places > 0).
-
-    fn_reach_by_province trả đủ 34 tỉnh, tỉnh không số liệu = 0, nên
-    phải lọc — đếm thô số dòng sẽ luôn ra 34. province_codes=None:
-    toàn quốc; có: chỉ đếm trong tập đó.
-    """
+    """Số tỉnh có số liệu trong ngày (views > 0 hoặc places > 0)."""
     stmt = select(func.count()).where(
         AcmProvinceDaily.day == _as_date(day),
         (AcmProvinceDaily.views > 0) | (AcmProvinceDaily.places > 0),
@@ -170,9 +137,7 @@ async def provinces_covered_on(
 
 
 def _bucket_expr(granularity: str, date_col):
-    """Bucket thời gian — cùng 3 literal với facts_repo._bucket_expr
-    (day = ngày; week = date_trunc('week') bắt đầu thứ Hai;
-    month = 'YYYY-MM')."""
+    """Bucket thời gian — cùng 3 literal với facts_repo._bucket_expr"""
     if granularity == "day":
         return date_col
     if granularity == "week":
@@ -187,16 +152,7 @@ async def timeseries_views(
     province_codes: list[str] | None = None, province: str | None = None,
     business_category: str | None = None,
 ) -> list[dict]:
-    """(period, v) views cho 1 cửa sổ — caller chạy 2 lần (kỳ này + kỳ trước).
-
-    Chọn bảng theo lọc (chỉ 1 lọc có hiệu lực — joint tỉnh×loại không
-    có bảng views, queries.py chặn trước khi tới đây):
-    - business_category -> acm_category_daily
-    - province / province_codes (lọc region đã resolve ra mã tỉnh ở
-      queries.py qua app DB) -> acm_province_daily
-    - không lọc -> acm_timeseries_daily (tổng toàn quốc)
-    period là kiểu native của driver: date (day/week) hoặc 'YYYY-MM'.
-    """
+    """(period, v) views cho 1 cửa sổ — caller chạy 2 lần (kỳ này + kỳ trước)."""
     start_d, end_d = _as_date(start), _as_date(end)
     if business_category is not None:
         table, date_col = AcmCategoryDaily, AcmCategoryDaily.day
@@ -226,17 +182,7 @@ async def breakdown_views(
     province_codes: list[str] | None = None, province: str | None = None,
     business_category: str | None = None,
 ) -> list[dict]:
-    """Dòng breakdown {k1, v, places} — ORDER BY v DESC.
-
-    - v = tổng views trong [start, end] (cộng theo ngày).
-    - places = places ở NGÀY CUỐI cửa sổ (số tồn, không cộng theo ngày);
-      nhóm có views nhưng không có dòng places ngày cuối thì places = 0.
-    - by=province -> acm_province_daily (group province_code);
-      by=venue_type -> acm_category_daily (group business_category);
-      by=region -> acm_mien_daily (B1: bảng tổng hợp sẵn theo mien;
-      trả thêm provinces = số tỉnh có số liệu ở ngày cuối).
-    - k1 '' -> None (NULL phía function).
-    """
+    """Dòng breakdown {k1, v, places} — ORDER BY v DESC."""
     start_d, end_d = _as_date(start), _as_date(end)
     if by == "region":
         # B1: by=region đọc bảng tổng hợp sẵn acm_mien_daily (đồng bộ từ
@@ -343,14 +289,7 @@ async def breakdown_views(
 async def province_codes_by_region_names(
     session: AsyncSession, region_names: list[str],
 ) -> list[str]:
-    """Mã tỉnh có region_name thuộc danh sách (từ acm_province_daily —
-    tên miền địa lý là dữ liệu ACM, không phải dim app).
-
-    Dùng để resolve filter region=Bac|Trung|Nam: region_mappings (DATA)
-    cho tên miền địa lý, hàm này cho mã tỉnh. DISTINCT toàn bảng (tên
-    miền của 1 tỉnh không đổi theo ngày); rỗng khi chưa sync hoặc
-    mapping chưa seed — caller coi như tập rỗng (fail-closed).
-    """
+    """Mã tỉnh có region_name thuộc danh sách (từ acm_province_daily —"""
     if not region_names:
         return []
     stmt = (
@@ -375,9 +314,7 @@ async def province_code_exists(session: AsyncSession, code: str) -> bool:
 
 
 async def list_province_code_names(session: AsyncSession) -> list[dict]:
-    """Cặp (province_code, province_name) phân biệt trong
-    acm_province_daily — phục vụ map tên tỉnh app -> mã ACM khi
-    normalize_province nhận TÊN (vd "Ha Noi" -> "100001")."""
+    """Cặp (province_code, province_name) phân biệt trong"""
     stmt = (
         select(
             AcmProvinceDaily.province_code,
@@ -425,10 +362,7 @@ async def meta_provinces(session: AsyncSession, day: str) -> list[dict]:
 
 
 async def meta_categories(session: AsyncSession, day: str) -> list[dict]:
-    """Loại địa điểm ngày mới nhất: {business_category, places}.
-
-    '' -> None (nhóm chưa có nhãn — queries.py bỏ khỏi danh sách meta).
-    """
+    """Loại địa điểm ngày mới nhất: {business_category, places}."""
     stmt = (
         select(AcmCategoryDaily.business_category, AcmCategoryDaily.places)
         .where(AcmCategoryDaily.day == _as_date(day))
@@ -441,7 +375,6 @@ async def meta_categories(session: AsyncSession, day: str) -> list[dict]:
     ]
 
 
-# --- Phần B (2026-12-04): 3 bảng đã sync nhưng /v1 chưa đọc -----------
 
 async def latest_places_category_mien_date(session: AsyncSession) -> str | None:
     """Ngày mới nhất có số liệu trong acm_places_category_mien."""
@@ -453,12 +386,7 @@ async def latest_places_category_mien_date(session: AsyncSession) -> str | None:
 async def places_by_category_mien(
     session: AsyncSession, day: str, mien: str | None = None,
 ) -> list[dict]:
-    """Ma trận loại × miền 1 ngày: {business_category, mien, places}.
-
-    '' -> None (NULL phía function) ở cả 2 khóa, như breakdown/meta.
-    mien=None: đủ 3 miền; có: chỉ miền đó (filter region của B2 —
-    nhãn mien lấy từ data_labels, vd region=Bac -> "Miền Bắc").
-    """
+    """Ma trận loại × miền 1 ngày: {business_category, mien, places}."""
     stmt = (
         select(
             AcmPlacesCategoryMien.business_category,
@@ -485,12 +413,7 @@ async def latest_top_partners_asof(
     session: AsyncSession, window_days: int,
     province_codes: list[str] | None = None,
 ) -> str | None:
-    """as_of mới nhất đã sync của acm_top_partners_window cho 1 cửa sổ.
-
-    province_codes=None: hàng toàn quốc (province_code=''); có: hàng
-    theo tỉnh trong tập đó (None khi chưa sync theo tỉnh — caller
-    trả rỗng + note, không rơi về hàng toàn quốc).
-    """
+    """as_of mới nhất đã sync của acm_top_partners_window cho 1 cửa sổ."""
     stmt = select(func.max(AcmTopPartnersWindow.as_of)).where(
         AcmTopPartnersWindow.window_days == window_days
     )
@@ -508,10 +431,7 @@ async def latest_top_partners_asof(
 async def latest_province_partners_asof(
     session: AsyncSession, window_days: int,
 ) -> str | None:
-    """as_of mới nhất có hàng theo tỉnh (province_code != '') của 1 cửa
-    sổ — None khi cửa sổ chưa được sync theo tỉnh (phân biệt 'phạm vi
-    thật sự không có đối tác' với 'chưa sync theo tỉnh': sync cũ chỉ
-    có hàng toàn quốc)."""
+    """as_of mới nhất có hàng theo tỉnh (province_code != '') của 1 cửa"""
     value = await session.scalar(
         select(func.max(AcmTopPartnersWindow.as_of)).where(
             AcmTopPartnersWindow.window_days == window_days,
@@ -526,14 +446,7 @@ async def top_partners(
     session: AsyncSession, window_days: int, as_of: str,
     province_codes: list[str] | None = None,
 ) -> list[dict]:
-    """Top đối tác 1 cửa sổ.
-
-    province_codes=None: hàng toàn quốc, xếp theo rank đã sync
-    (không tính lại). Có: gộp hàng theo tỉnh trong tập đó theo
-    workspace (views/places cộng — 1 địa điểm chỉ thuộc 1 tỉnh nên
-    cộng places theo tỉnh không trùng), xếp hạng lại theo tổng views,
-    trả top 10 + rank mới.
-    """
+    """Top đối tác 1 cửa sổ."""
     if province_codes is None:
         stmt = (
             select(AcmTopPartnersWindow)
@@ -594,14 +507,7 @@ async def count_partners_in_scope(
     session: AsyncSession, window_days: int, as_of: str,
     province_codes: list[str],
 ) -> int:
-    """Số workspace distinct trong phạm vi (tỉnh) từ hàng top-partners
-    theo tỉnh đã sync — phục vụ snapshot.partners khi lọc.
-
-    Chỉ là cận dưới đúng của distinct thật: workspace đứng ngoài
-    top-100 ở mọi tỉnh trong phạm vi sẽ sót (sync theo tỉnh gọi
-    fn_top_partners với limit=100). Thực tế toàn quốc chỉ ~395
-    workspace nên top-100/tỉnh bao gần hết.
-    """
+    """Số workspace distinct trong phạm vi (tỉnh) từ hàng top-partners"""
     value = await session.scalar(
         select(func.count(func.distinct(AcmTopPartnersWindow.workspace_id))).where(
             AcmTopPartnersWindow.window_days == window_days,
@@ -623,20 +529,7 @@ async def top_provinces_window(
     session: AsyncSession, start: str, end: str, limit: int,
     province_codes: list[str] | None = None,
 ) -> list[dict]:
-    """Top tỉnh trong 1 CỬA SỔ (B4 theo bảng chuẩn tran 2026-12-04 15:32,
-    mục 7): rank tính lại từ TỔNG views cửa sổ, KHÔNG lấy rank ngày lẻ.
-
-    - views = tổng views trong [start, end] (cộng theo ngày).
-    - places/partners/top_categories = giá trị ở NGÀY CUỐI cửa sổ
-      (quy ước số tồn như breakdown: places không cộng theo ngày;
-      partners distinct cũng không cộng — workspace ở nhiều ngày sẽ
-      trùng; top_categories là chuỗi nối ' · ' phía function, BE
-      không parse — A6).
-    - rank 1 = views cửa sổ cao nhất; tỉnh không có dòng views trong
-      cửa sổ không vào danh sách.
-    - province_codes=None: toàn quốc; có: chỉ các tỉnh đó (filter
-      region/province của /v1/provinces/top).
-    """
+    """Top tỉnh trong 1 CỬA SỔ (B4 theo bảng chuẩn tran 2026-12-04 15:32,"""
     start_d, end_d = _as_date(start), _as_date(end)
     views_stmt = (
         select(

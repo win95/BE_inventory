@@ -1,30 +1,4 @@
-"""Repository — provinces + province_aliases.
-
-Câu SQL gốc (data_api/labels.py:56-126, 164-178; data_api/params.py:125-126):
-- seed_alias: `INSERT OR IGNORE INTO province_aliases (alias, province)
-  VALUES (?, ?)` — hiệu lực sau compat là ON CONFLICT (alias)
-  DO NOTHING.
-- upsert_province: `INSERT OR IGNORE INTO provinces (province, level,
-  venues, region) VALUES (?, ?, ?, ?)` — hiệu lực DO NOTHING (xem
-  ghi chú ở seed_alias; nhánh DO UPDATE theo bảng trong
-  on_conflict_suffix không bao giờ tới vì adapt_sql đã gắn
-  ON CONFLICT DO NOTHING trước).
-- merge_into: `UPDATE provinces SET venues = COALESCE(venues, 0) + ?,
-  level = MAX(COALESCE(level, 1), ?) WHERE province = ?` — LƯU Ý:
-  `MAX(a, b)` 2 đối số KHÔNG phải hàm scalar hợp lệ của Postgres
-  (MAX chỉ là aggregate); nhánh gộp tỉnh cũ này chưa bao giờ chạy
-  được tới cùng nếu có tỉnh cũ. Repo dùng GREATEST (ý đồ hiển nhiên
-  của câu gốc) và ghi rõ ở đây + báo cáo wave.
-- delete_province: `DELETE FROM provinces WHERE province = ?`.
-- update_region_if_blank: `UPDATE provinces SET region = ? WHERE
-  province = ? AND (region IS NULL OR region = '')` (backfill).
-- exists: `SELECT 1 FROM provinces WHERE province = ?`
-  (params.py:125-126, normalize_province).
-- get_alias_target / list_aliases / list_province_names / list_all:
-  các SELECT phục vụ normalize_provinces + resolve_province.
-- resolve_province: logic đầy đủ từ labels.resolve_province — thứ tự
-  alias chính xác -> code gập dấu -> nhãn vi gập dấu.
-"""
+"""Repository — provinces + province_aliases."""
 
 from __future__ import annotations
 
@@ -135,11 +109,7 @@ async def update_region_if_blank(
 
 
 async def resolve_province(session: AsyncSession, raw: str) -> str | None:
-    """Tên vùng miền bất kỳ (vd lead.regions "TP.HCM") -> province code.
-
-    Thứ tự: alias chính xác -> code gập dấu -> nhãn vi gập dấu.
-    Không khớp thì None (kẻ gọi ghi log + bỏ qua giá trị đó).
-    """
+    """Tên vùng miền bất kỳ (vd lead.regions "TP.HCM") -> province code."""
     if not raw or not str(raw).strip():
         return None
     want = norm(str(raw))

@@ -1,9 +1,4 @@
-"""Kiểm tra quyền tầng cho Data API (wave 1A).
-
-Dời từ ``data_api/tiers.py`` (``check_metric`` / ``check_breakdown`` /
-``check_hex_res`` / ``check_hex_res_scope``) — giữ nguyên logic, kể cả
-``hex_res8_requires_scope``; ma trận giá trị nằm ở ``permissions/policy.py``.
-"""
+"""Kiểm tra quyền tầng cho Data API (wave 1A)."""
 
 from __future__ import annotations
 
@@ -54,8 +49,7 @@ def check_hex_res(identity: Identity, res: int) -> None:
 def check_hex_res_scope(
     identity: Identity, res: int, region: str | None, province: str | None,
 ) -> None:
-    """403 khi account xin H3 res 8 mà không khoanh vùng (policy.py:
-    hex_res8_requires_scope — luật quyền nằm ở policy, không ở router)."""
+    """403 khi account xin H3 res 8 mà không khoanh vùng (policy.py:"""
     if (
         res == 8
         and policy.hex_res8_requires_scope(identity.tier)

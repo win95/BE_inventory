@@ -1,10 +1,4 @@
-"""OTP xác thực email (BE 12, LEAD-01).
-
-Mã 6 số, hiệu lực OTP_TTL_MINUTES (mặc định 10 phút), tối đa
-OTP_MAX_ATTEMPTS lần thử sai (mặc định 5). Mã chỉ lưu dạng SHA-256 (muối
-bằng JWT_SECRET + lead_id) — không bao giờ lưu mã gốc, kể cả trong log.
-Gửi lại mã sẽ vô hiệu mã cũ chưa dùng.
-"""
+"""OTP xác thực email (BE 12, LEAD-01)."""
 
 import datetime
 import hashlib
@@ -29,8 +23,7 @@ def hash_code(lead_id: int, code: str) -> str:
 
 
 async def create_otp(session: AsyncSession, lead_id: int) -> str:
-    """Tạo mã mới, vô hiệu mã cũ chưa dùng của lead này. Trả mã gốc (chỉ
-    caller này được thấy — ghi log email giả lập xong thì quên)."""
+    """Tạo mã mới, vô hiệu mã cũ chưa dùng của lead này. Trả mã gốc (chỉ"""
     code = generate_code()
     expires = now() + datetime.timedelta(minutes=config.OTP_TTL_MINUTES)
     await otps_repo.invalidate_unused(session, lead_id)
@@ -40,8 +33,7 @@ async def create_otp(session: AsyncSession, lead_id: int) -> str:
 
 
 async def verify_otp(session: AsyncSession, lead_id: int, code: str) -> tuple[str, int]:
-    """Kiểm tra mã. Trả (trạng_thái, số_lần_thử_còn_lại).
-    Trạng thái: 'ok' | 'wrong' | 'expired' | 'not_found' | 'locked'."""
+    """Kiểm tra mã. Trả (trạng_thái, số_lần_thử_còn_lại)."""
     row = await otps_repo.latest_unused(session, lead_id)
     if row is None:
         return "not_found", 0

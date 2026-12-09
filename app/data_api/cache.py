@@ -1,40 +1,4 @@
-"""Cache cho /v1/* (BE 31-35, Docs §8.3; Redis `redis-be` 01/12/2026).
-
-- Backend chính: Redis (service `redis-be` riêng, noeviction). Ghi thì
-  dual-write (Redis + dict trong bộ nhớ); đọc Redis trước, miss/lỗi thì
-  đọc dict. Redis chết/tắt → dict trong bộ nhớ như trước đây (chỉ có tác
-  dụng trên worker này).
-- TTL theo tầng: Khách và Lead/Tài khoản đều 1h (mặc định 3600s, đổi
-  qua env DATA_API_{GUEST,LEAD}_CACHE_TTL_SECONDS).
-- Key LUÔN gồm tier + endpoint + tham số đã chuẩn hóa — Khách không bao
-  giờ nhận được response đã cache của Lead (rò rỉ tầng).
-- Invalidate: TTL, `DATA_CACHE_VERSION`, và `clear()` — `clear()` được
-  `services/acm_sync.run_sync_once` gọi sau mỗi lần sync ACM có ghi dòng
-  (worker định kỳ, lần chạy lúc khởi động và CLI `python -m app.sync_acm`).
-  `clear()` xoá key `data:*` trên Redis (SCAN + UNLINK, KHÔNG xoá
-  `data:stale:*`) + dict trong bộ nhớ, rồi đổi generation `datagen`.
-- Generation (`datagen`, key Redis NGOÀI prefix `data:` nên clear() không
-  tự xoá nó): mỗi process nhớ giá trị lần cuối đã thấy; `get()` kiểm tra
-  (tối đa 1 GET/5s/process) khi Redis trả lời được, đổi → bỏ dict. Nhờ vậy
-  CLI (process riêng) sync xong thì dict của pod BE cũng bị bỏ trong ≤5s,
-  không còn bản trước sync để dùng khi Redis chập chờn rồi chết.
-- Stale-serving (Phase 1.5, khung không phụ thuộc ACM functions):
-  `set()` ghi thêm 1 bản vào kho stale (Redis key `data:stale:*` TTL
-  `DATA_API_STALE_CACHE_TTL_SECONDS`, mặc định 7 ngày, + dict trong bộ
-  nhớ không hết hạn) — bản này là dữ liệu tốt cuối cùng từng ghi.
-  Khi truy vấn lỗi kết nối DB, router gọi `get_stale()` và trả bản cũ
-  kèm header `X-Awing-Stale: 1` thay vì 503. Cơ chế này không biết
-  session đang trỏ DB nào: hôm nay nó bắt lỗi DATABASE_URL, sau khi
-  bind /v1 sang ACM (chờ danh sách function) nó bắt lỗi ACM mà không
-  cần sửa lại — xem `router._cached_or_query`.
-- Giới hạn đã biết: `clear()` lúc Redis chết chỉ xoá được dict (log
-  warning, sync không fail); entry cũ trên Redis có thể sống tới hết TTL
-  (tối đa 1 TTL = 1h) hoặc tới lần sync có ghi dòng kế tiếp. Request
-  đang chạy dở lúc clear có thể ghi lại 1 bản cũ (cửa sổ vài ms), sống
-  tối đa 1 TTL. Dữ liệu là số liệu tổng hợp công khai nên chấp nhận được.
-
-Giữ nguyên interface get/set/clear/size/make_key — router không đổi.
-"""
+"""Cache cho /v1/* (BE 31-35, Docs §8.3; Redis `redis-be` 01/12/2026)."""
 
 import json
 import logging
@@ -103,13 +67,7 @@ def _dict_clear() -> int:
 
 
 async def _sync_generation() -> None:
-    """Nếu generation trên Redis đổi (process khác vừa clear) thì bỏ dict.
-
-    Rẻ: tối đa 1 GET mỗi `_GEN_CHECK_INTERVAL_SECONDS` mỗi process. Lần
-    thấy đầu tiên cũng bỏ dict (dict có thể ghi lúc Redis chết, trước 1
-    lần clear mà process này không thấy). Redis không trả lời → không làm
-    gì (không có cách biết, dict vẫn là fallback best-effort).
-    """
+    """Nếu generation trên Redis đổi (process khác vừa clear) thì bỏ dict."""
     global _seen_gen, _gen_checked_at
     now = time.monotonic()
     if now - _gen_checked_at < _GEN_CHECK_INTERVAL_SECONDS:
@@ -127,11 +85,7 @@ async def _sync_generation() -> None:
 
 
 async def get(key: str):
-    """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ.
-
-    Entry đã hết TTL được dict tự pop (trả None) — muốn bản cũ kể cả
-    hết TTL thì dùng `get_stale()` (chỉ dùng khi DB lỗi kết nối).
-    """
+    """Đọc cache: Redis trước, miss/lỗi thì dict trong bộ nhớ."""
     await _sync_generation()
     try:
         ok, raw = await redis_client.rget_status(_DATA_PREFIX + key)
@@ -150,12 +104,7 @@ async def get(key: str):
 
 
 async def get_stale(key: str):
-    """Đọc bản cache cũ kể cả đã hết TTL (kho stale).
-
-    Redis trước, miss/lỗi thì dict trong bộ nhớ. Chỉ gọi khi truy vấn
-    lỗi kết nối DB — bản cũ vẫn hơn 503 (quyết định stale-serving
-    2026-12-03). Trả None khi kho stale cũng trống.
-    """
+    """Đọc bản cache cũ kể cả đã hết TTL (kho stale)."""
     try:
         ok, raw = await redis_client.rget_status(_STALE_PREFIX + key)
     except Exception:  # noqa: BLE001 - fail-open, đọc dict
@@ -172,11 +121,7 @@ async def get_stale(key: str):
 
 
 async def set(key: str, value: object, tier: str) -> None:
-    """Ghi cache: dual-write Redis + dict (dict là fallback khi Redis chết).
-
-    Đồng thời ghi vào kho stale (bản tốt cuối cùng, TTL riêng 7 ngày) để
-    stale-serving dùng khi DB lỗi kết nối.
-    """
+    """Ghi cache: dual-write Redis + dict (dict là fallback khi Redis chết)."""
     try:
         raw = json.dumps(value, ensure_ascii=False, default=str)
     except (ValueError, TypeError):
@@ -194,17 +139,7 @@ async def set(key: str, value: object, tier: str) -> None:
 
 
 async def clear(include_stale: bool = False) -> int:
-    """Xoá cache Data API sau khi dữ liệu nguồn đổi. Trả số mục đã xoá.
-
-    - Redis: SCAN `data:*` + UNLINK theo lô, TRỪ `data:stale:*` (bản dự
-      phòng cho stale-serving khi DB lỗi). Không KEYS/FLUSHDB.
-    - Dict trong bộ nhớ của process này: xoá `_store`; `_stale_store` giữ.
-    - Đổi generation `datagen` để các process khác (vd pod BE khi CLI chạy)
-      bỏ dict của chúng trong ≤5s.
-    - Redis tắt/chết: chỉ xoá dict + log warning; KHÔNG raise (sync không
-      được fail vì cache).
-    ``include_stale=True`` (ops) xoá cả kho stale.
-    """
+    """Xoá cache Data API sau khi dữ liệu nguồn đổi. Trả số mục đã xoá."""
     global _seen_gen, _gen_checked_at
     keep = () if include_stale else (_STALE_PREFIX,)
     redis_ok, n_redis = await redis_client.delete_by_prefix_except(

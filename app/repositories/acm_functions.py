@@ -1,35 +1,4 @@
-"""Tầng gọi function ACM — input/output có model tường minh (D-1.5-02).
-
-ACM (ACMBASE_URL) KHÔNG có bảng dữ liệu, chỉ có function (schema
-``reporting``) — định nghĩa trong ``Function_define_data_network_acm.sql``
-(commit 84d3671). Mỗi function ACM có 1 Params model (input) + 1 Row model
-(output), đều là Pydantic ``BaseModel``. Row model có ``extra="forbid"``:
-sai tên cột / thừa cột / thiếu cột là lỗi ngay tại biên, không lọt dict
-sai xuống service/router.
-
-Đây là ngoại lệ có chủ ý với quy ước dict của ``_common.py`` (D-1): dict
-không bắt được lỗi tên cột khi contract nằm ở DB khác (phía ACM), mà 7
-function này có ~40 cột. Input model cũng bắt kiểu tham số: ngày phải là
-``date`` thật (bind chuỗi thành varchar làm sai so sánh ngày — xem cảnh
-báo trong ``queries.py``), ``grain`` chỉ nhận day/week/month.
-
-Gọi function bắt buộc ``sqlalchemy.text("SELECT * FROM fn_x(:p)")`` +
-bind params (D-1.5-01): ngoại lệ duy nhất cho quy tắc "không raw SQL"
-của spec refactor, chỉ trong file này, tham số LUÔN bind, không nối
-chuỗi vào SQL.
-
-Hai bẫy DEFAULT (bind NULL không kích hoạt DEFAULT của Postgres):
-- ``fn_places_by_category_mien(p_to DEFAULT CURRENT_DATE)``: bind NULL
-  sẽ truyền NULL thật (``created_date <= NULL`` → 0 dòng), nên SQL dùng
-  ``COALESCE(:p_to, CURRENT_DATE)``.
-- ``fn_top_partners(p_limit DEFAULT 10)``: tương tự, SQL dùng
-  ``COALESCE(:p_limit, 10)``.
-- Các param ``DEFAULT NULL`` khác thì bind NULL là đúng (NULL = không lọc).
-
-Tầng này CHỈ gọi function qua session ACM (``db.connect_acm()``) và
-không bao giờ write. Việc rewire ``queries.py`` sang tầng này chờ quyết
-contract C1 + fallback Q1 (xem ``acm-functions-can-hoi.md`` §8–§9).
-"""
+"""Tầng gọi function ACM — input/output có model tường minh (D-1.5-02)."""
 
 from __future__ import annotations
 
@@ -47,7 +16,6 @@ class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-# --- fn_network_kpi --------------------------------------------------------
 # Thẻ KPI trang Mạng lưới: 1 dòng. views_change_pct NULL khi kỳ trước = 0.
 
 
@@ -97,7 +65,6 @@ async def network_kpi(
     return FnNetworkKpiRow.model_validate(dict(rows[0]))
 
 
-# --- fn_places_by_category_mien --------------------------------------------
 # Số địa điểm (kể cả không chạy QC, đã tạo tới p_to) theo loại × miền.
 # business_category NULL = chưa có nhãn; mien NULL = chưa xác định tỉnh.
 
@@ -127,7 +94,6 @@ async def places_by_category_mien(
     return [FnPlacesByCategoryMienRow.model_validate(dict(r)) for r in rows]
 
 
-# --- fn_reach_by_category --------------------------------------------------
 
 
 class FnReachByCategoryParams(_StrictModel):
@@ -166,7 +132,6 @@ async def reach_by_category(
     return [FnReachByCategoryRow.model_validate(dict(r)) for r in rows]
 
 
-# --- fn_reach_by_mien ------------------------------------------------------
 
 
 class FnReachByMienParams(_StrictModel):
@@ -204,7 +169,6 @@ async def reach_by_mien(
     return [FnReachByMienRow.model_validate(dict(r)) for r in rows]
 
 
-# --- fn_reach_by_province --------------------------------------------------
 # Đủ 34 tỉnh v2, tỉnh không có số liệu = 0. top_categories NULL khi tỉnh
 # không có loại địa điểm nào có số liệu.
 
@@ -249,7 +213,6 @@ async def reach_by_province(
     return [FnReachByProvinceRow.model_validate(dict(r)) for r in rows]
 
 
-# --- fn_reach_timeseries ---------------------------------------------------
 # Lượt tiếp cận theo ngày/tuần/tháng, đủ mọi kỳ trong [from, to], kỳ không
 # có số liệu = 0. Tuần bắt đầu thứ Hai.
 
@@ -294,7 +257,6 @@ async def reach_timeseries(
     return [FnReachTimeseriesRow.model_validate(dict(r)) for r in rows]
 
 
-# --- fn_top_partners -------------------------------------------------------
 # Top p_limit workspace theo lượt tiếp cận. Đồng hạng có thể trả nhiều
 # hơn p_limit dòng. workspace_name/class NULL khi workspace không có
 # trong dim_workspace (LEFT JOIN).

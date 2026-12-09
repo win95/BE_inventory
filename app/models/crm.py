@@ -1,8 +1,4 @@
-"""ORM models — hàng đợi CRM (crm_jobs, crm_outbox).
-
-Map đúng db/awing_schema.sql. Relationship chỉ khi DDL có FK thật:
-crm_jobs.lead_id REFERENCES leads(id); crm_outbox không có FK.
-"""
+"""ORM models — hàng đợi CRM (crm_jobs, crm_outbox)."""
 
 from __future__ import annotations
 

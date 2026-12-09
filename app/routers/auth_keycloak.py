@@ -1,28 +1,4 @@
-"""Đăng nhập Keycloak OIDC (BE 39, D-R2-04: Keycloak tự host; BE 40c).
-
-BE 40c: Keycloak làm hết identity, BE không lưu user nữa — callback chỉ
-đổi code lấy token, lấy userinfo, suy account_type từ roles rồi phát JWT
-24h của BE {type:"user", sub:<keycloak-sub>, email, account_type} và
-redirect về Frontend kèm ?auth_token=. BE không giữ token của IdP; FE
-cũng không. Không còn upsert users/user_identities, không còn tạo tài
-khoản ở BE: tài khoản đã nằm ở Keycloak (pipeline tạo, hoặc admin tạo).
-
-Tài khoản đã xoá (DELETE /v1/me) thì không tự hồi sinh bằng OIDC — xoá
-là cuối cùng (NĐ 13): callback kiểm tra bảng deleted_accounts theo email
-và từ chối 403 ACCOUNT_DELETED.
-
-Keycloak chạy trong Compose ở repo FE (docker-compose.yml: keycloak +
-keycloak-db, realm `awing`, client `awing-web`); BE chạy trên host nên
-KEYCLOAK_URL là địa chỉ Keycloak publish ra host (mặc định 8080).
-Redirect URI đăng ký trong realm: {FRONTEND_ORIGIN}/api/backend/api/auth/keycloak/callback.
-
-Chưa cấu hình (thiếu 1 trong 4 biến KEYCLOAK_*) thì endpoint trả 503
-AUTH_NOT_CONFIGURED, không crash.
-
-Keycloak KHÔNG chạy được trên VM này (không có Docker) nên luồng thật chưa
-verify live ở đây — code test bằng OIDC mock (httpx MockTransport, xem
-tests/test_r2_3_auth.py) và ghi rõ bước live-verify trong docs/r2-3-auth.md.
-"""
+"""Đăng nhập Keycloak OIDC (BE 39, D-R2-04: Keycloak tự host; BE 40c)."""
 
 import logging
 import secrets
@@ -93,13 +69,7 @@ def _not_configured():
 
 
 def _get_http_client() -> httpx.AsyncClient:
-    """Factory để test monkeypatch được (httpx MockTransport).
-
-    trust_env=False: bỏ qua biến proxy của host. Biến no_proxy mặc định
-    trên một số máy chứa IPv6 dạng [::1] làm httpx lỗi
-    `InvalidURL: Invalid port: ':1]'` khi gọi Keycloak local — BE gọi
-    thẳng Keycloak, không cần proxy.
-    """
+    """Factory để test monkeypatch được (httpx MockTransport)."""
     return httpx.AsyncClient(timeout=15.0, trust_env=False)
 
 

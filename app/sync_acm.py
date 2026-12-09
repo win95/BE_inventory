@@ -1,10 +1,4 @@
-"""CLI chạy 1 lần đồng bộ ACM -> App DB rồi thoát.
-
-Dùng cho backfill lần đầu, deploy, kiểm thử (D-SYNC-03/05):
-
-    python -m app.sync_acm              # sync N ngày gần nhất (ACM_SYNC_DAYS)
-    python -m app.sync_acm --days 730   # backfill lần đầu: 730 ngày
-"""
+"""CLI chạy 1 lần đồng bộ ACM -> App DB rồi thoát."""
 
 from __future__ import annotations
 

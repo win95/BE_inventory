@@ -1,31 +1,4 @@
-"""MCP server `/mcp` — dispatcher 2 server theo role (plan §1).
-
-- Transport: Streamable HTTP, chế độ **stateless** (không cần session
-  affinity, chạy sau mọi LB/ingress) + ``json_response=True`` (trả JSON
-  thay vì SSE — tool của BE không push message server → client).
-- 2 ``MCPServer`` (user/root), mỗi server có registry tool riêng — chỉ
-  dùng API công khai của SDK, không override nội bộ ``list_tools``.
-  Auth theo từng request nên session user/root tách bạch tự nhiên.
-- Mount: ``app.mount("/mcp", mcp_app)`` trong ``app/main.py``. Mount
-  strip prefix nên app con thấy path ``"/"`` — vì vậy
-  ``streamable_http_path="/"`` ở cả 2 server.
-- Lifecycle QUAN TRỌNG (mcp SDK v2.3.0): ``StreamableHTTPSessionManager``
-  chỉ chạy khi ``session_manager.run()`` được enter — lifespan của app
-  con KHÔNG tự chạy khi mount dưới FastAPI (Starlette Router.lifespan
-  chỉ chạy lifespan của app ngoài). ``app/main.py`` enter cả 2 manager
-  trong lifespan của FastAPI; không có bước này mọi request /mcp đều
-  lỗi "Task group is not initialized".
-- ``host="0.0.0.0"``: tắt DNS-rebinding protection tự bật cho localhost
-  (SDK chỉ bật khi host là 127.0.0.1/localhost/::1) — /mcp chạy sau
-  ingress với Host công khai, check đó sẽ chặn mọi Host khác localhost.
-- Rate limit (BLOCK-5, tran duyệt 2026-12-04): 60 request/phút/key
-  (bằng /v1), đếm theo ``key_id`` bằng ``app.rate_limit.limited``
-  (Redis ZSET ``rl:mcp:<key_id>``, Redis chết thì dict trong bộ nhớ
-  theo worker — y hệt /v1). Check SAU auth (request không xác thực
-  không đốt quota của key nào); vượt → 429 ``RATE_LIMITED``. Đếm MỌI
-  request POST qua /mcp đã xác thực (initialize/list_tools/tool call
-  đều tính 1) — stateless nên mỗi thao tác MCP là 1 HTTP request.
-"""
+"""MCP server `/mcp` — dispatcher 2 server theo role (plan §1)."""
 
 from __future__ import annotations
 

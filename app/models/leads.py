@@ -1,9 +1,4 @@
-"""ORM models — aggregate lead (leads, lead_otps, lead_consents).
-
-Map đúng db/awing_schema.sql (tên bảng, cột, kiểu, PK, nullable,
-default). Relationship chỉ thêm khi DDL có FK thật: lead_otps.lead_id,
-lead_consents.lead_id đều REFERENCES leads(id).
-"""
+"""ORM models — aggregate lead (leads, lead_otps, lead_consents)."""
 
 from __future__ import annotations
 

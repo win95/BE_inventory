@@ -1,11 +1,4 @@
-"""Tool role `user` — chỉ đọc bảng acm_* trong DATABASE_URL.
-
-Dùng lại ``app/repositories/acm_read_repo.py`` + ``app/data_api/queries.py``
-(đúng đường đọc /v1 đã có). KHÔNG gọi function ACM. Tier của key `user`
-= tương đương tier lead trên /v1: thấy ``views``, không thấy scope
-account-only (vd H3 res 8). Tool raise ``RuntimeError`` với message rõ
-ràng khi lỗi (MCP trả về kết quả isError, không 500 mù).
-"""
+"""Tool role `user` — chỉ đọc bảng acm_* trong DATABASE_URL."""
 
 from __future__ import annotations
 

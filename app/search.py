@@ -1,17 +1,4 @@
-"""Tìm kiếm (BE 18-20, SRCH-01/02/03) — trên FastAPI, KHÔNG Meilisearch
-(theo kiến trúc đã chốt 23/11/2026: search trên FastAPI thay Meilisearch,
-CRM queue bằng tác vụ nền thay BullMQ).
-
-Nguồn chỉ mục: nội dung công khai trên Strapi (single source of truth —
-cùng dữ liệu giả đã seed ở cms/scripts/seed-fake-content.js). Đọc qua
-REST, cache trong bộ nhớ 5 phút (STRAPI_URL trống hoặc Strapi không trả
-lời thì dùng chỉ mục dự phòng: 6 sản phẩm + 26 solution, dữ liệu tĩnh
-trong code — giống src/lib/products.ts của Frontend). Response luôn ghi
-rõ "source": "strapi" | "fallback".
-
-Khớp không dấu: gấp dấu tiếng Việt rồi so
-khớp mọi token của từ khóa trong tiêu đề + tóm tắt + tên.
-"""
+"""Tìm kiếm (BE 18-20, SRCH-01/02/03) — trên FastAPI, KHÔNG Meilisearch"""
 
 import logging
 import time

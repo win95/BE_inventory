@@ -1,13 +1,4 @@
-"""Ghi log truy cập + audit (R2-3, BE 41-42) — best-effort, không bao giờ
-làm hỏng request chính.
-
-- data_access_log: Data API ghi 1 dòng mỗi lần gọi thành công (cả lead và
-  user), key bằng email để lịch sử nối liền qua chuyển đổi.
-- document_views: ghi khi tải/xem tài liệu có gate.
-- identity_audit: chuyển đổi/link/xoá tài khoản (tách khỏi log truy cập).
-
-Mỗi hàm mở connection riêng, commit ngay, lỗi thì chỉ ghi log warning.
-"""
+"""Ghi log truy cập + audit (R2-3, BE 41-42) — best-effort, không bao giờ"""
 
 import json
 import logging
@@ -25,11 +16,7 @@ async def log_data_access(
     endpoint: str,
     filters: dict | None = None,
 ) -> None:
-    """Ghi 1 dòng lịch sử truy cập Data API. Guest (không email) thì bỏ qua.
-
-    BE 40c: không còn user_id (BE không lưu user) — lịch sử key bằng
-    email + lead_id.
-    """
+    """Ghi 1 dòng lịch sử truy cập Data API. Guest (không email) thì bỏ qua."""
     if not email:
         return
     try:

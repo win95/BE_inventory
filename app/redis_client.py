@@ -1,29 +1,4 @@
-"""Client Redis dùng chung cho BE (Keycloak cache, rate limit, Data API cache).
-
-Phase 2B: ``redis.asyncio`` — mọi thao tác I/O là ``async def`` (gọi
-sync cũ sẽ chặn event loop). Interface giữ nguyên tên/chữ ký trừ
-``async``: caller ``await rget/rset/rdelete/delete_by_prefix/
-count_by_prefix``; các helper thuần (``key/enabled/available/
-note_failure/warn_throttled/set_test_client``) vẫn sync.
-
-- REDIS_URL rỗng (không đặt) → Redis TẮT: mọi thao tác trả None/False,
-  caller dùng fallback trong bộ nhớ (hành vi như trước khi có Redis).
-- Redis chết → fail-open: thao tác trả None/False + log warning (giới
-  hạn 1 dòng/60s/loại thao tác để không spam log), KHÔNG raise.
-  Circuit breaker 10s: sau 1 lỗi, 10s tiếp theo bỏ qua luôn không thử
-  kết nối (tránh mỗi request trả 0.5s timeout kết nối khi Redis chết).
-- Key prefix `awing:be:` gắn ở đây — caller truyền key ngắn
-  (vd `kcuser:<sub>`, `rl:<key>`, `data:<cache-key>`).
-- Test inject client giả qua `set_test_client()` (stub dict async,
-  không cần server thật). Client giả được trả về bất kể REDIS_URL.
-  Stub phải có API async tương thích ``redis.asyncio``: ``get/set/
-  delete`` awaitable, ``scan_iter`` async generator, ``pipeline``
-  trả object có ``execute()`` awaitable.
-
-Redis này là service `redis-be` MỚI trong docker-compose.yml (repo FE),
-KHÁC Redis `redis` của FE (Next Data Cache, allkeys-lru): redis-be chạy
-`noeviction` vì giữ dữ liệu session/thu hồi, không được xoá.
-"""
+"""Client Redis dùng chung cho BE (Keycloak cache, rate limit, Data API cache)."""
 
 import logging
 import time
@@ -116,8 +91,7 @@ def _full_key(key: str) -> str:
 
 
 def key(name: str) -> str:
-    """Key đầy đủ với prefix `awing:be:` (cho caller dùng raw client —
-    sorted-set rate limit — vì các helper rget/rset đã tự thêm prefix)."""
+    """Key đầy đủ với prefix `awing:be:` (cho caller dùng raw client —"""
     return _full_key(name)
 
 
@@ -137,12 +111,7 @@ def warn_throttled(kind: str, message: str, *args) -> None:
 
 
 async def rget_status(key: str) -> tuple[bool, str | None]:
-    """GET có trạng thái: (ok, value).
-
-    ok=True nghĩa là Redis trả lời được (value None = miss THẬT — caller
-    KHÔNG được đọc fallback bộ nhớ, vì fallback có thể còn bản cũ mà
-    worker khác đã invalidate). ok=False khi Redis tắt/circuit mở/lỗi →
-    caller dùng fallback bộ nhớ."""
+    """GET có trạng thái: (ok, value)."""
     if not _available():
         return False, None
     try:
@@ -164,10 +133,7 @@ async def rget(key: str):
 async def rset(
     key: str, value: str, ttl: int | None = None, force: bool = False
 ) -> bool:
-    """SET key (str), TTL giây (None = không hết hạn). False khi tắt/lỗi.
-
-    ``force=True`` bỏ qua circuit breaker 10s (vẫn cần Redis được bật) —
-    dùng cho thao tác hiếm và quan trọng như đổi generation cache."""
+    """SET key (str), TTL giây (None = không hết hạn). False khi tắt/lỗi."""
     if not (_available() or (force and enabled())):
         return False
     try:
@@ -233,14 +199,7 @@ async def count_by_prefix(prefix: str) -> int:
 async def delete_by_prefix_except(
     prefix: str, keep_prefixes: tuple[str, ...] = (), force: bool = False
 ) -> tuple[bool, int]:
-    """Xoá key theo ``prefix`` NHƯNG giữ key bắt đầu bằng ``keep_prefixes``.
-
-    SCAN (không KEYS) + UNLINK theo lô 500 (không có UNLINK thì DEL).
-    Chỉ chạm key khớp ``awing:be:<prefix>*`` — Redis dùng chung với họ key
-    khác (Keycloak cache, rate limit...) nên không bao giờ FLUSHDB.
-    Trả ``(ok, số key đã xoá)``; ok=False khi Redis tắt/lỗi (caller log
-    warning, không raise). ``force=True`` bỏ qua circuit breaker 10s.
-    """
+    """Xoá key theo ``prefix`` NHƯNG giữ key bắt đầu bằng ``keep_prefixes``."""
     if not (_available() or (force and enabled())):
         return False, 0
     deleted = 0

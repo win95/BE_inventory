@@ -1,27 +1,4 @@
-"""Đồng bộ ACM -> App DB (Phase 1.5, D-SYNC-01..05).
-
-ACM (ACMBASE_URL) chỉ có function ``reporting.*`` — không có bảng. Mỗi lần
-chạy, worker gọi 7 function qua tầng ``app/repositories/acm_functions.py``
-(đã typed I/O) rồi upsert vào 8 bảng ``acm_*`` trên DATABASE_URL; /v1 chỉ
-đọc DATABASE_URL nên ACM chết API vẫn phục vụ dữ liệu đã sync.
-
-Luồng 1 lần chạy (``run_sync_once``):
-lock advisory -> gọi function -> upsert từng function trong 1 transaction
-riêng -> ghi 1 dòng ``acm_sync_runs`` -> nhả lock. Hỏng function nào thì
-chỉ function đó không ghi (run ``partial``), các bảng khác vẫn xong; lỗi
-trên session ACM thì rollback session đó trước khi gọi function tiếp theo
-(không rollback thì mọi câu sau đều lỗi "transaction is aborted").
-
-Lock giữ trên 1 session RIÊNG, không bao giờ commit trong suốt lần sync:
-``AsyncSession`` trả connection về pool sau mỗi ``commit`` — nếu lock nằm
-trên session upsert thì sau commit đầu tiên lock tuột khỏi connection
-đang giữ (rò sang connection khác trong pool, lần sync sau checkout
-đúng connection đó sẽ thấy lock "đã giữ" và chạy chồng). Session lock
-giữ transaction mở suốt lần chạy nên connection không bao giờ về pool.
-
-Không bao giờ write vào ACM: session ACM chỉ SELECT function; mọi upsert
-+ dòng run đều qua session app DB.
-"""
+"""Đồng bộ ACM -> App DB (Phase 1.5, D-SYNC-01..05)."""
 
 from __future__ import annotations
 
@@ -58,19 +35,14 @@ _FIRST_RUN_DELAY_SECONDS = 60
 
 
 def _blank(value: str | None) -> str:
-    """NULL phía function -> '' (khóa chính không chứa NULL; API map ''
-    lại thành NULL khi trả về — xem ghi chú trong db/awing_schema.sql)."""
+    """NULL phía function -> '' (khóa chính không chứa NULL; API map ''"""
     return value if value is not None else ""
 
 
 async def _upsert(
     session: AsyncSession, model, rows: list[dict], pk_cols: tuple[str, ...]
 ) -> int:
-    """Upsert 1 lô vào bảng app DB, 1 transaction riêng (commit ở đây).
-
-    ``synced_at`` để DB default lo lúc INSERT; lúc UPDATE thì refresh
-    bằng ``current_timestamp()`` để biết dòng được sync lại khi nào.
-    """
+    """Upsert 1 lô vào bảng app DB, 1 transaction riêng (commit ở đây)."""
     if not rows:
         return 0
     stmt = pg_insert(model).values(rows)
@@ -88,8 +60,7 @@ async def _upsert(
 
 
 async def _invalidate_data_cache() -> None:
-    """Xoá cache /v1 sau khi sync đã ghi dòng (mọi đường: worker, lần chạy
-    lúc khởi động, CLI). Không bao giờ làm sync fail — lỗi chỉ log."""
+    """Xoá cache /v1 sau khi sync đã ghi dòng (mọi đường: worker, lần chạy"""
     try:
         from ..data_api import cache
 
@@ -105,15 +76,7 @@ async def _invalidate_data_cache() -> None:
 async def run_sync_once(
     days: int | None = None, windows: tuple[int, ...] | None = None
 ) -> dict:
-    """Chạy 1 lần đồng bộ ACM -> App DB.
-
-    ``days``: số ngày gần nhất cần sync (mặc định ``ACM_SYNC_DAYS``);
-    ``windows``: các cửa sổ KPI/top-partners (mặc định ``ACM_SYNC_WINDOWS``).
-    Trả ``{status, functions_called, rows_written, error}`` — status là
-    ``ok`` / ``partial`` (có function hỏng) / ``failed`` (không function
-    nào xong) / ``skipped`` (không lấy được lock, hoặc ACMBASE_URL chưa set
-    thì không ghi dòng run nào).
-    """
+    """Chạy 1 lần đồng bộ ACM -> App DB."""
     n_days = config.ACM_SYNC_DAYS if days is None else max(1, days)
     win_days = config.ACM_SYNC_WINDOWS if windows is None else tuple(windows)
     if db.acm_is_fallback():
@@ -458,9 +421,7 @@ async def run_sync_once(
 
 
 class AcmSyncWorker:
-    """Worker đồng bộ ACM (cùng mẫu ExportWorker): lần đầu chạy 60s sau
-    start, sau đó mỗi ``ACM_SYNC_INTERVAL_SECONDS``; mỗi kỳ lỗi thì log
-    chứ không chết worker."""
+    """Worker đồng bộ ACM (cùng mẫu ExportWorker): lần đầu chạy 60s sau"""
 
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None

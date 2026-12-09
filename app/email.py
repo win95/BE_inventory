@@ -1,13 +1,4 @@
-"""Gửi email (BE 13) — hiện GIẢ LẬP theo quyết định fake API/data của tran
-(23/11/2026, cho R1): chưa chốt nhà cung cấp (SES/SendGrid — quyết định
-#4), nên hàm chỉ ghi log đầy đủ nội dung email và trả True, KHÔNG gửi thật.
-Khi chốt provider, thay thân hàm _send bằng client thật (giữ nguyên tên
-hàm + chữ ký) — Frontend và router không đổi.
-
-KHÔNG BAO GIỜ ghi mã OTP vào log ở nơi khác ngoài hàm này (log giả lập
-cần mã để kiểm thử end-to-end khi chưa có email thật — xem ghi chú trong
-_send: mã chỉ xuất hiện trong log fake, provider thật không log body).
-"""
+"""Gửi email (BE 13) — hiện GIẢ LẬP theo quyết định fake API/data của tran"""
 
 import logging
 

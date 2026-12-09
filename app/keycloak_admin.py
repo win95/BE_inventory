@@ -1,35 +1,4 @@
-"""Keycloak Admin API client (BE 40c) — BE không lưu user nữa.
-
-Keycloak làm hết phần identity; khi BE cần đọc/tạo/sửa/xoá tài khoản thì
-gọi sang Admin API bằng client dịch vụ `awing-be` (client-credentials,
-service account). Mật khẩu nằm ở Keycloak, BE không hash gì cả.
-
-- Admin token lấy bằng client-credentials, cache trên Redis (key
-  `kc-admin-token`, tới gần hết hạn trừ 30s biên) + fallback trong bộ
-  nhớ khi Redis tắt/chết (xem app/kc_cache.py) — chia sẻ giữa các worker,
-  không còn cache riêng từng process.
-- Profile user (`get_user`, `get_roles`) cache-aside trên Redis (key
-  `kcuser:<sub>`, TTL KC_USER_CACHE_TTL_SECONDS = 120s mặc định) — đọc
-  lại từ Keycloak khi miss; mọi hàm ghi (tạo/đặt mật khẩu/xác thực email/
-  cập nhật hồ sơ/xoá) invalidate profile SAU khi Keycloak thành công.
-  Redis chết/tắt → gọi thẳng Keycloak (fail-open), không 503.
-- Keycloak chưa cấu hình (thiếu URL/realm/client/secret) hoặc gọi lỗi
-  (mạng, 5xx, 4xx khác) → `KeycloakUnavailable`; router đổi thành 503
-  `KEYCLOAK_UNAVAILABLE`, không 500 mù, không lộ chi tiết lỗi.
-  Riêng 400 (dữ liệu gửi lên sai, vd mật khẩu vi phạm passwordPolicy)
-  → `KeycloakValidationError`, router trả 400 (Minor 7).
-- `httpx.AsyncClient(trust_env=False)`: bỏ qua biến proxy của host. Biến
-  no_proxy mặc định trên một số máy chứa IPv6 dạng [::1] làm httpx lỗi
-  `InvalidURL: Invalid port: ':1]'` khi gọi Keycloak local — BE gọi
-  thẳng Keycloak, không cần proxy (xem ~/TOOLS.md).
-
-Hồ sơ (phone/company/industry/brand/regions) lưu ở Keycloak user
-attributes: `attributes` là dict key → list[str]; regions là attribute
-đa trị (một phần tử / khu vực). Tên đầy đủ lưu ở `firstName`.
-`account_type` KHÔNG lưu ở Keycloak attributes — nó suy từ role lúc
-login/callback: có role realm `customer` → customer, không thì prospect
-(xem `account_type_from_userinfo`).
-"""
+"""Keycloak Admin API client (BE 40c) — BE không lưu user nữa."""
 
 import asyncio
 import logging
@@ -127,11 +96,7 @@ async def reset_token_cache() -> None:
 
 
 async def get_admin_token(client: httpx.AsyncClient | None = None) -> str:
-    """Admin token (client-credentials, client dịch vụ awing-be).
-
-    Cache tới gần hết hạn rồi lấy lại. Client tự truyền vào thì dùng
-    client đó (test); không thì mở client mới.
-    """
+    """Admin token (client-credentials, client dịch vụ awing-be)."""
     if not _admin_configured():
         raise KeycloakUnavailable(
             "Keycloak Admin API chưa cấu hình: thiếu KEYCLOAK_URL, "
@@ -188,9 +153,7 @@ def _users_url(user_id: str | None = None) -> str:
 
 
 def _handle_error(resp: httpx.Response, what: str) -> None:
-    """4xx/5xx từ Admin API → KeycloakUnavailable (không lộ chi tiết),
-    trừ 400 → KeycloakValidationError (lỗi dữ liệu gửi lên, vd mật khẩu
-    vi phạm passwordPolicy — router trả 400, BE 40c fix Minor 7)."""
+    """4xx/5xx từ Admin API → KeycloakUnavailable (không lộ chi tiết),"""
     if resp.status_code == 404:
         return  # caller tự coi là "không có"
     if resp.status_code == 409:
@@ -213,10 +176,7 @@ def _handle_error(resp: httpx.Response, what: str) -> None:
 
 
 async def get_user_by_email(email: str, client: httpx.AsyncClient | None = None) -> dict | None:
-    """Tìm user Keycloak theo email (username = email). Không có → None.
-
-    Tìm thấy thì nạp profile vào cache theo sub (write-through) để lần
-    đọc sau theo sub không phải gọi Keycloak nữa."""
+    """Tìm user Keycloak theo email (username = email). Không có → None."""
     email_norm = (email or "").strip().lower()
     own_client = client is None
     client = client or _get_http_client()
@@ -255,12 +215,7 @@ async def get_user_by_email(email: str, client: httpx.AsyncClient | None = None)
 async def get_user(
     user_id: str, client: httpx.AsyncClient | None = None, *, use_cache: bool = True
 ) -> dict | None:
-    """Đọc 1 user theo Keycloak sub (UUID). Không có → None.
-
-    Cache-aside trên Redis (TTL KC_USER_CACHE_TTL_SECONDS, mặc định
-    120s): hit thì không gọi Keycloak — GET /v1/me nhờ đó không gọi KC
-    mỗi lần. `use_cache=False` dùng cho lần đọc lại ngay sau ghi (đọc
-    mới, không ăn bản cũ)."""
+    """Đọc 1 user theo Keycloak sub (UUID). Không có → None."""
     if use_cache:
         cached = await kc_cache.get_profile(user_id)
         if cached is not None:
@@ -298,14 +253,7 @@ async def create_user(
     attributes: dict | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> dict:
-    """Tạo user Keycloak: username = email, enabled, emailVerified theo
-    tham số, mật khẩu (nếu có) với `temporary: false` và KHÔNG gắn
-    required action nào — mật khẩu ngẫu nhiên pipeline gửi qua email vẫn
-    dùng được ngay cả khi user không click link kích hoạt.
-
-    Trùng email (409) → trả user đã có (caller coi là link, không tạo).
-    Trả representation đầy đủ của user vừa tạo (đọc lại sau 201).
-    """
+    """Tạo user Keycloak: username = email, enabled, emailVerified theo"""
     email_norm = (email or "").strip().lower()
     rep: dict = {
         "username": email_norm,
@@ -367,10 +315,7 @@ async def create_user(
 async def set_password(
     user_id: str, new_password: str, client: httpx.AsyncClient | None = None
 ) -> None:
-    """Đặt mật khẩu mới (reset-password, temporary=false).
-
-    Thành công thì invalidate profile đã cache (mật khẩu không nằm trong
-    profile, nhưng xoá cache để lần đọc sau không ăn bản cũ)."""
+    """Đặt mật khẩu mới (reset-password, temporary=false)."""
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -399,11 +344,7 @@ async def set_password(
 async def set_email_verified(
     user_id: str, verified: bool = True, client: httpx.AsyncClient | None = None
 ) -> None:
-    """Lật cờ emailVerified (PUT partial — Keycloak merge các trường đã gửi).
-
-    Thành công thì invalidate profile đã cache — resend-activation đọc
-    `emailVerified` từ profile, ăn bản cũ sẽ gửi lại email cho user đã
-    kích hoạt rồi."""
+    """Lật cờ emailVerified (PUT partial — Keycloak merge các trường đã gửi)."""
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -435,14 +376,7 @@ async def update_user_attributes(
     name: str | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> dict:
-    """Cập nhật hồ sơ: đọc user hiện tại, merge attributes (key mới ghi
-    đè, key cũ giữ nguyên), PUT lại. Trả representation mới.
-
-    BE 40c fix (Minor 12): read-modify-write được khoá theo user
-    (1 lock / sub, in-process — deployment hiện tại 1 worker) để 2
-    PATCH đồng thời không đọc cùng 1 bản rồi ghi đè mất attributes của
-    nhau.
-    """
+    """Cập nhật hồ sơ: đọc user hiện tại, merge attributes (key mới ghi"""
     lock = await _user_lock(user_id)
     async with lock:
         return await _update_user_attributes_locked(user_id, attributes, name, client)
@@ -500,9 +434,7 @@ async def _update_user_attributes_locked(
 
 
 async def delete_user(user_id: str, client: httpx.AsyncClient | None = None) -> None:
-    """Xoá user Keycloak. Đã xoá rồi (404) thì coi như xong.
-
-    Xoá xong thì invalidate profile đã cache (không để bản cũ sống tiếp)."""
+    """Xoá user Keycloak. Đã xoá rồi (404) thì coi như xong."""
     own_client = client is None
     client = client or _get_http_client()
     try:
@@ -525,14 +457,7 @@ async def delete_user(user_id: str, client: httpx.AsyncClient | None = None) -> 
 
 
 async def get_roles(user_id: str, client: httpx.AsyncClient | None = None) -> list[str]:
-    """Role realm của user (để suy account_type).
-
-    Cache-aside trên Redis (cùng TTL với profile, invalidate chung khi
-    profile bị xoá).
-
-    Không có role → []. User không tồn tại (404) → []. Lỗi khác (mạng,
-    5xx, chưa cấu hình) → raise KeycloakUnavailable — caller KHÔNG được
-    mặc định "prospect" (fail-closed, Minor 2)."""
+    """Role realm của user (để suy account_type)."""
     cached = await kc_cache.get_roles(user_id)
     if cached is not None:
         return cached
@@ -565,8 +490,7 @@ def account_type_from_roles(roles: list[str] | None) -> str:
 
 
 def account_type_from_userinfo(userinfo: dict) -> str:
-    """Đọc roles từ userinfo lúc login/callback: `realm_access.roles`
-    (chuẩn OIDC Keycloak) hoặc `roles` top-level (một số cấu hình)."""
+    """Đọc roles từ userinfo lúc login/callback: `realm_access.roles`"""
     roles: list[str] = []
     realm_access = userinfo.get("realm_access") or {}
     if isinstance(realm_access, dict):

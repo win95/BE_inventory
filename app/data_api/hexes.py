@@ -1,14 +1,4 @@
-"""H3 res 7/8 + gộp ngưỡng (BE 28, Docs §6.4).
-
-- Ô H3 lấy từ centroid tỉnh (file DỮ LIỆU scripts/data/province_centroids.csv
-  — tọa độ xấp xỉ công khai, chỉ để sinh ô mô phỏng; tọa độ KHÔNG BAO GIỜ
-  được lưu vào fact_hex hay trả ra API).
-- Mỗi tỉnh: 1 ô trung tâm res 7 + vòng 1 (7 ô); res 8 = 7 ô con của mỗi ô
-  res 7 (49 ô). Số liệu chia theo trọng số cố định (trung tâm 40%, vòng
-  10% mỗi ô) — xác định, không ngẫu nhiên theo lần chạy.
-- Gộp ngưỡng: ô nào < 5 điểm HOẶC < 1.000 lượt thì gộp vào "Khác"
-  (apply_threshold) — áp cho cả hexes lẫn breakdown.
-"""
+"""H3 res 7/8 + gộp ngưỡng (BE 28, Docs §6.4)."""
 
 from ..services import seed as seed_service
 
@@ -70,12 +60,7 @@ def cells_for_province(province: str, res: int) -> list[tuple[str, float]]:
 def apply_threshold(
     rows: list[dict], min_venues: int, min_connections: int
 ) -> tuple[list[dict], dict]:
-    """Gộp ngưỡng (Docs §6.4): dòng nào venues < min_venues HOẶC
-    connections < min_connections thì gộp vào một dòng "other" duy nhất.
-
-    Trả (rows_giữ_lại, other={connections, venues, grouped}).
-    Dòng "other" không mang tọa độ/khóa chi tiết — chỉ có tổng.
-    """
+    """Gộp ngưỡng (Docs §6.4): dòng nào venues < min_venues HOẶC"""
     kept: list[dict] = []
     other = {"connections": 0, "venues": 0, "grouped": 0}
     for row in rows:
@@ -89,8 +74,7 @@ def apply_threshold(
 
 
 def cell_center_in_bbox(h3_index: str, bbox: tuple[float, float, float, float]) -> bool:
-    """Ô có tâm nằm trong bbox (minLng, minLat, maxLng, maxLat) không?
-    Chỉ dùng để LỌC ở server — tâm ô không bao giờ trả ra ngoài."""
+    """Ô có tâm nằm trong bbox (minLng, minLat, maxLng, maxLat) không?"""
     _require_h3()
     lat, lng = h3.cell_to_latlng(h3_index)
     min_lng, min_lat, max_lng, max_lat = bbox

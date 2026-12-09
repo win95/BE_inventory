@@ -1,21 +1,4 @@
-"""Repository — saved_views.
-
-Câu SQL gốc (routers/me.py:390-396, 430, 441, 460-461, 645, 840):
-- list_by_email: `SELECT * FROM saved_views WHERE email = ? ORDER BY
-  updated_at DESC, id DESC LIMIT ? OFFSET ?` (D12, cặp SELECT/COUNT).
-- count_by_email: `SELECT COUNT(*) AS n FROM saved_views WHERE
-  email = ?`.
-- create: `INSERT INTO saved_views (email, lead_id, name, filters_json)
-  VALUES (?, ?, ?, ?)` (me.py:430).
-- get_by_id: `SELECT * FROM saved_views WHERE id = ?` (me.py:441,
-  đọc lại row vừa tạo).
-- delete_by_id_and_email: `DELETE FROM saved_views WHERE id = ? AND
-  email = ?` (me.py:460-461).
-- list_for_export: `SELECT name, filters_json, created_at FROM
-  saved_views WHERE email = ? LIMIT ?` (me.py:645).
-- delete_by_email: `DELETE FROM saved_views WHERE email = ?`
-  (me.py:840, DELETE).
-"""
+"""Repository — saved_views."""
 
 from __future__ import annotations
 

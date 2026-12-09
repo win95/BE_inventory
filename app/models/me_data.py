@@ -1,11 +1,4 @@
-"""ORM models — dữ liệu tài khoản /v1/me (grants, views, log, consents).
-
-Map đúng db/awing_schema.sql (unlock_grants, saved_views,
-data_access_log, document_views, consents, identity_audit).
-Relationship chỉ khi DDL có FK thật: unlock_grants.lead_id,
-saved_views.lead_id, data_access_log.lead_id, document_views.lead_id
-đều REFERENCES leads(id); consents và identity_audit không có FK.
-"""
+"""ORM models — dữ liệu tài khoản /v1/me (grants, views, log, consents)."""
 
 from __future__ import annotations
 

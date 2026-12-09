@@ -1,8 +1,4 @@
-"""Tài liệu đã xem — GET /v1/me/documents (tách từ routers/me.py).
-
-Luôn rỗng trong thực tế vì `document_views` không bao giờ được ghi
-(writer `log_document_view` 0 caller) — giữ nguyên hành vi.
-"""
+"""Tài liệu đã xem — GET /v1/me/documents (tách từ routers/me.py)."""
 
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession

@@ -1,19 +1,4 @@
-"""Repository — data_labels (nhãn hiển thị dim/code).
-
-Câu SQL gốc (data_api/labels.py:56-71, 137-138, 149-150):
-- seed_label: `INSERT OR IGNORE INTO data_labels (dim, code, label_vi,
-  label_en) VALUES (?, ?, ?, ?)` — hiệu lực sau compat là
-  ON CONFLICT (dim, code) DO NOTHING; repo dùng on_conflict_do_nothing().
-- get_label: `SELECT {col} FROM data_labels WHERE dim = ? AND code = ?`
-  (labels.py:137-138) — f-string cột theo locale (D-10): repo chọn cột
-  bằng Core getattr(DataLabel, "label_vi" | "label_en") với whitelist
-  2 giá trị, không còn interpolation vào SQL.
-- list_for_dim: `SELECT code, {col} FROM data_labels WHERE dim = ?
-  ORDER BY code` (labels.py:149-150) — cùng cách chọn cột.
-- list_province_labels: phần `SELECT code, label_vi FROM data_labels
-  WHERE dim = 'province'` trong resolve_province (labels.py:177-178),
-  phục vụ provinces.resolve_province.
-"""
+"""Repository — data_labels (nhãn hiển thị dim/code)."""
 
 from __future__ import annotations
 

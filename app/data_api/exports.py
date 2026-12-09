@@ -1,18 +1,4 @@
-"""Job xuất file (BE 37-38, LEAD-03 / RES-03).
-
-- POST /v1/exports tạo job nền (background worker trong tiến trình — cùng
-  mẫu CrmWorker, không BullMQ/Redis — D-R2-06).
-- Nội dung file LỌC THEO TẦNG Ở SERVER: worker chạy lại đúng hàm query
-  của /v1/* với identity của chủ job (không đọc thẳng fact) — query nay
-  đọc bảng acm_* (Phase 1.5 rewire), cùng luật metric/chiều như endpoint
-  (metric/chiều không có nguồn -> file chỉ có header + note trong tiêu đề).
-- Hạn mức ngày kiểm tra ở server (ma trận §6.3: Lead 3/ngày, Tài khoản 5/ngày).
-- Link tải có chữ ký HMAC + hết hạn 7 ngày (BE 38 — dùng chung cho cả
-  'data' lẫn 'report'). Email GIẢ LẬP như R1 (ghi log [FAKE EMAIL]).
-- Ghi job ở app DB (DATABASE_URL) — không bao giờ write vào ACM
-  (tran chốt 23:25); job `processing` ở app DB, query nội dung đọc bảng
-  acm_* đã đồng bộ trong DATABASE_URL (Phase 1.5 rewire).
-"""
+"""Job xuất file (BE 37-38, LEAD-03 / RES-03)."""
 
 import asyncio
 import base64
@@ -106,10 +92,7 @@ async def create_job(
 
 
 def job_public(row: dict) -> dict:
-    """Row job (dict repo, hoặc PgRow dict-like từ router) -> body public.
-
-    Không trả params_json/owner_key/email/file_path.
-    """
+    """Row job (dict repo, hoặc PgRow dict-like từ router) -> body public."""
     return {
         "job_id": row["id"],
         "kind": row["kind"],

@@ -1,23 +1,4 @@
-"""Repository — lead_otps.
-
-Câu SQL gốc (app/otp.py, 7 sites):
-- invalidate_unused: `UPDATE lead_otps SET used = 1 WHERE lead_id = ?
-  AND used = 0` (otp.py:39-44).
-- create: `INSERT INTO lead_otps (lead_id, code_hash, expires_at)
-  VALUES (?, ?, ?)` (otp.py:42-44).
-- latest_unused: `SELECT * FROM lead_otps WHERE lead_id = ? AND used = 0
-  ORDER BY id DESC LIMIT 1` (otp.py:54-55).
-- bump_attempts: `UPDATE lead_otps SET attempts = ? WHERE id = ?`
-  (otp.py:66-68).
-- mark_used: `UPDATE lead_otps SET used = 1 WHERE id = ?` (otp.py:70).
-- last_created_at: `SELECT created_at FROM lead_otps WHERE lead_id = ?
-  ORDER BY id DESC LIMIT 1` (otp.py:78-79).
-- count_today: `SELECT COUNT(*) AS n FROM lead_otps WHERE lead_id = ?
-  AND date(created_at) = date('now')` (otp.py:93-95, D14).
-
-Logic verify (khóa 5 lần sai, hết hạn, so hash) ở lại service otp.py
-(wave 2A); repo chỉ cung cấp primitive đọc/ghi.
-"""
+"""Repository — lead_otps."""
 
 from __future__ import annotations
 

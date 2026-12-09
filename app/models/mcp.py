@@ -1,10 +1,4 @@
-"""ORM model — khóa MCP API (MCP server /mcp, 2026-12-04).
-
-Bảng ``mcp_api_keys`` (db/awing_schema.sql): chỉ lưu ``key_id`` (jti trong
-JWT), KHÔNG lưu plaintext key. Key trả về 1 lần duy nhất lúc generate
-(xem app/services/mcp_keys.py). Thu hồi = set ``revoked_at`` (soft revoke,
-giữ audit), không xóa row.
-"""
+"""ORM model — khóa MCP API (MCP server /mcp, 2026-12-04)."""
 
 import datetime
 import uuid

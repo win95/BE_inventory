@@ -29,7 +29,7 @@ async def list_ad_formats(session: AsyncSession):
 
 
 async def venue_type_exists(session: AsyncSession, venue_type: str) -> bool:
-    """Loại địa điểm có trong bảng dim không (params.normalize_venue_type)."""
+    """Gọi từ: app/data_api/params.py::normalize_venue_type"""
     return (
         (await session.execute(
             select(VenueType.type).where(VenueType.type == venue_type)

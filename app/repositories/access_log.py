@@ -1,25 +1,4 @@
-"""Repository — data_access_log + identity_audit.
-
-Câu SQL gốc (app/access_log.py:37-86 qua _insert f-string, D-10;
-routers/me.py:482-488, 650, 841):
-- insert: `INSERT INTO data_access_log (email, lead_id, endpoint,
-  filters_json) VALUES (?, ?, ?, ?)` — repo thay f-string `_insert`
-  bằng Core insert theo bảng cố định (bảng/cột không còn do caller
-  truyền).
-- insert_audit: `INSERT INTO identity_audit (actor_email, action,
-  detail_json) VALUES (?, ?, ?)` (access_log.py:77-86) — bảng chỉ
-  ghi, không đọc (caller: accounts.py:205, accounts_service.py:356,
-  367, me.py:891). Cùng nằm ở module này vì cùng nguồn _insert cũ.
-- list_by_email: `SELECT endpoint, filters_json, viewed_at FROM
-  data_access_log WHERE email = ? ORDER BY viewed_at DESC, id DESC
-  LIMIT ? OFFSET ?` (D12).
-- count_by_email: `SELECT COUNT(*) AS n FROM data_access_log WHERE
-  email = ?`.
-- list_for_export: `SELECT endpoint, filters_json, viewed_at FROM
-  data_access_log WHERE email = ? ORDER BY viewed_at DESC LIMIT ?`.
-- delete_by_email: `DELETE FROM data_access_log WHERE email = ?`
-  (me.py:841, DELETE).
-"""
+"""Repository — data_access_log + identity_audit."""
 
 from __future__ import annotations
 

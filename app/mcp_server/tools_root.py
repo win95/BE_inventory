@@ -1,17 +1,4 @@
-"""Tool role `root` — tất cả tool `user` + 7 tool gọi TRỰC TIẾP function ACM.
-
-Dùng lại ``app/repositories/acm_functions.py`` (Params/Row Pydantic đã có;
-``text()`` + bind params là ngoại lệ D-1.5-01). Session ACM qua
-``db.connect_acm()`` (read-only). Tham số y hệt function gốc, trả đúng
-Row model (serialize sang dict).
-
-- `root` là truy cập TRỰC TIẾP, KHÔNG qua tier /v1 (không qua
-  check_metric/403 của /v1) — đó chính là định nghĩa của mức này.
-  Vẫn read-only (function đều STABLE, session ACM read-only).
-- ACMBASE_URL chưa set → fallback dùng app engine (hành vi hiện tại):
-  function ``reporting.*`` không tồn tại trên app DB → tool raise lỗi
-  rõ ràng (không 500 mù).
-"""
+"""Tool role `root` — tất cả tool `user` + 7 tool gọi TRỰC TIẾP function ACM."""
 
 from __future__ import annotations
 

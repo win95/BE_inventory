@@ -1,28 +1,4 @@
-"""Tự áp schema lúc boot — ``python -m app.migrate`` chạy tay cùng logic.
-
-Vấn đề cũ: ``db/awing_schema.sql`` chỉ được nạp bởi initdb của Postgres
-(lần đầu, khi volume trống) nên cột/bảng thêm SAU đó (vd
-``mcp_api_keys.expires_at``) không bao giờ tới DB đã tồn tại → 500 khi
-query. Giờ BE tự áp file này mỗi lần khởi động (``db.init_db``), trước
-seed và trước mọi worker.
-
-Cách làm:
-- File toàn câu lệnh idempotent (``CREATE ... IF NOT EXISTS``,
-  ``ADD COLUMN IF NOT EXISTS``) nên chạy lại mỗi boot là no-op an toàn.
-- Gửi nguyên file bằng simple-query của asyncpg: nhiều câu lệnh trong 1
-  implicit transaction — lỗi giữa chừng thì rollback hết, không để schema
-  dở dang.
-- Advisory lock (session) giữ suốt lúc áp, nên nhiều replica khởi động
-  cùng lúc sẽ xếp hàng thay vì đua nhau; replica sau thấy no-op.
-- Connection riêng (NullPool, dispose xong): ``SET search_path`` trong
-  file không rò sang connection pool của app.
-- Lỗi -> raise ``MigrationError``: BE không lên (CrashLoop, log rõ) thay
-  vì chạy tiếp rồi trả 500 ở từng request.
-
-``DB_AUTO_MIGRATE=false`` tắt bước này (khi DDL do nền tảng áp tay và role
-của BE không phải owner bảng). Cần quyền: owner các bảng (``ALTER TABLE``
-đòi owner kể cả khi cột đã có) + CREATE trên DB cho lần đầu tạo schema.
-"""
+"""Tự áp schema lúc boot — ``python -m app.migrate`` chạy tay cùng logic."""
 
 from __future__ import annotations
 
@@ -76,10 +52,7 @@ async def _snapshot(conn) -> set[tuple[str, str]]:
 
 
 async def apply_schema(*, schema_file: Path | None = None) -> dict:
-    """Áp ``db/awing_schema.sql``. Trả ``{status, added, seconds}``.
-
-    status: ``skipped`` (DB_AUTO_MIGRATE=false), ``unchanged``, ``applied``.
-    """
+    """Áp ``db/awing_schema.sql``. Trả ``{status, added, seconds}``."""
     if not config.DB_AUTO_MIGRATE:
         logger.info("Schema migrate: DB_AUTO_MIGRATE=false — bỏ qua.")
         return {"status": "skipped", "added": [], "seconds": 0.0}

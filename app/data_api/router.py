@@ -1,16 +1,4 @@
-"""Router Data API /v1/* (BE 31-38, Docs §8.3).
-
-Thứ tự xử lý bắt buộc ở mọi endpoint (khung §0.2):
-1. Xác thực tầng từ token ở server (dependencies/auth.py: resolve_identity) — 401 khi
-   token sai; không header = guest. KHÔNG có param `tier=` nào được tin.
-2. Rate limit theo danh tính (khách theo IP, lead theo lead_id, tài khoản
-   theo email) — 429.
-3. Kiểm tra quyền ở server TRƯỚC KHI truy vấn (permissions/data.py: check_*) — 403 + log.
-4. Cache trong tiến trình (GET) rồi mới truy vấn.
-
-Định dạng lỗi thống nhất như toàn backend:
-{"error": {"code": "...", "message": "..."}}.
-"""
+"""Router Data API /v1/* (BE 31-38, Docs §8.3)."""
 
 import logging
 from pathlib import Path
@@ -64,10 +52,7 @@ async def _rate_limit(request: Request, identity: Identity) -> JSONResponse | No
 
 
 async def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
-    """Ghi lịch sử truy cập Data API (BE 41) — chỉ lead/user có email.
-    Endpoint lưu dạng đường dẫn (/v1/snapshot) cho lịch sử đọc được;
-    tên nội bộ ("snapshot") chỉ dùng làm cache key, không đổi.
-    Best-effort: lỗi ghi log không được làm hỏng response."""
+    """Ghi lịch sử truy cập Data API (BE 41) — chỉ lead/user có email."""
     if identity.tier in ("lead", "account") and identity.email:
         path = endpoint if endpoint.startswith("/") else f"/v1/{endpoint}"
         await access_log.log_data_access(
@@ -76,9 +61,7 @@ async def _log_access(identity: Identity, endpoint: str, params: dict) -> None:
 
 
 def _cache_scope(identity: Identity) -> str:
-    """Phần "phạm vi" của cache key. Lead+Khu vực/Ngành có kết quả lọc theo
-    danh tính (vd hexes res 8 chỉ trong identity.regions) — key chỉ theo
-    tầng sẽ trả kết quả khu vực của lead A cho lead B."""
+    """Phần "phạm vi" của cache key. Lead+Khu vực/Ngành có kết quả lọc theo"""
     if identity.tier != "lead":
         return identity.tier
     regions = ",".join(sorted(identity.regions))
@@ -327,11 +310,7 @@ async def get_places_by_category_mien(
     province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B2 — ma trận địa điểm theo loại × miền (views mở cho cả 3 tầng,
-    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04).
-    region thu hẹp cột miền; province được nhận (validate) nhưng bảng
-    nguồn không có chiều tỉnh nên không thu hẹp — xem note trong response.
-    """
+    """B2 — ma trận địa điểm theo loại × miền (views mở cho cả 3 tầng,"""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -373,11 +352,7 @@ async def get_partners_top(
     province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B3 — top đối tác hạ tầng theo lượt xem (views mở cho cả 3 tầng,
-    quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho guest 2026-12-04).
-    region/province thu hẹp theo tỉnh trong phạm vi (BE cộng views/places
-    theo tỉnh, xếp hạng lại top 10) — xem note trong response.
-    """
+    """B3 — top đối tác hạ tầng theo lượt xem (views mở cho cả 3 tầng,"""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -421,11 +396,7 @@ async def get_provinces_top(
     province: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
-    """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views mở
-    cho cả 3 tầng, quyết định 2026-12-07 — đảo ngược khóa B2/B3/B4 cho
-    guest 2026-12-04). Rank tính lại từ tổng views cửa sổ
-    (mục 7 bảng chuẩn tran). region: chỉ tỉnh trong miền đó; province:
-    chỉ tỉnh đó (mã tỉnh)."""
+    """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views mở"""
     try:
         identity = await _identity(request, session)
     except _Unauthorized as exc:
@@ -636,11 +607,7 @@ async def download_export(
 
 @router.get("/v1/etl/status")
 async def get_etl_status(session: AsyncSession = Depends(db.get_app_session)):
-    """Trạng thái dữ liệu (suy ra từ Postgres; BE không còn ETL/etl_runs).
-
-    Không có cache để stale-serving (endpoint này không qua
-    _cached_or_query) nên DB lỗi kết nối → 503 DATA_NOT_READY.
-    """
+    """Trạng thái dữ liệu (suy ra từ Postgres; BE không còn ETL/etl_runs)."""
     try:
         return await acm_read_repo.etl_status_payload(session)
     except (sqlalchemy.exc.DBAPIError, sqlalchemy.exc.TimeoutError) as exc:

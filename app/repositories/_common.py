@@ -1,18 +1,4 @@
-"""Helper dùng chung cho repositories (module functions + AsyncSession, D-1).
-
-Quy ước trả về của mọi repository (theo mẫu facts_repo/dims_repo):
-- Đọc 1 dòng -> dict | None (key = tên cột), đọc nhiều dòng -> list[dict].
-- Đếm/kiểm tra -> int / bool. Tạo mới -> id (int) của dòng vừa chèn
-  (None khi INSERT ... ON CONFLICT DO NOTHING bị bỏ qua).
-  Cập nhật/xoá -> số dòng bị ảnh hưởng (rowcount).
-- Không trả ORM model ra ngoài repo: caller hiện tại (router/service)
-  đọc row kiểu dict (row["email"]) nên dict giữ nguyên cách đọc đó.
-- Giá trị trong dict là kiểu Python native của driver (datetime,
-  date) — KHÔNG phải chuỗi ISO như PgRow compat cũ trả. Caller wave 2
-  không được gọi fromisoformat() lên chúng nữa.
-- Repository KHÔNG commit/rollback: transaction boundary là service
-  (D-3). Hàm nào cũng chỉ execute, caller quyết định commit.
-"""
+"""Helper dùng chung cho repositories (module functions + AsyncSession, D-1)."""
 
 from __future__ import annotations
 

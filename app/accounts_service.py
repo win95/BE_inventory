@@ -1,23 +1,4 @@
-"""Chuyển đổi lead → tài khoản (dùng chung) + pipeline tạo tài khoản tự động.
-
-BE 40c: Keycloak làm hết identity, BE không lưu user nữa.
-
-Hai đường vào cùng gọi `convert_lead` (BE 40):
-- `POST /v1/accounts` (thủ công): lead đã verify tự đăng ký bằng lead token.
-- Pipeline sau OTP verify (BE 40b): tự động chạy khi lead xác thực xong.
-
-Một người = một danh tính, email là khoá nghiệp vụ (kiến trúc Lead↔User
-P1): create-or-link theo email — tài khoản nằm ở Keycloak (Admin API),
-link lead bằng `leads.converted_keycloak_sub` (UUID) + email; seed
-grants, copy consents, queue CRM `account_created` dạng UPDATE trong CÙNG
-1 transaction DB. Đồng bộ = 1 transaction + CRM qua `crm_outbox` (INSERT
-trực tiếp qua repo — `crm.queue_outbox` service tự commit nên không dùng
-trong transaction này).
-
-Mật khẩu ngẫu nhiên pipeline: 12 ký tự chữ+số (module `secrets`) — chỉ
-còn hàm sinh ở đây; hash nằm ở Keycloak, BE không hash nữa (BE 40c xoá
-app/passwords.py + argon2-cffi khỏi requirements).
-"""
+"""Chuyển đổi lead → tài khoản (dùng chung) + pipeline tạo tài khoản tự động."""
 
 import datetime
 import hashlib
@@ -82,14 +63,12 @@ def generate_random_password(length: int = RANDOM_PASSWORD_LENGTH) -> str:
 
 
 async def is_email_deleted(session: AsyncSession, email: str) -> bool:
-    """Email đã xoá tài khoản (bảng deleted_accounts) thì không tạo lại —
-    xoá là cuối cùng (NĐ 13)."""
+    """Email đã xoá tài khoản (bảng deleted_accounts) thì không tạo lại —"""
     return await deleted_accounts_repo.is_email_deleted(session, email)
 
 
 async def is_sub_deleted(session: AsyncSession, keycloak_sub: str) -> bool:
-    """Keycloak sub có trong tombstone `deleted_accounts` không — dùng
-    khi lead row đã bị ẩn danh hoá sau DELETE (email gốc không còn)."""
+    """Keycloak sub có trong tombstone `deleted_accounts` không — dùng"""
     return await deleted_accounts_repo.is_sub_deleted(session, keycloak_sub)
 
 
@@ -114,14 +93,7 @@ def _profile_attributes(lead) -> dict:
 
 
 async def seed_grants(session: AsyncSession, email: str, lead) -> None:
-    """Seed quyền mở khoá từ lead.industry/regions lúc chuyển đổi.
-
-    BẢN ĐỀ XUẤT, CHỜ DUYỆT (luật "quyền chỉ tích luỹ" — kiến trúc §4):
-    grants chỉ thêm, không xoá. Sửa profile thêm ngành/khu vực mới thì
-    seed thêm; không thu hồi grant cũ. Nếu tran chốt thu hồi, đổi luật ở
-    đây + PATCH /v1/me (không đổi Data API). BE 40c: grants key bằng
-    email, không còn cột user_id.
-    """
+    """Seed quyền mở khoá từ lead.industry/regions lúc chuyển đổi."""
     email_norm = email.strip().lower()
     if lead["industry"]:
         await grants_repo.seed_grant(
@@ -138,8 +110,7 @@ async def seed_grants(session: AsyncSession, email: str, lead) -> None:
 
 
 async def _copy_lead_consents(session: AsyncSession, lead_id: int, email: str) -> None:
-    """Chuyển trạng thái đồng ý mới nhất của lead sang bảng consents hợp
-    nhất (key email) — từ R2, mọi ghi consent mới vào bảng này."""
+    """Chuyển trạng thái đồng ý mới nhất của lead sang bảng consents hợp"""
     email_norm = email.strip().lower()
     rows = await consents_repo.latest_by_lead(session, lead_id)
     seen: set[str] = set()
@@ -157,22 +128,7 @@ async def convert_lead(
     password: str | None = None,
     email_verified: bool = True,
 ) -> tuple[dict, bool]:
-    """Chuyển đổi lead đã xác thực thành tài khoản Keycloak.
-
-    - Chưa có user Keycloak với email lead → TẠO MỚI qua Admin API
-      (mật khẩu truyền vào — None = không đặt mật khẩu lúc tạo; tài khoản
-      OIDC-only vẫn đăng nhập được bằng Keycloak).
-    - Đã có user → LINK (không tạo trùng, không đổi attributes của họ).
-      Nếu caller truyền `password` (đăng ký thủ công kèm mật khẩu) thì
-      đặt lại mật khẩu Keycloak của họ (lead token đã chứng minh sở hữu
-      email qua OTP).
-    - `email_verified`: False khi pipeline tạo (chờ click link kích hoạt
-      mới thành True); True khi chuyển đổi thủ công qua /v1/accounts
-      (lead token đã chứng minh sở hữu email qua OTP).
-    - Lead đã chuyển đổi rồi → trả user Keycloak đã link, không làm lại.
-    Trả (kc_user_dict, created). Lỗi nghiệp vụ → ConversionError;
-    Keycloak lỗi → KeycloakUnavailable (caller đổi thành 503).
-    """
+    """Chuyển đổi lead đã xác thực thành tài khoản Keycloak."""
     lead_email = (lead["email"] or "").strip().lower()
     if await is_email_deleted(session, lead_email):
         raise ConversionError(
@@ -244,10 +200,7 @@ def _activation_url(raw_token: str) -> str:
 async def create_activation_token(
     session: AsyncSession, email: str, keycloak_sub: str | None
 ) -> str:
-    """Tạo token kích hoạt: trả token GỐC (chỉ caller này được thấy — gửi
-    vào email rồi quên); DB chỉ lưu SHA-256 hash, hết hạn sau
-    ACTIVATION_LINK_TTL_DAYS ngày, dùng 1 lần (cột used_at). BE 40c:
-    token gắn với email + Keycloak sub (không còn user_id)."""
+    """Tạo token kích hoạt: trả token GỐC (chỉ caller này được thấy — gửi"""
     raw = secrets.token_urlsafe(ACTIVATION_TOKEN_BYTES)
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
     expires = now() + datetime.timedelta(days=config.ACTIVATION_LINK_TTL_DAYS)
@@ -265,9 +218,7 @@ async def create_activation_token(
 async def lookup_activation_token(
     session: AsyncSession, raw_token: str
 ) -> tuple[dict, str, str | None]:
-    """Tra token kích hoạt: trả (token_row, email, keycloak_sub). Token lạ
-    → 404; đã dùng → 410 USED; hết hạn → 410 EXPIRED. Token gắn với đúng
-    1 tài khoản nên không kích hoạt hộ tài khoản khác được."""
+    """Tra token kích hoạt: trả (token_row, email, keycloak_sub). Token lạ"""
     token_hash = hashlib.sha256((raw_token or "").encode()).hexdigest()
     row = await activation_tokens_repo.get_by_token_hash(session, token_hash)
     if row is None:
@@ -286,29 +237,13 @@ async def lookup_activation_token(
 
 
 async def consume_activation_token(session: AsyncSession, token_row) -> None:
-    """Đánh dấu token đã dùng (1 transaction). Mật khẩu + emailVerified
-    đã được đặt qua Keycloak Admin API TRƯỚC khi gọi hàm này (xem
-    app/routers/activation.py) — hàm này chỉ ghi DB."""
+    """Đánh dấu token đã dùng (1 transaction). Mật khẩu + emailVerified"""
     await activation_tokens_repo.mark_used(session, token_row["id"], now())
     await session.commit()
 
 
 async def run_account_pipeline(session: AsyncSession, lead_id: int) -> dict | None:
-    """Pipeline tạo tài khoản tự động sau OTP verify (BE 40b, BE 40c
-    chuyển sang Keycloak).
-
-    - Chưa có user Keycloak với email lead → tạo user Keycloak (mật khẩu
-      ngẫu nhiên 12 ký tự, `temporary: false`, không required action),
-      tạo token kích hoạt, gửi email gồm mật khẩu tạm thời + link kích
-      hoạt. Tài khoản active ngay, emailVerified=false (click link mới
-      thành true) — mật khẩu ngẫu nhiên đăng nhập được ngay cả khi chưa
-      click link.
-    - Đã có user → chỉ LINK (convert_lead), KHÔNG gửi email mật khẩu,
-      KHÔNG đổi mật khẩu của họ.
-    - Lead đã chuyển đổi rồi → không làm gì (None).
-    Trả dict kết quả; mọi lỗi đều log + trả None (caller bọc try/except
-    thêm một lớp — pipeline lỗi không được làm verify fail).
-    """
+    """Pipeline tạo tài khoản tự động sau OTP verify (BE 40b, BE 40c"""
     try:
         lead = await leads_repo.get_by_id(session, lead_id)
         if lead is None or not lead["verified"]:
@@ -360,14 +295,7 @@ async def run_account_pipeline(session: AsyncSession, lead_id: int) -> dict | No
 
 
 async def resend_activation(session: AsyncSession, email: str, keycloak_sub: str) -> bool:
-    """Gửi lại email kích hoạt (M4, POST /v1/auth/resend-activation).
-
-    Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → token
-    kích hoạt mới → email (mật khẩu + link). Dùng chung helper sinh
-    mật khẩu + gửi email với pipeline (không duplicate code). Caller đã
-    kiểm tra user Keycloak tồn tại VÀ emailVerified=false; lỗi Keycloak
-    (503/400) để router map thành response.
-    """
+    """Gửi lại email kích hoạt (M4, POST /v1/auth/resend-activation)."""
     password = generate_random_password()
     await keycloak_admin.set_password(keycloak_sub, password)
     raw_token = await create_activation_token(session, email, keycloak_sub)
@@ -376,12 +304,7 @@ async def resend_activation(session: AsyncSession, email: str, keycloak_sub: str
 
 
 async def reset_password(session: AsyncSession, email: str, keycloak_sub: str) -> bool:
-    """Quên mật khẩu (M4, POST /v1/auth/forgot-password).
-
-    Mật khẩu ngẫu nhiên mới (12 ký tự) → đặt qua Admin API → email chứa
-    mật khẩu mới (user đăng nhập ngay được; đổi lại sau qua link kích
-    hoạt). Caller đã kiểm tra user Keycloak tồn tại.
-    """
+    """Quên mật khẩu (M4, POST /v1/auth/forgot-password)."""
     password = generate_random_password()
     await keycloak_admin.set_password(keycloak_sub, password)
     return email_mod.send_new_password(email, password, "vi")

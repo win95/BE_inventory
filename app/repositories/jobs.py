@@ -1,18 +1,4 @@
-"""Repository — job_applications.
-
-Câu SQL gốc (routers/registrations.py:187, routers/me.py:589-590,
-665, 805, 857):
-- create: INSERT 9 cột (registrations.py:187).
-- list_by_email: `SELECT id, job_slug, name, file_name, file_size,
-  created_at FROM job_applications WHERE email = ? ORDER BY created_at
-  DESC, id DESC LIMIT ? OFFSET ?` (me.py:589).
-- list_for_export: `SELECT job_slug, file_name, file_size, created_at
-  FROM job_applications WHERE email = ? LIMIT ?` (me.py:665).
-- file_paths_by_email: `SELECT file_path FROM job_applications WHERE
-  email = ?` (me.py:804-805, thu CV để xoá file sau DELETE).
-- anonymize_email: `UPDATE job_applications SET email = ?, name =
-  '[Đã xoá]', phone = NULL WHERE email = ?` (me.py:857, DELETE).
-"""
+"""Repository — job_applications."""
 
 from __future__ import annotations
 
