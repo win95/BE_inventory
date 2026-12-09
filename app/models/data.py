@@ -126,6 +126,55 @@ class AdFormat(Base):
 # không chứa NULL); API map '' lại thành NULL khi trả về.
 
 
+class CulturePoint(Base):
+    """Điểm văn hóa từ Wikidata (CC0) — xem docs/culture-points-wikidata.md.
+
+    PK (qid, type): 1 QID có thể thuộc 2 nhóm (Q10743440 Bến Nhà Rồng
+    vừa museum vừa heritage). province = tên tỉnh app (NULL khi P131
+    thiếu/không map được); province_code = mã ACM (NULL khi ACM chưa
+    sync — endpoint lọc fallback theo tên tỉnh).
+    """
+
+    __tablename__ = "culture_points"
+
+    qid: Mapped[str] = mapped_column(String, primary_key=True)
+    type: Mapped[str] = mapped_column("type", String, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    province: Mapped[str | None] = mapped_column(String, nullable=True)
+    province_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    lat: Mapped[float] = mapped_column(Float)
+    lng: Mapped[float] = mapped_column(Float)
+    admin_unit: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_url: Mapped[str] = mapped_column(Text)
+    license: Mapped[str] = mapped_column(String, default="CC0")
+    attribution: Mapped[str] = mapped_column(String, default="Wikidata, CC0")
+    retrieved_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp()
+    )
+
+
+class CultureSyncRun(Base):
+    """1 lần chạy sync Wikidata -> culture_points (như AcmSyncRun)."""
+
+    __tablename__ = "culture_sync_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    started_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp()
+    )
+    finished_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String)
+    groups_fetched: Mapped[int] = mapped_column(Integer, default=0)
+    rows_written: Mapped[int] = mapped_column(Integer, default=0)
+    unmapped_province: Mapped[int] = mapped_column(Integer, default=0)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class AcmTimeseriesDaily(Base):
     __tablename__ = "acm_timeseries_daily"
 

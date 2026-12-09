@@ -27,6 +27,9 @@ RES_VALUES = frozenset({7, 8})
 EXPORT_FORMATS = frozenset({"csv", "xlsx", "pdf"})
 EXPORT_KINDS = frozenset({"data", "report"})
 EXPORT_VIEWS = frozenset({"breakdown", "timeseries"})
+CULTURE_TYPES = frozenset(
+    {"heritage", "museum", "craft_village", "festival", "community"}
+)
 
 _MAX_STR = 64
 _MAX_BBOX_LEN = 80
@@ -89,6 +92,19 @@ def normalize_region(region: str | None) -> str | None:
     if r not in REGIONS:
         raise ParamValidationError("INVALID_REGION", "region chỉ nhận Bac|Trung|Nam.")
     return r
+
+
+def normalize_culture_type(culture_type: str | None) -> str | None:
+    """culture_type cho /v1/culture-points: 1 trong 5 slug (None = tất cả)."""
+    if culture_type is None or not str(culture_type).strip():
+        return None
+    t = str(culture_type).strip()
+    if t not in CULTURE_TYPES:
+        raise ParamValidationError(
+            "INVALID_CULTURE_TYPE",
+            "culture_type chỉ nhận heritage|museum|craft_village|festival|community.",
+        )
+    return t
 
 
 def normalize_granularity(granularity: str) -> str:

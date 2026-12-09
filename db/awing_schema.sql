@@ -437,6 +437,53 @@ CREATE TABLE IF NOT EXISTS acm_sync_runs (
     error TEXT
 );
 
+-- === Culture Points (Wikidata, CC0) — điểm văn hóa công khai ===
+-- Nguồn ngoài (query.wikidata.org/sparql, không key) -> bảng này ->
+-- GET /v1/culture-points chỉ đọc (xem docs/culture-points-wikidata.md).
+-- Tọa độ TRẢ THẲNG cho client: di tích/bảo tàng là địa điểm công khai,
+-- khác quy tắc hexes (dữ liệu địa điểm kinh doanh, không trả tọa độ thô).
+-- PK (qid, type): 1 QID có thể thuộc 2 nhóm (vd Q10743440 Bến Nhà Rồng
+-- vừa museum vừa heritage) nên qid đơn không đủ làm PK.
+-- province = tên tỉnh app (scripts/data/provinces.csv, 34 tỉnh sau sắp
+-- xếp 2025); province_code = mã ACM (resolve lúc sync, NULL khi ACM
+-- chưa sync — endpoint lọc fallback theo tên tỉnh). province NULL =
+-- Wikidata không có P131 hoặc P131 không map được (KHÔNG gán nhầm tỉnh);
+-- các dòng này vẫn hiển thị toàn quốc.
+-- retrieved_at: thời điểm lấy từ Wikidata (chung 1 lần sync); asOf của
+-- endpoint = MAX(retrieved_at).
+CREATE TABLE IF NOT EXISTS culture_points (
+    qid TEXT NOT NULL,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    province TEXT,
+    province_code TEXT,
+    lat DOUBLE PRECISION NOT NULL,
+    lng DOUBLE PRECISION NOT NULL,
+    admin_unit TEXT,
+    description TEXT,
+    source_url TEXT NOT NULL,
+    license TEXT NOT NULL DEFAULT 'CC0',
+    attribution TEXT NOT NULL DEFAULT 'Wikidata, CC0',
+    retrieved_at TIMESTAMPTZ NOT NULL,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (qid, type)
+);
+CREATE INDEX IF NOT EXISTS idx_culture_points_type ON culture_points (type);
+CREATE INDEX IF NOT EXISTS idx_culture_points_province_code ON culture_points (province_code);
+CREATE INDEX IF NOT EXISTS idx_culture_points_province ON culture_points (province);
+
+CREATE TABLE IF NOT EXISTS culture_sync_runs (
+    id SERIAL PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL,
+    groups_fetched INTEGER NOT NULL DEFAULT 0,
+    rows_written INTEGER NOT NULL DEFAULT 0,
+    unmapped_province INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    error TEXT
+);
+
 -- MCP API keys (2026-12-04): khóa JWT riêng cho MCP server /mcp.
 -- Chỉ lưu key_id (jti trong JWT), KHÔNG lưu plaintext key; key trả 1 lần
 -- lúc generate. Thu hồi = set revoked_at (soft, giữ audit).

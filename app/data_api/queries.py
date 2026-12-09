@@ -38,14 +38,18 @@ báo cáo Phase 1.5): 7 function ACM chỉ trả views/places/partners nên
 
 import datetime
 
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.exceptions import NoDataError, invalid_param
 from ..dependencies.auth import Identity
+from ..models import CulturePoint, Province
 from ..permissions import policy
 from ..repositories import acm_read_repo, dims_repo
 from ..repositories import labels as labels_repo
+from ..repositories import provinces as provinces_repo
 from ..repositories import region_mappings as region_mappings_repo
+from ..utils.fold import norm
 from . import hexes as hexes_lib
 
 # Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
@@ -910,3 +914,156 @@ async def meta(session: AsyncSession, locale: str = "vi") -> dict:
         },
         "matrix_note": "Ma trận mở khoá §6.3 là bản đề xuất, chờ duyệt (D-R2-01).",
     }
+
+
+# --- Culture Points (Wikidata, CC0) ---------------------------------------
+# Mở cho guest như views. TRẢ TỌA ĐỘ THÔ — khác quy tắc hexes (không trả
+# tọa độ thô): di tích/bảo tàng/đình làng là địa điểm CÔNG KHAI, tọa độ
+# của chúng vốn công khai trên Wikidata; hexes là dữ liệu địa điểm kinh
+# doanh tổng hợp nên chỉ trả ô H3. Phân biệt này đã ghi trong
+# docs/culture-points-wikidata.md.
+
+CULTURE_ATTRIBUTION = "Wikidata, CC0"
+_CRAFT_EMPTY_NOTE = (
+    "Làng nghề chưa có điểm nào: trên Wikidata chỉ có 4 item tên "
+    "'Làng nghề' ở Việt Nam và không item nào có tọa độ (P625) nên "
+    "không vẽ được lên bản đồ — xem docs/culture-points-wikidata.md."
+)
+
+
+def _app_name_for_acm_name(acm_name: str, by_norm: dict[str, str]) -> str | None:
+    """Tên tỉnh ACM ('Thành phố Hồ Chí Minh') -> tên tỉnh app ('Ho Chi Minh').
+
+    So khớp bằng norm() sau khi bỏ tiền tố hành chính — cùng logic với
+    params._code_for_province_name nhưng chiều ngược (mã -> tên).
+    """
+    want = norm(acm_name)
+    if want in by_norm:
+        return by_norm[want]
+    for prefix in ("thanhpho", "tinh"):
+        if want.startswith(prefix):
+            return by_norm.get(want[len(prefix):])
+    return None
+
+
+async def _province_names_for_codes(
+    session: AsyncSession, codes: list[str]
+) -> list[str]:
+    """Mã tỉnh ACM -> tên tỉnh app (qua acm_province_daily).
+
+    Rỗng khi ACM chưa sync — caller fallback theo bảng provinces.
+    """
+    if not codes:
+        return []
+    try:
+        app_names = await provinces_repo.list_province_names(session)
+    except Exception:
+        return []
+    by_norm = {norm(name): name for name in app_names}
+    out: list[str] = []
+    for row in await acm_read_repo.list_province_code_names(session):
+        if row["province_code"] not in codes:
+            continue
+        name = _app_name_for_acm_name(row["province_name"], by_norm)
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+async def _region_province_names(session: AsyncSession, region: str) -> list[str]:
+    """Tên tỉnh app thuộc 1 miền (bảng provinces, region Bac/Trung/Nam)."""
+    return list(
+        (
+            await session.execute(
+                select(Province.province).where(Province.region == region)
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
+def _part_condition(codes: list[str], names: list[str]):
+    """Điều kiện lọc cho 1 chiều (region HOẶC province): khớp theo mã
+    ACM hoặc theo tên tỉnh app — dòng sync trước khi ACM có dữ liệu có
+    province_code NULL nhưng vẫn khớp theo tên. Cả hai đều rỗng ->
+    False (fail-closed: không khớp dòng nào) thay vì bỏ lọc."""
+    ors = []
+    if codes:
+        ors.append(CulturePoint.province_code.in_(codes))
+    if names:
+        ors.append(CulturePoint.province.in_(names))
+    if not ors:
+        return False
+    if len(ors) == 1:
+        return ors[0]
+    return or_(*ors)
+
+
+async def culture_points(
+    session: AsyncSession,
+    region: str | None = None,
+    province: str | None = None,
+    culture_type: str | None = None,
+) -> dict:
+    """GET /v1/culture-points: điểm văn hóa công khai từ Wikidata.
+
+    region/province đã normalize (region Bac/Trung/Nam, province là mã
+    tỉnh ACM). Lọc region resolve qua _region_province_codes (DATA
+    region_mappings + acm_province_daily) HỢP với tên tỉnh app của miền
+    (bảng provinces) — ACM sync 1 phần cũng không sót tỉnh. Dòng
+    province NULL (Wikidata thiếu P131 / không map được) chỉ khớp khi
+    KHÔNG lọc tỉnh/miền.
+    Bảng rỗng (chưa sync lần nào) -> NoDataError 503 như các endpoint
+    /v1 khác; lọc ra 0 dòng là 200 + total 0 (vd craft_village).
+    """
+    conditions = []
+    if culture_type is not None:
+        conditions.append(CulturePoint.type == culture_type)
+    if region is not None:
+        codes = await _region_province_codes(session, region)
+        names = await _province_names_for_codes(session, codes or [])
+        # Luôn hợp thêm tên tỉnh app của miền (bảng provinces): ACM có
+        # thể mới sync 1 phần — chỉ dựa vào mã ACM sẽ sót tỉnh chưa có
+        # trong acm_province_daily (vd test chỉ seed 3 tỉnh).
+        names = sorted(set(names) | set(await _region_province_names(session, region)))
+        conditions.append(_part_condition(codes or [], names))
+    if province is not None:
+        names = await _province_names_for_codes(session, [province])
+        conditions.append(_part_condition([province], names))
+
+    latest = (
+        await session.execute(select(func.max(CulturePoint.retrieved_at)))
+    ).scalar()
+    if latest is None:
+        raise NoDataError(
+            "Chưa có dữ liệu Culture Points — chạy `python -m app.sync_culture`."
+        )
+    as_of = latest.date().isoformat() if hasattr(latest, "date") else str(latest)
+    stmt = (
+        select(CulturePoint)
+        .where(*conditions)
+        .order_by(CulturePoint.type, CulturePoint.name)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    result: dict = {
+        "asOf": as_of,
+        "total": len(rows),
+        "points": [
+            {
+                "qid": r.qid,
+                "name": r.name,
+                "type": r.type,
+                "province_code": r.province_code,
+                "lat": r.lat,
+                "lng": r.lng,
+                "admin_unit": r.admin_unit,
+                "source_url": r.source_url,
+            }
+            for r in rows
+        ],
+        "attribution": CULTURE_ATTRIBUTION,
+    }
+    if culture_type == "craft_village" and not rows:
+        result["note"] = _CRAFT_EMPTY_NOTE
+    return result

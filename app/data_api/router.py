@@ -645,3 +645,47 @@ async def get_etl_status(session: AsyncSession = Depends(db.get_app_session)):
         return await acm_read_repo.etl_status_payload(session)
     except (sqlalchemy.exc.DBAPIError, sqlalchemy.exc.TimeoutError) as exc:
         return _error(503, "DATA_NOT_READY", f"DB không khả dụng: {exc}")
+
+
+@router.get("/v1/culture-points")
+async def get_culture_points(
+    request: Request,
+    region: str | None = Query(None),
+    province: str | None = Query(None),
+    culture_type: str | None = Query(None),
+    session: AsyncSession = Depends(db.get_app_session),
+):
+    """Điểm văn hóa công khai từ Wikidata (CC0) — mở cho guest như views.
+
+    Nguồn: bảng culture_points (sync 1 lần/tuần từ
+    query.wikidata.org/sparql, xem docs/culture-points-wikidata.md).
+    TRẢ TỌA ĐỘ THÔ: di tích/bảo tàng/đình làng là địa điểm công khai
+    (tọa độ vốn công khai trên Wikidata) — khác quy tắc hexes (dữ liệu
+    địa điểm kinh doanh, không trả tọa độ thô).
+    """
+    try:
+        identity = await _identity(request, session)
+    except _Unauthorized as exc:
+        return _error(401, "INVALID_TOKEN", exc.message)
+    limited = await _rate_limit(request, identity)
+    if limited is not None:
+        return limited
+    try:
+        region_n = v1_params.normalize_region(region)
+        province_n = await v1_params.normalize_province(session, province)
+        type_n = v1_params.normalize_culture_type(culture_type)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
+        return await _cached_or_query(
+            identity,
+            "culture-points",
+            v1_params.cache_params(
+                region=region_n, province=province_n, culture_type=type_n
+            ),
+            lambda: queries.culture_points(
+                session, region_n, province_n, type_n
+            ),
+        )
+    except queries.NoDataError as exc:
+        return _error(503, "DATA_NOT_READY", str(exc))
