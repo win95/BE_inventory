@@ -43,7 +43,7 @@ Yeu cau truoc khi apply bundle:
   - cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
     (Ingress dung TLS letsencrypt-prod).
   - Image registry.awing.vn phai ton tai
-    (vd `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` — build/push
+    (vd `registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER` — build/push
     truoc, xem docs/docker-k8s.md §4.1).
 
 Chi dung python stdlib + pyyaml. Idempotent: chay lai cho ra file giong het.
@@ -104,7 +104,7 @@ def header_for(env: str, bundle: str) -> str:
 #   2. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
 #      (Ingress TLS dung letsencrypt-prod).
 #   3. Image registry.awing.vn phai ton tai
-#      (vd registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER — build/push
+#      (vd registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER — build/push
 #      truoc, CI thay $BUILD_NUMBER bang so that sau khi render;
 #      xem docs/docker-k8s.md §4.1).
 #   4. Secret `registry-dev-secret` (docker-registry, server

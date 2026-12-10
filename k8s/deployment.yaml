@@ -5,7 +5,7 @@
 #   tiến trình — 2 pod cùng lúc double-run worker. KHÔNG RollingUpdate/HPA
 #   trừ khi tách worker ra service riêng.
 # - DATABASE_URL (Secret): DB shared schema awing — role SELECT fact/MV + ghi bảng nghiệp vụ.
-# - Image: registry riêng `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER`
+# - Image: registry riêng `registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER`
 #   (tag = số build CI; CI thay `$BUILD_NUMBER` bằng số thật trước khi
 #   apply — sed trên k8s/all-prod.yaml hoặc all-staging.yaml sau render.py). Pod kéo image bằng
 #   `imagePullSecrets: registry-dev-secret` (Secret tạo tay).
@@ -62,7 +62,7 @@ spec:
       containers:
         - name: be
           # Registry riêng, tag $BUILD_NUMBER (dev/staging). CI thay số thật sau render.
-          image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+          image: registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000

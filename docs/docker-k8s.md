@@ -198,8 +198,8 @@ echo <password> | docker login registry.awing.vn -u <username> --password-stdin
 
 # 2. Build + push, tag = số build (không dùng :latest cho production):
 cd BE_inventory
-docker build -t registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER .
-docker push registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+docker build -t registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER .
+docker push registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
 ```
 
 Pod kéo image bằng `imagePullSecrets: registry-dev-secret` (Secret
@@ -269,7 +269,7 @@ curl http://localhost:8000/v1/meta
 | File | Nội dung |
 |---|---|
 | `namespace.yaml` | Namespace `pmo`. |
-| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
+| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName `csi-cephfs-sc`. |
 | `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.cloud` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |

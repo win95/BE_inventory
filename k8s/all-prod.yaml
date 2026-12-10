@@ -19,7 +19,7 @@
 #   2. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
 #      (Ingress TLS dung letsencrypt-prod).
 #   3. Image registry.awing.vn phai ton tai
-#      (vd registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER — build/push
+#      (vd registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER — build/push
 #      truoc, CI thay $BUILD_NUMBER bang so that sau khi render;
 #      xem docs/docker-k8s.md §4.1).
 #   4. Secret `registry-dev-secret` (docker-registry, server
@@ -845,7 +845,7 @@ spec:
       - name: registry-dev-secret
       containers:
       - name: be
-        image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+        image: registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8000
