@@ -95,11 +95,24 @@ REVALIDATE_SECRET = os.environ.get("REVALIDATE_SECRET", "")
 # định #4 chưa chốt): backend chấp nhận mọi token (kể cả null) và ghi log,
 # KHÔNG gọi siteverify. Khi có secret thì token sai bị từ chối thật.
 TURNSTILE_SECRET = os.environ.get("TURNSTILE_SECRET", "")
-# Email: "fake" (mặc định — chưa chốt nhà cung cấp SES/SendGrid, quyết định
-# #4): chỉ ghi log nội dung email, không gửi thật. "ses"/"sendgrid" chưa
-# được cài đặt — đặt tên khác fake thì gửi email trả lỗi rõ ràng.
+# Email: "fake" (mặc định): chỉ ghi log nội dung email, không gửi thật.
+# "smtp" (Lark Mail — quyết định #4 chốt 2026-12-10, thay SES/SendGrid):
+# gửi thật qua SMTP_SSL smtp.larksuite.com:465, login bằng SMTP_USER +
+# SMTP_PASSWORD (mã ủy quyền Lark Mail, lấy từ ENV, không hardcode).
+# "ses"/"sendgrid" chưa được cài đặt — đặt tên khác fake/smtp thì gửi
+# email trả lỗi rõ ràng.
 EMAIL_PROVIDER = os.environ.get("EMAIL_PROVIDER", "fake").lower()
 EMAIL_FROM = os.environ.get("EMAIL_FROM", "no-reply@awing.vn")
+# SMTP (Lark Mail, cấu hình tran cấp 2026-12-10): SMTP_USER là địa chỉ
+# email gửi, SMTP_PASSWORD là mã ủy quyền Lark Mail (không phải mật khẩu
+# đăng nhập Lark). Để trống cả hai = provider smtp không gửi được.
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.larksuite.com")
+SMTP_PORT = _int_env("SMTP_PORT", 465)
+SMTP_USER = os.environ.get("SMTP_USER", "")
+SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+SMTP_USE_SSL = os.environ.get("SMTP_USE_SSL", "true").strip().lower() not in (
+    "0", "false", "no", "off",
+)
 OTP_TTL_MINUTES = int(os.environ.get("OTP_TTL_MINUTES", "10"))
 OTP_MAX_ATTEMPTS = int(os.environ.get("OTP_MAX_ATTEMPTS", "5"))
 OTP_RESEND_COOLDOWN_SECONDS = int(
@@ -301,6 +314,11 @@ __all__ = [
     "REGISTER_RATE_LIMIT_PER_MINUTE",
     "REVALIDATE_SECRET",
     "SEARCH_CACHE_TTL_SECONDS",
+    "SMTP_HOST",
+    "SMTP_PASSWORD",
+    "SMTP_PORT",
+    "SMTP_USE_SSL",
+    "SMTP_USER",
     "STRAPI_URL",
     "STRAPI_WEBHOOK_SECRET",
     "TRUSTED_PROXY_CIDRS",

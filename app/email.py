@@ -1,10 +1,48 @@
-"""Gửi email (BE 13) — hiện GIẢ LẬP theo quyết định fake API/data của tran"""
+"""Gửi email (BE 13) — "fake" ghi log (mặc định); "smtp" gửi thật qua Lark Mail SMTP."""
 
 import logging
+import smtplib
+from email.message import EmailMessage
 
 from .core import config
 
 logger = logging.getLogger("awing.email")
+
+# Timeout mỗi lần gọi SMTP (tránh request treo khi Lark Mail không phản hồi).
+_SMTP_TIMEOUT_SECONDS = 30
+
+
+def _send_smtp(to: str, subject: str, body: str) -> bool:
+    # Service call: gửi thật qua Lark Mail SMTP — không log body/token.
+    if not config.SMTP_USER or not config.SMTP_PASSWORD:
+        logger.error(
+            "SMTP chưa cấu hình SMTP_USER/SMTP_PASSWORD — không gửi được email tới %s",
+            to,
+        )
+        return False
+    msg = EmailMessage()
+    msg["From"] = config.EMAIL_FROM
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg.set_content(body)
+    try:
+        if config.SMTP_USE_SSL:
+            server = smtplib.SMTP_SSL(
+                config.SMTP_HOST, config.SMTP_PORT, timeout=_SMTP_TIMEOUT_SECONDS
+            )
+        else:
+            server = smtplib.SMTP(
+                config.SMTP_HOST, config.SMTP_PORT, timeout=_SMTP_TIMEOUT_SECONDS
+            )
+            server.starttls()
+        with server:
+            server.login(config.SMTP_USER, config.SMTP_PASSWORD)
+            server.send_message(msg)
+    except (smtplib.SMTPException, OSError) as exc:
+        logger.error("Gửi email SMTP tới %s thất bại: %s", to, exc.__class__.__name__)
+        return False
+    logger.info("Đã gửi email SMTP tới %s subject=%s", to, subject)
+    return True
 
 
 def _send(to: str, subject: str, body: str) -> bool:
@@ -28,6 +66,9 @@ def _send(to: str, subject: str, body: str) -> bool:
             body,
         )
         return True
+    if config.EMAIL_PROVIDER == "smtp":
+        # Provider thật (Lark Mail): gửi qua SMTP, không log body (xem _send_smtp).
+        return _send_smtp(to, subject, body)
     # Nhánh provider thật: KHÔNG log body (body có thể chứa mật khẩu) —
     # chỉ báo lỗi cấu hình, không lộ nội dung email.
     logger.error(
@@ -108,9 +149,7 @@ def send_new_password(to: str, password: str, locale: str = "vi") -> bool:
 
 
 def send_export_email(to: str, link: str, fmt: str) -> bool:
-    # R2-1 (BE 37): link tải file dữ liệu — GIẢ LẬP như OTP (chưa chốt
-    # provider): chỉ ghi log, không gửi thật. Link hết hạn sau
-    # EXPORT_LINK_TTL_DAYS ngày.
+    # R2-1 (BE 37): link tải file dữ liệu — gửi qua _send như các mail khác.
     subject = "File dữ liệu AWING của bạn đã sẵn sàng"
     body = (
         f"File dữ liệu AWING ({fmt.upper()}) của bạn đã sẵn sàng.\n"
