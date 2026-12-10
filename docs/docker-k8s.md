@@ -188,7 +188,7 @@ Không còn ETL scheduler nào trên BE (ETL ở ngoài, pipeline/DWH). Hệ qu�
 ### 4.1. Build + push image lên registry riêng
 
 Image BE build/push lên registry riêng của dự án
-(`registry.awing.vn/awing-dev/pmo-web-be`), tag = số build CI
+(`registry.awing.vn/awing-dev/pmo-web-api`), tag = số build CI
 (`$BUILD_NUMBER`). Manifest ghi sẵn tag `$BUILD_NUMBER` — CI thay
 bằng số thật sau `render.py` (sed trên `k8s/all-prod.yaml` / `all-staging.yaml`) rồi mới apply.
 
@@ -198,8 +198,8 @@ echo <password> | docker login registry.awing.vn -u <username> --password-stdin
 
 # 2. Build + push, tag = số build (không dùng :latest cho production):
 cd BE_inventory
-docker build -t registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER .
-docker push registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+docker build -t registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER .
+docker push registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
 ```
 
 Pod kéo image bằng `imagePullSecrets: registry-dev-secret` (Secret
@@ -271,7 +271,7 @@ curl http://localhost:8000/v1/meta
 | File | Nội dung |
 |---|---|
 | `namespace.yaml` | Namespace `pmo`. |
-| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
+| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName `csi-cephfs-sc`. |
 | `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.cloud` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
@@ -291,7 +291,7 @@ curl http://localhost:8000/v1/meta
 | # | Việc | Giải pháp |
 |---|---|---|
 | 1 | Shared network với FE compose | Network `awing`: BE compose định nghĩa, FE compose join dạng external; `be` ↔ `strapi`/`frontend` gọi nhau bằng tên service, không còn `host.docker.internal` (xem §1). |
-| 2 | Registry + tag ảnh k8s | Registry riêng `registry.awing.vn/awing-dev/pmo-web-be`, tag `$BUILD_NUMBER` (số build CI, §4.1). Image pull bằng Secret `registry-dev-secret`. |
+| 2 | Registry + tag ảnh k8s | Registry riêng `registry.awing.vn/awing-dev/pmo-web-api`, tag `$BUILD_NUMBER` (số build CI, §4.1). Image pull bằng Secret `registry-dev-secret`. |
 | 3 | Host Ingress + TLS | BE: `api.awing.cloud` + TLS `be-tls`; Keycloak: `auth.awing.cloud` + TLS `keycloak-tls`; cùng ClusterIssuer `letsencrypt-prod` (§4.0). |
 | 4 | Keycloak/Redis trên k8s | Đã có manifest: `redis.yaml`, `keycloak-db.yaml`, `keycloak.yaml` + 2 Secret template (§4.3). |
 | 5 | OIDC trên k8s | Hairpin qua Ingress (mặc định) + fallback `hostAliases` (§5 dưới). |
