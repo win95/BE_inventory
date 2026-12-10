@@ -7,6 +7,7 @@ import os
 from collections.abc import AsyncIterator
 from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -87,7 +88,7 @@ def acm_url_configured() -> bool:
 
 
 def _ensure_acm_engine() -> None:
-    """Khởi tạo ACM engine (lazy): ACMBASE_URL set thì engine riêng,"""
+    """Khởi tạo ACM engine (lazy): trùng DATABASE_URL thì dùng chung app engine (gộp DB)."""
     global _acm_engine, _AcmSessionLocal, _acm_is_fallback
     if _acm_engine is not None:
         return
@@ -110,6 +111,29 @@ def acm_is_fallback() -> bool:
     _ensure_acm_engine()
     assert _acm_is_fallback is not None
     return _acm_is_fallback
+
+
+async def acm_functions_available() -> bool | None:
+    """Probe reporting.fn_network_kpi trên ACM session: True = có, False = không có, None = probe lỗi."""
+    _ensure_acm_engine()
+    assert _AcmSessionLocal is not None
+    session = _AcmSessionLocal()
+    try:
+        exists = (
+            await session.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.routines "
+                    "WHERE routine_schema = 'reporting' "
+                    "AND routine_name = 'fn_network_kpi')"
+                )
+            )
+        ).scalar()
+        return bool(exists)
+    except Exception:
+        logger.warning("Probe function ACM (reporting.*) lỗi", exc_info=True)
+        return None
+    finally:
+        await session.close()
 
 
 def connect() -> AsyncSession:

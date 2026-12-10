@@ -80,15 +80,31 @@ async def run_sync_once(
     n_days = config.ACM_SYNC_DAYS if days is None else max(1, days)
     win_days = config.ACM_SYNC_WINDOWS if windows is None else tuple(windows)
     if db.acm_is_fallback():
-        # Function không tồn tại trên app DB nên không có gì để sync;
-        # bỏ qua lặng (log info), không ghi run failed.
-        logger.info("ACM sync bỏ qua: ACMBASE_URL chưa set.")
-        return {
-            "status": "skipped",
-            "functions_called": 0,
-            "rows_written": 0,
-            "error": "ACMBASE_URL chưa set",
-        }
+        # Fallback = ACMBASE chưa set, hoặc trùng DATABASE_URL (gộp DB).
+        # Probe thật: chỉ skip khi không thấy function reporting.*.
+        functions_available = await db.acm_functions_available()
+        if functions_available is True:
+            logger.info(
+                "ACM sync: gộp DB (DATABASE_URL = ACMBASE_URL) — schema "
+                "reporting có function, sync bình thường."
+            )
+        else:
+            if not db.acm_url_configured():
+                reason = "ACMBASE_URL chưa set"
+            elif functions_available is None:
+                reason = "không kiểm tra được function reporting.* (lỗi kết nối DB?)"
+            else:
+                reason = (
+                    "DATABASE_URL = ACMBASE_URL nhưng không thấy function "
+                    "reporting.* trên DB này (hoặc user BE không có quyền EXECUTE)"
+                )
+            logger.info("ACM sync bỏ qua: %s.", reason)
+            return {
+                "status": "skipped",
+                "functions_called": 0,
+                "rows_written": 0,
+                "error": reason,
+            }
     as_of = datetime.datetime.now(VN_TZ).date()
     first_day = as_of - datetime.timedelta(days=n_days - 1)
     day_list = [first_day + datetime.timedelta(days=i) for i in range(n_days)]

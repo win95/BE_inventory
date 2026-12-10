@@ -34,6 +34,8 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "")
 # export) ở lại DATABASE_URL; mất kết nối ACM thì dùng dữ liệu cũ trong
 # cache (stale-serving, không 503 nếu cache còn dữ liệu — việc của cache
 # layer Phase 1.5/2, không phải wave này).
+# (c) Gộp DB: ACMBASE_URL = DATABASE_URL -> cùng DB, schema awing +
+# reporting tách bạch; sync probe function reporting.* trước khi chạy.
 ACMBASE_URL = os.environ.get("ACMBASE_URL", "")
 DB_SCHEMA = os.environ.get("DB_SCHEMA", "awing")
 # Tự áp db/awing_schema.sql lúc boot (app/migrate.py). Mặc định bật; đặt

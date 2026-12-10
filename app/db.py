@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .pg_conn import (
+    acm_functions_available,
     acm_is_fallback,
     acm_url_configured,
     connect,
@@ -47,6 +48,7 @@ async def get_acm_session() -> AsyncIterator[AsyncSession]:
 
 
 __all__ = [
+    "acm_functions_available",
     "acm_is_fallback",
     "acm_url_configured",
     "connect",

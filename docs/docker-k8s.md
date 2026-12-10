@@ -198,8 +198,8 @@ echo <password> | docker login registry.awing.vn -u <username> --password-stdin
 
 # 2. Build + push, tag = số build (không dùng :latest cho production):
 cd BE_inventory
-docker build -t registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER .
-docker push registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
+docker build -t registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER .
+docker push registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
 ```
 
 Pod kéo image bằng `imagePullSecrets: registry-dev-secret` (Secret
@@ -239,7 +239,9 @@ nhúng trong `REDIS_URL` của `be-secret` (ký tự URL-safe, không
 API v1, CHỈ ĐỌC — **ACM không có bảng dữ liệu, chỉ có function gọi dữ
 liệu** (quyết định 2026-12-04); có thể bỏ dòng `ACMBASE_URL` khỏi lệnh
 trên (để trống → /v1 đọc fallback từ `DATABASE_URL`), nhưng `DATABASE_URL`
-là bắt buộc — BE không khởi động được nếu thiếu. `KEYCLOAK_CLIENT_SECRET` /
+là bắt buộc — BE không khởi động được nếu thiếu. Gộp DB được: đặt
+`ACMBASE_URL` = `DATABASE_URL` (cùng DB, schema `awing` + `reporting`
+tách bạch; sync tự probe function `reporting.*` trước khi chạy). `KEYCLOAK_CLIENT_SECRET` /
 `KEYCLOAK_SERVICE_CLIENT_SECRET` lấy trong Admin Console Keycloak
 (Clients → `awing-web` / `awing-be` → Credentials) sau khi Keycloak
 lên và import realm xong — tạo 2 secret này SAU bước 4.3 cũng được,
@@ -269,7 +271,7 @@ curl http://localhost:8000/v1/meta
 | File | Nội dung |
 |---|---|
 | `namespace.yaml` | Namespace `pmo`. |
-| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
+| `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName `csi-cephfs-sc`. |
 | `configmap.yaml` | Chỉ biến KHÔNG secret — `KEYCLOAK_URL=https://auth.awing.cloud` (public, §5) + `KEYCLOAK_ADMIN_URL` nội bộ, FE/Strapi URL, ETL, OTP, rate limit... |
