@@ -50,7 +50,9 @@ không gắn worker chạy nền như ACM (6h) vì dữ liệu gần như tĩnh.
 Mỗi lần chạy: lock advisory -> fetch từng nhóm -> upsert từng nhóm
 trong 1 transaction riêng -> xóa dòng cũ của nhóm đã fetch OK mà lần
 này không còn (nhóm fetch hỏng thì GIỮ nguyên dòng cũ, status
-``partial``) -> ghi 1 dòng ``culture_sync_runs`` -> nhả lock.
+``partial``) -> ghi 1 dòng ``culture_sync_runs`` -> nhả lock. Giữa 2
+query WDQS cách nhau tối thiểu 60s (limit 1 req/phút khi WDQS outage);
+gặp 429 thì chờ theo Retry-After (mặc định 60s) rồi retry.
 
 HTTP: httpx (dep runtime). VM có no_proxy chứa IPv6 bracket làm
 httpx lỗi InvalidURL khi đọc env (xem TOOLS.md) nên client dùng
@@ -69,6 +71,7 @@ import os
 import re
 import ssl
 import time
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
@@ -97,6 +100,13 @@ LAT_MIN, LAT_MAX = 8.0, 24.0
 LNG_MIN, LNG_MAX = 102.0, 110.0
 _REQUEST_TIMEOUT = 180.0
 _FETCH_RETRIES = 2
+# WDQS giới hạn 1 req/phút (429 "Aggressively rate-limiting to 1 req /
+# min" khi outage 2026-12-10): giãn cách tối thiểu giữa 2 query.
+_WDQS_MIN_GAP_SECONDS = 60.0
+# Chờ mặc định khi 429 không kèm Retry-After.
+_RATE_LIMIT_WAIT_DEFAULT = 60.0
+# Monotonic lúc bắt đầu request WDQS gần nhất (giãn cách giữa các nhóm).
+_LAST_WDQS_REQUEST_AT: float | None = None
 
 CULTURE_TYPES = ("heritage", "museum", "craft_village", "festival", "community")
 
@@ -155,11 +165,49 @@ def _http_client() -> httpx.Client:
     )
 
 
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """Số giây nên chờ nếu lỗi là 429 (đọc Retry-After), else None."""
+    resp = exc.response if isinstance(exc, httpx.HTTPStatusError) else None
+    if resp is None or resp.status_code != 429:
+        return None
+    raw = resp.headers.get("Retry-After")
+    if raw is None:
+        return _RATE_LIMIT_WAIT_DEFAULT
+    try:
+        return max(float(raw), _RATE_LIMIT_WAIT_DEFAULT)
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, OverflowError):
+        when = None
+    if when is not None:
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.UTC)
+        delta = (when - datetime.datetime.now(datetime.UTC)).total_seconds()
+        return max(delta, _RATE_LIMIT_WAIT_DEFAULT)
+    return _RATE_LIMIT_WAIT_DEFAULT
+
+
+def _pace_wdqs_request() -> None:
+    """Chờ đủ 60s kể từ request WDQS trước (limit 1 req/phút)."""
+    global _LAST_WDQS_REQUEST_AT
+    now = time.monotonic()
+    if _LAST_WDQS_REQUEST_AT is not None:
+        wait = _WDQS_MIN_GAP_SECONDS - (now - _LAST_WDQS_REQUEST_AT)
+        if wait > 0:
+            logger.info("culture sync: chờ %.0fs trước query WDQS (limit 1 req/phút)", wait)
+            time.sleep(wait)
+            now = time.monotonic()
+    _LAST_WDQS_REQUEST_AT = now
+
+
 def _fetch_group(client: httpx.Client, culture_type: str) -> list[dict]:
-    """Gọi SPARQL cho 1 nhóm, trả bindings thô (retry 2 lần)."""
+    """Gọi SPARQL cho 1 nhóm, trả bindings thô (retry 2 lần, tôn trọng 429)."""
     last_exc: Exception | None = None
     for attempt in range(_FETCH_RETRIES + 1):
         try:
+            _pace_wdqs_request()
             resp = client.get(
                 SPARQL_ENDPOINT,
                 params={"query": _QUERIES[culture_type], "format": "json"},
@@ -176,7 +224,17 @@ def _fetch_group(client: httpx.Client, culture_type: str) -> list[dict]:
                 "culture sync: %s fetch lần %d lỗi: %s",
                 culture_type, attempt + 1, exc,
             )
-            time.sleep(5 * (attempt + 1))
+            if attempt >= _FETCH_RETRIES:
+                break
+            wait = _retry_after_seconds(exc)
+            if wait is None:
+                wait = 5 * (attempt + 1)
+            else:
+                logger.info(
+                    "culture sync: %s bị 429, chờ %.0fs theo Retry-After",
+                    culture_type, wait,
+                )
+            time.sleep(wait)
     raise RuntimeError(f"fetch {culture_type} hỏng sau {_FETCH_RETRIES + 1} lần: {last_exc}")
 
 
