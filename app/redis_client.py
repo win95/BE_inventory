@@ -59,10 +59,17 @@ def get_client():
     if _client is None or _client_url != url:
         import redis.asyncio as redis
 
+        # Timeout nới hơn mặc định cũ (0.5s/1.0s): Redis AOF trên CephFS
+        # có thể stall >1s lúc fsync — 1 lần timeout không nên rớt ngay
+        # sang dict. retry_on_timeout: thử lại 1 lần (lệnh dùng ở đây
+        # đều idempotent); health_check_interval: bỏ connection cũ trong
+        # pool sau khi Redis restart.
         _client = redis.Redis.from_url(
             url,
-            socket_connect_timeout=0.5,
-            socket_timeout=1.0,
+            socket_connect_timeout=1.0,
+            socket_timeout=2.0,
+            retry_on_timeout=True,
+            health_check_interval=30,
             decode_responses=True,
         )
         _client_url = url
