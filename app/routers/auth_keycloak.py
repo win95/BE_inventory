@@ -90,7 +90,7 @@ async def get_discovery(client: httpx.AsyncClient) -> dict:
 
 
 @router.get("/api/auth/keycloak")
-async def auth_keycloak(request: Request):
+async def auth_keycloak(request: Request, kc_idp_hint: str = ""):
     if not _keycloak_configured():
         return _not_configured()
     # Chưa có email ở bước này (chưa qua IdP) nên giới hạn theo IP.
@@ -114,6 +114,9 @@ async def auth_keycloak(request: Request):
         "scope": "openid email profile",
         "state": state,
     }
+    # kc_idp_hint=google: đi thẳng tới Google, bỏ qua trang login Keycloak.
+    if kc_idp_hint in {"google"}:
+        params["kc_idp_hint"] = kc_idp_hint
     url = f"{discovery['authorization_endpoint']}?{urllib.parse.urlencode(params)}"
     response = RedirectResponse(url)
     # Minor 9: Secure chỉ khi request tới bằng https (production qua

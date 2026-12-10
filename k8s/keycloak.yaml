@@ -95,7 +95,7 @@ data:
             "syncMode": "IMPORT"
           },
           "displayName": "Google",
-          "enabled": false,
+          "enabled": true,
           "firstBrokerLoginFlowAlias": "first broker login",
           "providerId": "google"
         }
@@ -154,9 +154,8 @@ data:
 # - KC_HEALTH_ENABLED=true: 3 probe HTTP ở cổng quản trị 9000 —
 #   startup /health/started (tối đa 30×10s = 300s cho lần khởi động
 #   đầu + import realm), readiness /health/ready, liveness /health/live.
-# - GOOGLE_CLIENT_ID/SECRET để trống (IdP google TẮT trong realm) —
-#   khi bật IdP thì điền vào keycloak-secret + đổi 2 env dưới sang
-#   secretKeyRef (xem comment).
+# - GOOGLE_CLIENT_ID/SECRET lấy từ keycloak-secret (IdP google BẬT
+#   trong realm) — điền 2 key vào secret đã tạo tay trước khi apply.
 # - 1 replica, strategy Recreate (tránh 2 pod cùng import realm khi
 #   update). HA đa node cần cấu hình cache discovery — việc khác.
 # - runAsUser 1000 = user `keycloak` trong image quay.io/keycloak.
@@ -221,13 +220,17 @@ spec:
               value: "true"
             - name: KC_PROXY_HEADERS
               value: xforwarded
-            # Google IdP TẮT trong realm → để trống. Khi bật IdP: điền
-            # GOOGLE_CLIENT_ID/SECRET vào keycloak-secret rồi đổi 2 env
-            # này sang secretKeyRef (như KC_DB_PASSWORD ở trên).
+            # Google IdP BẬT trong realm — client ID/secret lấy từ keycloak-secret.
             - name: GOOGLE_CLIENT_ID
-              value: ""
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: GOOGLE_CLIENT_ID
             - name: GOOGLE_CLIENT_SECRET
-              value: ""
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: GOOGLE_CLIENT_SECRET
           ports:
             - containerPort: 8080
               name: http

@@ -74,7 +74,7 @@
         "syncMode": "IMPORT"
       },
       "displayName": "Google",
-      "enabled": false,
+      "enabled": true,
       "firstBrokerLoginFlowAlias": "first broker login",
       "providerId": "google"
     }
