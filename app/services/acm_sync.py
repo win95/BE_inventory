@@ -442,13 +442,79 @@ class AcmSyncWorker:
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._running = False
+        self._busy = False
+        self._next_run_at: datetime.datetime | None = None
+
+    @property
+    def is_running(self) -> bool:
+        """Đang chạy 1 lần sync (theo lịch hoặc trigger tay) không."""
+        return self._busy
+
+    @property
+    def next_run_at(self) -> datetime.datetime | None:
+        """Lần chạy theo lịch kế tiếp (ước tính), None khi worker chưa start."""
+        return self._next_run_at
+
+    def _acquire(self) -> bool:
+        """Chiếm cờ chạy (đồng bộ, không await giữa check/set nên không race trên 1 loop)."""
+        if self._busy:
+            return False
+        self._busy = True
+        return True
+
+    def _release(self) -> None:
+        self._busy = False
+
+    async def _do_run(
+        self, days: int | None = None, windows: tuple[int, ...] | None = None
+    ) -> dict:
+        """Chạy 1 lần sync + cập nhật next_run_at (gọi khi đã chiếm cờ)."""
+        result = await run_sync_once(days=days, windows=windows)
+        self._next_run_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+            seconds=config.ACM_SYNC_INTERVAL_SECONDS
+        )
+        return result
+
+    async def _run_guarded(
+        self, days: int | None = None, windows: tuple[int, ...] | None = None
+    ) -> dict | None:
+        """Chạy 1 lần sync có cờ busy (trả None khi đang bận — bỏ qua kỳ này)."""
+        if not self._acquire():
+            logger.info("ACM sync worker: đang chạy 1 lần sync khác, bỏ qua kỳ này.")
+            return None
+        try:
+            return await self._do_run(days=days, windows=windows)
+        finally:
+            self._release()
+
+    async def _triggered_run(
+        self, days: int | None = None, windows: tuple[int, ...] | None = None
+    ) -> None:
+        """Lần chạy do API trigger (nền): log kết quả, không raise ra ngoài."""
+        try:
+            result = await self._do_run(days=days, windows=windows)
+            logger.info("ACM sync worker: lần chạy trigger xong: %s", result)
+        except Exception:
+            logger.exception("ACM sync worker: lần chạy trigger lỗi")
+        finally:
+            self._release()
+
+    def run_now(
+        self, days: int | None = None, windows: tuple[int, ...] | None = None
+    ) -> bool:
+        """Trigger chạy ngay (API admin): False khi worker đang chạy (API trả 409)."""
+        if not self._acquire():
+            return False
+        asyncio.create_task(self._triggered_run(days=days, windows=windows))
+        return True
 
     async def _loop(self) -> None:
         await asyncio.sleep(_FIRST_RUN_DELAY_SECONDS)
         while self._running:
             try:
-                result = await run_sync_once()
-                logger.info("ACM sync worker: kỳ sync xong: %s", result)
+                result = await self._run_guarded()
+                if result is not None:
+                    logger.info("ACM sync worker: kỳ sync xong: %s", result)
             except Exception:
                 logger.exception("ACM sync worker: kỳ sync lỗi")
             await asyncio.sleep(config.ACM_SYNC_INTERVAL_SECONDS)
@@ -457,6 +523,9 @@ class AcmSyncWorker:
         if self._task is not None:
             return
         self._running = True
+        self._next_run_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+            seconds=_FIRST_RUN_DELAY_SECONDS
+        )
         self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:

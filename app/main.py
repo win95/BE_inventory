@@ -17,6 +17,7 @@ from .mcp_server import mcp_app, root_server, user_server
 from .routers import (
     accounts,
     activation,
+    admin_sync,
     auth_keycloak,
     leads,
     mcp_keys,
@@ -26,6 +27,7 @@ from .routers import (
     webhooks,
 )
 from .services import acm_sync as acm_sync_mod
+from .services import culture_sync as culture_sync_mod
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("awing.backend")
@@ -46,11 +48,13 @@ async def lifespan(app: FastAPI):
         crm.crm_worker.start()
         data_exports.export_worker.start()
         acm_sync_mod.acm_sync_worker.start()
+        culture_sync_mod.culture_sync_worker.start()
         logger.info("AWING backend ready — Postgres (DATA_API read-only)")
         yield
         await crm.crm_worker.stop()
         await data_exports.export_worker.stop()
         await acm_sync_mod.acm_sync_worker.stop()
+        await culture_sync_mod.culture_sync_worker.stop()
 
 
 app = FastAPI(title="AWING Backend", version="0.1.0", lifespan=lifespan)
@@ -94,6 +98,7 @@ app.include_router(me.router)
 app.include_router(webhooks.router)
 app.include_router(data_api_router.router)
 app.include_router(mcp_keys.router)
+app.include_router(admin_sync.router)
 # MCP server (Streamable HTTP, stateless, auth Bearer khóa JWT riêng) —
 # mount, không phải router FastAPI nên /mcp không vào OpenAPI.
 app.mount("/mcp", mcp_app)

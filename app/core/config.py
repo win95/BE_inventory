@@ -227,7 +227,7 @@ KC_DISCOVERY_CACHE_TTL_SECONDS = int(
 # Cache Data API trên Redis (backend chính từ 01/12/2026, xem
 # app/data_api/cache.py): Khách và Lead/Tài khoản đều 1h (3600s); invalidate bằng
 # TTL, bump DATA_CACHE_VERSION, hoặc tự động: sau mỗi lần sync ACM có ghi
-# dòng (worker định kỳ, lần chạy lúc khởi động, CLI sync_acm) BE gọi
+# dòng (worker định kỳ, lần chạy lúc khởi động, trigger qua API admin) BE gọi
 # cache.clear() — xoá data:* trên Redis + dict, giữ data:stale:*.
 DATA_API_GUEST_CACHE_TTL_SECONDS = int(
     os.environ.get("DATA_API_GUEST_CACHE_TTL_SECONDS", "3600")
@@ -247,6 +247,20 @@ ACM_SYNC_INTERVAL_SECONDS = int(os.environ.get("ACM_SYNC_INTERVAL_SECONDS", "216
 ACM_SYNC_DAYS = int(os.environ.get("ACM_SYNC_DAYS", "3"))
 ACM_SYNC_WINDOWS = tuple(
     int(x) for x in os.environ.get("ACM_SYNC_WINDOWS", "30,90,365").split(",") if x
+)
+# Đồng bộ Culture Points (2026-12-10, thiết kế lại không script):
+# CultureSyncWorker chạy mỗi khoảng này; lần đầu trễ 600s sau boot (1 lần
+# sync mất 5–10 phút chờ WDQS — để BE phục vụ API trước, tránh dội WDQS
+# ngay lúc restart); tắt riêng bằng CULTURE_SYNC_ENABLED=false (vẫn
+# trigger được tay qua API admin).
+CULTURE_SYNC_INTERVAL_SECONDS = int(
+    os.environ.get("CULTURE_SYNC_INTERVAL_SECONDS", "604800")
+)
+CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS = int(
+    os.environ.get("CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS", "600")
+)
+CULTURE_SYNC_ENABLED = os.environ.get("CULTURE_SYNC_ENABLED", "true").strip().lower() not in (
+    "0", "false", "no", "off",
 )
 # Rate limit /v1/*: 60 req/phút theo danh tính (khách theo IP, lead theo
 # lead_id, tài khoản theo email) — theo mẫu rate_limit.py.
@@ -270,6 +284,9 @@ __all__ = [
     "ACTIVATION_LINK_TTL_DAYS",
     "APP_ENV",
     "CONTACT_RATE_LIMIT_PER_MINUTE",
+    "CULTURE_SYNC_ENABLED",
+    "CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS",
+    "CULTURE_SYNC_INTERVAL_SECONDS",
     "CV_APPLY_RATE_LIMIT_PER_MINUTE",
     "DATABASE_URL",
     "DATA_API_GUEST_CACHE_TTL_SECONDS",

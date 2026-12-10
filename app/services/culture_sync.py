@@ -44,10 +44,12 @@ thị toàn quốc, KHÔNG gán nhầm tỉnh khác; số lượng báo trong su
 từ acm_province_daily (best-effort: NULL khi ACM chưa sync —
 endpoint lọc fallback theo tên tỉnh).
 
-Chu kỳ: Wikidata đổi chậm — chạy 1 lần/tuần bằng CLI
-``python -m app.sync_culture`` (cron tay trên máy tran / deploy);
-không gắn worker chạy nền như ACM (6h) vì dữ liệu gần như tĩnh.
-Mỗi lần chạy: lock advisory -> fetch từng nhóm -> upsert từng nhóm
+Chu kỳ: Wikidata đổi chậm — CultureSyncWorker chạy 1 lần/tuần
+(CULTURE_SYNC_INTERVAL_SECONDS, mặc định 604800s); lần đầu trễ 600s
+sau boot và bỏ qua nếu lần chạy ``ok`` gần nhất còn tươi. Trigger tay
+qua API admin POST /v1/admin/sync/culture/run (trả 202, chạy nền);
+không còn CLI (đã xóa app/sync_culture.py, thiết kế lại không script
+2026-12-10). Mỗi lần chạy: lock advisory -> fetch từng nhóm -> upsert từng nhóm
 trong 1 transaction riêng -> xóa dòng cũ của nhóm đã fetch OK mà lần
 này không còn (nhóm fetch hỏng thì GIỮ nguyên dòng cũ, status
 ``partial``) -> ghi 1 dòng ``culture_sync_runs`` -> nhả lock. Giữa 2
@@ -63,6 +65,7 @@ proxy env) thì đi trực tiếp, verify mặc định.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import datetime
 import json
@@ -80,6 +83,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import db
+from ..core import config
 from ..data_api.vn_tz import VN_TZ
 from ..models import CulturePoint, CultureSyncRun
 from ..repositories import acm_read_repo
@@ -539,3 +543,160 @@ async def run_sync_once() -> dict:
                 await s.close()
             except Exception:
                 logger.debug("culture sync: đóng session lỗi", exc_info=True)
+
+
+async def _last_ok_run_fresh(session: AsyncSession, interval_seconds: int) -> bool:
+    """Lần chạy ``ok`` gần nhất còn trong 1 interval không (để bỏ qua lần chạy đầu sau restart)."""
+    row = (
+        await session.execute(
+            select(CultureSyncRun.finished_at)
+            .where(CultureSyncRun.status == "ok")
+            .order_by(CultureSyncRun.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return False
+    finished = row if row.tzinfo is not None else row.replace(tzinfo=datetime.UTC)
+    age = (datetime.datetime.now(datetime.UTC) - finished).total_seconds()
+    return age < interval_seconds
+
+
+class CultureSyncWorker:
+    """Worker đồng bộ Culture Points (cùng mẫu AcmSyncWorker).
+
+    Lưu ý: run_sync_once dùng httpx sync + time.sleep nên 1 lần chạy
+    (5–10 phút) chặn event loop — chấp nhận được vì chỉ 1 lần/tuần và
+    BE 1 replica; không chạy to_thread (engine asyncpg gắn với loop
+    chính). Muốn không chặn thì tách worker ra service riêng (đã ghi
+    trong comment k8s/deployment.yaml).
+    """
+
+    def __init__(self) -> None:
+        self._task: asyncio.Task | None = None
+        self._running = False
+        self._busy = False
+        self._next_run_at: datetime.datetime | None = None
+
+    @property
+    def is_running(self) -> bool:
+        """Đang chạy 1 lần sync (theo lịch hoặc trigger tay) không."""
+        return self._busy
+
+    @property
+    def next_run_at(self) -> datetime.datetime | None:
+        """Lần chạy theo lịch kế tiếp (ước tính), None khi worker chưa start."""
+        return self._next_run_at
+
+    def _acquire(self) -> bool:
+        """Chiếm cờ chạy (đồng bộ, không await giữa check/set nên không race trên 1 loop)."""
+        if self._busy:
+            return False
+        self._busy = True
+        return True
+
+    def _release(self) -> None:
+        self._busy = False
+
+    async def _do_run(self) -> dict:
+        """Chạy 1 lần sync + cập nhật next_run_at (gọi khi đã chiếm cờ)."""
+        result = await run_sync_once()
+        self._next_run_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+            seconds=config.CULTURE_SYNC_INTERVAL_SECONDS
+        )
+        return result
+
+    async def _run_guarded(self) -> dict | None:
+        """Chạy 1 lần sync có cờ busy (trả None khi đang bận — bỏ qua kỳ này)."""
+        if not self._acquire():
+            logger.info("culture sync worker: đang chạy 1 lần sync khác, bỏ qua kỳ này.")
+            return None
+        try:
+            return await self._do_run()
+        finally:
+            self._release()
+
+    async def _triggered_run(self) -> None:
+        """Lần chạy do API trigger (nền): log kết quả, không raise ra ngoài."""
+        try:
+            result = await self._do_run()
+            logger.info("culture sync worker: lần chạy trigger xong: %s", result)
+        except Exception:
+            logger.exception("culture sync worker: lần chạy trigger lỗi")
+        finally:
+            self._release()
+
+    def run_now(self) -> bool:
+        """Trigger chạy ngay (API admin): False khi worker đang chạy (API trả 409)."""
+        if not self._acquire():
+            return False
+        asyncio.create_task(self._triggered_run())
+        return True
+
+    async def _skip_first_run_if_fresh(self) -> bool:
+        """True khi lần chạy ok gần nhất còn trong 1 interval (bỏ qua lần chạy đầu)."""
+        try:
+            session = db.connect()
+            try:
+                return await _last_ok_run_fresh(
+                    session, config.CULTURE_SYNC_INTERVAL_SECONDS
+                )
+            finally:
+                await session.close()
+        except Exception:
+            logger.warning(
+                "culture sync worker: không kiểm tra được lần chạy gần nhất — chạy như thường",
+                exc_info=True,
+            )
+            return False
+
+    async def _loop(self) -> None:
+        await asyncio.sleep(config.CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS)
+        skip_first = False
+        if self._running:
+            skip_first = await self._skip_first_run_if_fresh()
+        while self._running:
+            if skip_first:
+                skip_first = False
+                self._next_run_at = datetime.datetime.now(
+                    datetime.UTC
+                ) + datetime.timedelta(seconds=config.CULTURE_SYNC_INTERVAL_SECONDS)
+                logger.info(
+                    "culture sync worker: lần ok gần nhất còn tươi, bỏ qua lần chạy đầu."
+                )
+            else:
+                try:
+                    result = await self._run_guarded()
+                    if result is not None:
+                        logger.info("culture sync worker: kỳ sync xong: %s", result)
+                except Exception:
+                    logger.exception("culture sync worker: kỳ sync lỗi")
+            await asyncio.sleep(config.CULTURE_SYNC_INTERVAL_SECONDS)
+
+    def start(self) -> None:
+        if self._task is not None:
+            return
+        if not config.CULTURE_SYNC_ENABLED:
+            logger.info(
+                "culture sync worker: CULTURE_SYNC_ENABLED=false — không chạy theo lịch "
+                "(vẫn trigger được tay qua API admin)."
+            )
+            return
+        self._running = True
+        self._next_run_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(
+            seconds=config.CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS
+        )
+        self._task = asyncio.create_task(self._loop())
+
+    async def stop(self) -> None:
+        self._running = False
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+
+culture_sync_worker = CultureSyncWorker()

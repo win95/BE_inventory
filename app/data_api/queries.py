@@ -890,7 +890,8 @@ async def culture_points(
     ).scalar()
     if latest is None:
         raise NoDataError(
-            "Chưa có dữ liệu Culture Points — chạy `python -m app.sync_culture`."
+            "Chưa có dữ liệu Culture Points — worker culture sync chưa chạy "
+            "lần nào (xem GET /v1/admin/sync/status)."
         )
     as_of = latest.date().isoformat() if hasattr(latest, "date") else str(latest)
     stmt = (

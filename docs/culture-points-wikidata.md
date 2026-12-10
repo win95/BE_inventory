@@ -11,7 +11,7 @@ của nó.
 
 ```
 Wikidata SPARQL (query.wikidata.org/sparql, không key)
-  -> python -m app.sync_culture (1 lần/tuần, xem §Sync)
+  -> CultureSyncWorker (1 lần/tuần, xem §Sync)
   -> bảng culture_points (+ culture_sync_runs)
   -> GET /v1/culture-points (chỉ đọc, mở cho guest như views)
 ```
@@ -131,12 +131,21 @@ chất dữ liệu, không lộ thông tin riêng tư nào.
 
 ## Sync
 
-```bash
-python -m app.sync_culture        # chạy 1 lần rồi thoát, exit 0 khi ok/partial
-```
+Worker `CultureSyncWorker` chạy trong pod BE (mirror `AcmSyncWorker`,
+không còn CLI — đã xóa `app/sync_culture.py`, thiết kế lại không script
+2026-12-10):
 
-- Chu kỳ đề xuất: **1 lần/tuần** (cron tay trên máy tran / deploy).
-  Wikidata đổi chậm; không gắn worker chạy nền như ACM (6h).
+- Chu kỳ: **1 lần/tuần** (`CULTURE_SYNC_INTERVAL_SECONDS`, mặc định
+  604800s). Lần đầu trễ 600s sau boot (`CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS`)
+  và bỏ qua nếu lần chạy `ok` gần nhất còn tươi; tắt riêng bằng
+  `CULTURE_SYNC_ENABLED=false` (vẫn trigger được tay qua API).
+- Trigger tay / xem trạng thái qua API admin (header `X-MCP-Admin-Key`,
+  như `/v1/admin/mcp-keys`):
+  - `GET /v1/admin/sync/status` — lần chạy mới nhất từng sync + worker
+    đang chạy hay không + lần chạy kế tiếp ước tính.
+  - `GET /v1/admin/sync/runs?sync=culture&limit=20` — lịch sử chạy.
+  - `POST /v1/admin/sync/culture/run` — trả 202 ngay, chạy nền (1 lần
+    chạy mất 5–10 phút); 409 khi worker đang chạy.
 - Mỗi lần chạy: advisory lock (key 20261209) → fetch từng nhóm qua
   SPARQL (timeout 180s/nhóm, retry 2 lần) → upsert từng nhóm trong 1
   transaction riêng → xóa dòng cũ của nhóm đã fetch OK mà lần này
