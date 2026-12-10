@@ -747,9 +747,11 @@ async def meta(session: AsyncSession, locale: str = "vi") -> dict:
         ]
     industries = [{"code": name, "label": name} for name in await dims_repo.list_industries(session)]
     formats = [{"code": name, "label": name} for name in await dims_repo.list_ad_formats(session)]
+    # Meta chỉ liệt kê metric truy vấn trực tiếp được (loại DERIVED_METRICS).
     metrics = [
         {"key": k, "label": await labels_repo.get_label(session, "metric", k, locale), "min_tier": v}
         for k, v in policy.METRIC_MIN_TIER.items()
+        if k not in policy.DERIVED_METRICS
     ]
     return {
         "asOf": await asof(session),
