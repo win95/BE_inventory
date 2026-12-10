@@ -1,22 +1,62 @@
-"""Gửi email (BE 13) — hiện GIẢ LẬP theo quyết định fake API/data của tran
-(23/11/2026, cho R1): chưa chốt nhà cung cấp (SES/SendGrid — quyết định
-#4), nên hàm chỉ ghi log đầy đủ nội dung email và trả True, KHÔNG gửi thật.
-Khi chốt provider, thay thân hàm _send bằng client thật (giữ nguyên tên
-hàm + chữ ký) — Frontend và router không đổi.
-
-KHÔNG BAO GIỜ ghi mã OTP vào log ở nơi khác ngoài hàm này (log giả lập
-cần mã để kiểm thử end-to-end khi chưa có email thật — xem ghi chú trong
-_send: mã chỉ xuất hiện trong log fake, provider thật không log body).
-"""
+"""Gửi email (BE 13) — "fake" ghi log (mặc định); "smtp" gửi thật qua Lark Mail SMTP."""
 
 import logging
+import smtplib
+from email.message import EmailMessage
 
-from . import config
+from .core import config
 
 logger = logging.getLogger("awing.email")
 
+# Timeout mỗi lần gọi SMTP (tránh request treo khi Lark Mail không phản hồi).
+_SMTP_TIMEOUT_SECONDS = 30
+
+
+def _send_smtp(to: str, subject: str, body: str) -> bool:
+    # Service call: gửi thật qua Lark Mail SMTP — không log body/token.
+    if not config.SMTP_USER or not config.SMTP_PASSWORD:
+        logger.error(
+            "SMTP chưa cấu hình SMTP_USER/SMTP_PASSWORD — không gửi được email tới %s",
+            to,
+        )
+        return False
+    msg = EmailMessage()
+    msg["From"] = config.EMAIL_FROM
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg.set_content(body)
+    try:
+        if config.SMTP_USE_SSL:
+            server = smtplib.SMTP_SSL(
+                config.SMTP_HOST, config.SMTP_PORT, timeout=_SMTP_TIMEOUT_SECONDS
+            )
+        else:
+            server = smtplib.SMTP(
+                config.SMTP_HOST, config.SMTP_PORT, timeout=_SMTP_TIMEOUT_SECONDS
+            )
+            server.starttls()
+        with server:
+            server.login(config.SMTP_USER, config.SMTP_PASSWORD)
+            server.send_message(msg)
+    except (smtplib.SMTPException, OSError) as exc:
+        logger.error("Gửi email SMTP tới %s thất bại: %s", to, exc.__class__.__name__)
+        return False
+    logger.info("Đã gửi email SMTP tới %s subject=%s", to, subject)
+    return True
+
 
 def _send(to: str, subject: str, body: str) -> bool:
+    # QUY TẮC LOG MẬT KHẨU (BE 40c fix Minor 14 — audit 30/11/2026):
+    # mật khẩu thô (OTP / mật khẩu tạm thời / mật khẩu mới) CHỈ xuất
+    # hiện trong log ở nhánh fake bên dưới — body email giả lập cần nó
+    # để kiểm thử end-to-end khi chưa có email thật. KHÔNG log mật khẩu
+    # ở bất kỳ logger.info/warning/error nào khác trong app/ (đã grep:
+    # chỉ _send này nhận body chứa mật khẩu; pipeline/login/activation
+    # chỉ log email/sub, không log password).
+    # TODO (khi chốt SES — quyết định #4, BE 13): thay thân hàm này bằng
+    # client SES thật; nhánh provider thật BÊN DƯỚI không được log body
+    # (chỉ log to/subject + message-id) — nếu ai đó thêm logger.info
+    # body ở nhánh thật thì mật khẩu sẽ rò vào log production.
     if config.EMAIL_PROVIDER == "fake":
         logger.info(
             "[FAKE EMAIL] from=%s to=%s subject=%s\n%s",
@@ -26,6 +66,11 @@ def _send(to: str, subject: str, body: str) -> bool:
             body,
         )
         return True
+    if config.EMAIL_PROVIDER == "smtp":
+        # Provider thật (Lark Mail): gửi qua SMTP, không log body (xem _send_smtp).
+        return _send_smtp(to, subject, body)
+    # Nhánh provider thật: KHÔNG log body (body có thể chứa mật khẩu) —
+    # chỉ báo lỗi cấu hình, không lộ nội dung email.
     logger.error(
         "Email provider '%s' chưa được cài đặt — xem BE 13 (quyết định #4)",
         config.EMAIL_PROVIDER,
@@ -51,11 +96,72 @@ def send_otp_email(to: str, code: str, locale: str = "vi") -> bool:
     return _send(to, subject, body)
 
 
-def send_newsletter_confirm(to: str, token: str, locale: str = "vi") -> bool:
-    from . import config as _config
+def send_account_activation(to: str, password: str, activation_url: str, locale: str = "vi") -> bool:
+    # Mật khẩu thô chỉ xuất hiện trong body của log fake email này (xem
+    # quy tắc ở _send); provider thật không log body.
+    if locale == "en":
+        subject = "Your AWING account is ready — activate and set your password"
+        body = (
+            "Your AWING account has been created.\n"
+            f"Temporary password: {password}\n"
+            f"Open this link to activate your account and set a new password "
+            f"(valid {config.ACTIVATION_LINK_TTL_DAYS} days):\n{activation_url}\n"
+            "If you don't change it, you can keep signing in with the "
+            "temporary password above.\n"
+            "If you didn't request this, ignore this email."
+        )
+    else:
+        subject = "Tài khoản AWING của bạn đã sẵn sàng — kích hoạt và đặt mật khẩu"
+        body = (
+            "Tài khoản AWING của bạn đã được tạo.\n"
+            f"Mật khẩu tạm thời: {password}\n"
+            f"Bấm vào liên kết sau để kích hoạt tài khoản và đặt mật khẩu mới "
+            f"(hiệu lực {config.ACTIVATION_LINK_TTL_DAYS} ngày):\n{activation_url}\n"
+            "Nếu bạn không đổi mật khẩu, vẫn đăng nhập được bằng mật khẩu "
+            "tạm thời trên.\n"
+            "Nếu bạn không yêu cầu, cứ bỏ qua email này."
+        )
+    return _send(to, subject, body)
 
+
+def send_new_password(to: str, password: str, locale: str = "vi") -> bool:
+    # Quên mật khẩu (M4): email chứa mật khẩu mới — user đăng nhập ngay
+    # được, đổi lại sau qua link kích hoạt.
+    if locale == "en":
+        subject = "Your new AWING password"
+        body = (
+            "Your AWING password has been reset.\n"
+            f"New password: {password}\n"
+            "Sign in with this password, then change it from your account "
+            "page (or via the activation link in your welcome email).\n"
+            "If you didn't request this, contact AWING support."
+        )
+    else:
+        subject = "Mật khẩu mới cho tài khoản AWING của bạn"
+        body = (
+            "Mật khẩu tài khoản AWING của bạn đã được đặt lại.\n"
+            f"Mật khẩu mới: {password}\n"
+            "Đăng nhập bằng mật khẩu này, rồi đổi lại trong trang tài khoản "
+            "(hoặc qua link kích hoạt trong email chào mừng).\n"
+            "Nếu bạn không yêu cầu, hãy liên hệ hỗ trợ AWING."
+        )
+    return _send(to, subject, body)
+
+
+def send_export_email(to: str, link: str, fmt: str) -> bool:
+    # R2-1 (BE 37): link tải file dữ liệu — gửi qua _send như các mail khác.
+    subject = "File dữ liệu AWING của bạn đã sẵn sàng"
+    body = (
+        f"File dữ liệu AWING ({fmt.upper()}) của bạn đã sẵn sàng.\n"
+        f"Tải tại: {link}\n"
+        f"Link hết hạn sau {config.EXPORT_LINK_TTL_DAYS} ngày."
+    )
+    return _send(to, subject, body)
+
+
+def send_newsletter_confirm(to: str, token: str, locale: str = "vi") -> bool:
     link = (
-        f"{_config.FRONTEND_URL}/{locale}/newsletter/confirm?token={token}"
+        f"{config.FRONTEND_URL}/{locale}/newsletter/confirm?token={token}"
     )
     if locale == "en":
         subject = "Confirm your AWING subscription"

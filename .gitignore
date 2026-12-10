@@ -4,3 +4,8 @@
 __pycache__/
 *.pyc
 .env
+exports/
+tests/
+uploads/
+# conftest.py ở root chỉ set env test local (JWT_SECRET/DATABASE_URL) — không commit.
+/conftest.py

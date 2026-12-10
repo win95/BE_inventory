@@ -1,0 +1,62 @@
+# ConfigMap BE — CHỈ biến KHÔNG secret.
+#
+# REDIS_URL chứa password nên KHÔNG để ở đây — nằm trong Secret
+# (k8s/secret.yaml). Tương tự: JWT_SECRET, KEYCLOAK_*_SECRET,
+# STRAPI_WEBHOOK_SECRET, REVALIDATE_SECRET, TURNSTILE_SECRET.
+#
+# FRONTEND_ORIGIN / FRONTEND_URL / STRAPI_URL: đổi theo địa chỉ thật
+# của FE + Strapi trong cluster (dưới đây là giá trị theo tên service
+# giả định — sửa khi FE/Strapi lên k8s với tên service khác).
+#
+# OIDC trên k8s (xem docs/docker-k8s.md §OIDC):
+# - KEYCLOAK_URL = domain PUBLIC https://auth.awing.cloud: discovery
+#   document quảng cáo theo KC_HOSTNAME (public) nên authorize redirect
+#   cho trình duyệt đúng; BE trong pod gọi discovery/token/userinfo
+#   qua URL public này = hairpin qua Ingress LB. Chạy được trên
+#   Hetzner k3s khi LB public tới được từ pod; không chạy được thì
+#   bật fallback hostAliases trong deployment.yaml.
+# - KEYCLOAK_ADMIN_URL = service Keycloak NỘI BỘ: Admin API (tạo/tìm/
+#   đọc user, reset password) không cần qua public — đi thẳng trong
+#   cluster, nhanh hơn và không phụ thuộc Ingress/DNS ngoài.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: be-config
+  namespace: pmo
+  labels:
+    app: awing-be
+data:
+  KEYCLOAK_URL: "https://auth.awing.cloud"
+  # Admin API đi nội bộ (xem header). Để trống = dùng KEYCLOAK_URL.
+  KEYCLOAK_ADMIN_URL: "http://keycloak.pmo.svc.cluster.local:8080"
+  KEYCLOAK_REALM: "awing"
+  KEYCLOAK_CLIENT_ID: "awing-web"
+  KEYCLOAK_SERVICE_CLIENT_ID: "awing-be"
+  # Origin trình duyệt thấy FE (CORS + redirect URI OIDC) — đổi theo
+  # domain FE thật.
+  FRONTEND_ORIGIN: "https://awing.cloud"
+  # FE (revalidate) + Strapi (tìm kiếm) trong cluster — đổi theo tên
+  # service thật khi FE/Strapi lên k8s.
+  FRONTEND_URL: "http://frontend.pmo.svc.cluster.local:3000"
+  STRAPI_URL: "http://strapi.pmo.svc.cluster.local:1337"
+  DATA_CACHE_VERSION: "5"
+  EMAIL_PROVIDER: "fake"
+  EMAIL_FROM: "no-reply@awing.cloud"
+  OTP_TTL_MINUTES: "10"
+  OTP_MAX_ATTEMPTS: "5"
+  OTP_RESEND_COOLDOWN_SECONDS: "60"
+  LEAD_TOKEN_EXPIRE_MINUTES: "60"
+  DATA_API_RATE_LIMIT_PER_MINUTE: "60"
+  LOGIN_RATE_LIMIT_PER_MINUTE: "5"
+  REGISTER_RATE_LIMIT_PER_MINUTE: "5"
+  ME_PATCH_RATE_LIMIT_PER_MINUTE: "5"
+  LEAD_RATE_LIMIT_PER_MINUTE: "5"
+  CONTACT_RATE_LIMIT_PER_MINUTE: "5"
+  NEWSLETTER_RATE_LIMIT_PER_MINUTE: "5"
+  EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: "5"
+  CV_APPLY_RATE_LIMIT_PER_MINUTE: "3"
+  # Đồng bộ Culture Points (2026-12-10, không script): worker chạy mỗi 7
+  # ngày; lần đầu trễ 600s sau boot; tắt riêng bằng false.
+  CULTURE_SYNC_INTERVAL_SECONDS: "604800"
+  CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS: "600"
+  CULTURE_SYNC_ENABLED: "true"

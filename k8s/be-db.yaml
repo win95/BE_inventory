@@ -1,0 +1,129 @@
+# Postgres cho BE (facts /v1) trên k8s — StatefulSet 1 replica.
+#
+# - DB RIÊNG của BE, không dùng chung DB Strapi của FE hay DB Keycloak.
+#   /v1 chạy trên Postgres bắt buộc DATABASE_URL từ r2 9302440 (commit
+#   00659ea) — k8s BE viết thời SQLite nên trước đây chưa có DB này.
+#   Dữ liệu facts/dim nằm đây — backup volume này cùng với be-data
+#   (xem docs/docker-k8s.md).
+# - Service name BẮT BUỘC `be-db` (khớp tên service trong compose):
+#   trong cùng namespace pmo, FE sẽ dùng tên `postgres` cho DB Strapi
+#   nên KHÔNG được đặt tên service này là `postgres` — DATABASE_URL
+#   trong k8s/secret.yaml trỏ be-db.pmo.svc.cluster.local.
+# - POSTGRES_DB/POSTGRES_USER = awing; mật khẩu từ Secret `be-secret`
+#   key BE_DB_PASSWORD — PHẢI TRÙNG mật khẩu nhúng trong DATABASE_URL
+#   của Secret đó (BE đăng nhập bằng user/pass trong URL).
+# - Schema init: ConfigMap `be-db-schema` (nội dung db/awing_schema.sql,
+#   generate bằng script — xem k8s/be-db-schema.yaml) mount vào
+#   /docker-entrypoint-initdb.d/01-awing_schema.sql — giống compose mount
+#   ./db/awing_schema.sql:/docker-entrypoint-initdb.d/01-awing_schema.sql:ro.
+#   Script init của postgres CHỈ chạy lần đầu khi PVC còn trống; đổi
+#   schema sau đó KHÔNG tự áp — chạy tay bằng psql vào pod be-db-0
+#   (vd: kubectl -n pmo exec -it statefulset/be-db -- psql -U awing
+#   -d awing -f <file-schema-mới>), rồi restart Deployment be.
+# - 1 replica, PVC RWO 2Gi. Postgres 1 node, không replication ở đây
+#   (muốn HA thì dùng operator/CloudNativePG — việc khác).
+# - PGDATA trỏ vào subdir (khuyến nghị khi mount volume vào
+#   /var/lib/postgresql/data trên k8s).
+# - runAsUser 999 = user `postgres` trong image postgres:16.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: be-db
+  namespace: pmo
+  labels:
+    app: be-db
+spec:
+  serviceName: be-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: be-db
+  template:
+    metadata:
+      labels:
+        app: be-db
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:16
+          env:
+            - name: POSTGRES_DB
+              value: awing
+            - name: POSTGRES_USER
+              value: awing
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: be-secret
+                  key: BE_DB_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+              name: postgres
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "awing", "-d", "awing"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "awing", "-d", "awing"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: be-db-data
+              mountPath: /var/lib/postgresql/data
+            - name: be-db-schema
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+      volumes:
+        - name: be-db-schema
+          configMap:
+            name: be-db-schema
+  volumeClaimTemplates:
+    - metadata:
+        name: be-db-data
+        labels:
+          app: be-db
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: csi-cephfs-sc
+        resources:
+          requests:
+            storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: be-db
+  namespace: pmo
+  labels:
+    app: be-db
+spec:
+  selector:
+    app: be-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432

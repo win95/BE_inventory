@@ -1,13 +1,4 @@
-"""Tìm kiếm (BE 18-20, SRCH-01/02/03).
-
-GET /api/search?q=...&locale=vi|en|all&market=vn|all&type=products,news
-    &page=1&pageSize=20
-Trả { results: [{type, slug, title, summary, url, locale, market, date}],
-      facets: {all, products, solutions, resources, events, news, jobs},
-      total, page, pageSize, source }.
-- source "strapi": chỉ mục đọc live từ Strapi (cache 5 phút).
-- source "fallback": Strapi không tới được — chỉ có 6 sản phẩm + 26 solution.
-"""
+"""Tìm kiếm (BE 18-20, SRCH-01/02/03)."""
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
@@ -18,7 +9,7 @@ router = APIRouter()
 
 
 @router.get("/api/search")
-def search_api(
+async def search_api(
     q: str = Query(min_length=1, max_length=200),
     locale: str = Query(default="vi", pattern=r"^(vi|en|all)$"),
     market: str = Query(default="vn", pattern=r"^(vn|global|id|th|all)$"),
@@ -41,6 +32,6 @@ def search_api(
                 },
             )
         types = wanted
-    return engine.search(
+    return await engine.search(
         q, locale=locale, market=market, types=types, page=page, page_size=pageSize
     )

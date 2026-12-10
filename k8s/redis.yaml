@@ -1,0 +1,105 @@
+# Redis BE trên k8s — StatefulSet 1 replica (xem docs/docker-k8s.md).
+#
+# - Giữ đúng tính chất như compose: AOF (dữ liệu sống qua restart),
+#   maxmemory 512MB, noeviction (giữ session/denylist/rate limit/cache
+#   Data API — KHÔNG được xoá key nào), requirepass từ Secret
+#   (redis-secret, không ghi password trong manifest này).
+# - 1 replica, PVC RWO 1Gi (StatefulSet + volumeClaimTemplates).
+#   Redis này là cache/session: mất dữ liệu = cache miss + BE
+#   fallback dict trong bộ nhớ (fail-open) — không cần backup như DB.
+# - StatefulSet (không phải Deployment) vì dữ liệu trên PVC gắn với
+#   identity ổn định của pod.
+# - runAsUser 999 = user `redis` trong image redis:7-alpine (kiểm tra
+#   lại khi chạy lần đầu: pod phải đọc/ghi được /data trên PVC).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-be
+  namespace: pmo
+  labels:
+    app: redis-be
+spec:
+  serviceName: redis-be
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-be
+  template:
+    metadata:
+      labels:
+        app: redis-be
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          # Password lấy từ Secret qua env, không ghi trong command
+          # (tránh lộ trong `kubectl describe`); sh -c để expand env.
+          command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction --requirepass \"$REDIS_BE_PASSWORD\""]
+          env:
+            - name: REDIS_BE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: redis-secret
+                  key: REDIS_BE_PASSWORD
+          ports:
+            - containerPort: 6379
+              name: redis
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli -a \"$REDIS_BE_PASSWORD\" ping"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli -a \"$REDIS_BE_PASSWORD\" ping"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: redis-data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: redis-data
+        labels:
+          app: redis-be
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: csi-cephfs-sc
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-be
+  namespace: pmo
+  labels:
+    app: redis-be
+spec:
+  selector:
+    app: redis-be
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
