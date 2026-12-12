@@ -97,14 +97,49 @@ async def views_total(
 async def kpi_window(
     session: AsyncSession, window_days: int, as_of: str
 ) -> dict | None:
-    """1 dòng acm_kpi_window (window_days, as_of) — None khi chưa sync cửa sổ đó."""
+    """Hàng acm_kpi_window toàn quốc (province_code '') — None khi chưa sync."""
     return await get_dict(
         session,
         select(AcmKpiWindow).where(
             AcmKpiWindow.window_days == window_days,
             AcmKpiWindow.as_of == _as_date(as_of),
+            AcmKpiWindow.province_code == "",
         ),
     )
+
+
+async def kpi_window_scope(
+    session: AsyncSession, window_days: int, as_of: str,
+    province_codes: list[str],
+) -> dict | None:
+    """Cộng KPI window các tỉnh trong phạm vi; None khi thiếu hàng tỉnh nào."""
+    if not province_codes:
+        return None
+    row = (
+        await session.execute(
+            select(
+                func.count().label("n_rows"),
+                func.coalesce(func.sum(AcmKpiWindow.views), 0).label("views"),
+                func.coalesce(func.sum(AcmKpiWindow.views_prev), 0).label("views_prev"),
+                func.coalesce(func.sum(AcmKpiWindow.places), 0).label("places"),
+                func.coalesce(func.sum(AcmKpiWindow.places_prev), 0).label("places_prev"),
+            ).where(
+                AcmKpiWindow.window_days == window_days,
+                AcmKpiWindow.as_of == _as_date(as_of),
+                AcmKpiWindow.province_code.in_(province_codes),
+            )
+        )
+    ).mappings().one()
+    # Thiếu hàng của tỉnh nào (sync theo tỉnh chưa chạy/hỏng dở) thì
+    # tổng sẽ thiếu hụt lặng lẽ — trả None để caller fallback daily.
+    if int(row["n_rows"] or 0) != len(set(province_codes)):
+        return None
+    return {
+        "views": int(row["views"] or 0),
+        "views_prev": int(row["views_prev"] or 0),
+        "places": int(row["places"] or 0),
+        "places_prev": int(row["places_prev"] or 0),
+    }
 
 
 async def places_on(

@@ -59,6 +59,30 @@ async def _upsert(
     return len(rows)
 
 
+def _kpi_window_rows(row, window: int, as_of: datetime.date, province_code: str) -> list[dict]:
+    """1 dòng fn_network_kpi -> hàng acm_kpi_window ('' = toàn quốc)."""
+    if row is None:
+        return []
+    return [
+        {
+            "window_days": window,
+            "as_of": as_of,
+            "province_code": province_code,
+            "views": row.views,
+            "views_prev": row.views_prev,
+            "views_change_pct": row.views_change_pct,
+            "avg_views_per_day": row.avg_views_per_day,
+            "views_per_minute": row.views_per_minute,
+            "places": row.places,
+            "places_prev": row.places_prev,
+            "partners": row.partners,
+            "partners_prev": row.partners_prev,
+            "provinces": row.provinces,
+            "provinces_total": row.provinces_total,
+        }
+    ]
+
+
 async def _invalidate_data_cache() -> None:
     """Xoá cache /v1 sau khi sync đã ghi dòng (mọi đường: worker, lần chạy"""
     try:
@@ -267,7 +291,7 @@ async def run_sync_once(
 
         # Window: KPI + top partners không tách được theo ngày (distinct
         # toàn cửa sổ) nên sync snapshot theo từng cửa sổ chuẩn.
-        # Danh sách tỉnh cho call top-partners theo tỉnh: distinct mã
+        # Danh sách tỉnh cho call KPI + top-partners theo tỉnh: distinct mã
         # tỉnh đã sync trong acm_province_daily (daily chạy trước trong
         # cùng lần sync nên đủ 34 tỉnh ngay từ lần sync đầu; chỉ khi
         # daily không ra tỉnh nào mới chỉ sync hàng toàn quốc).
@@ -293,6 +317,10 @@ async def run_sync_once(
             province_codes = []
         for window in win_days:
             win_from = as_of - datetime.timedelta(days=window - 1)
+            # KPI window: hàng toàn quốc (province_code '') + 1 call /
+            # tỉnh để snapshot lọc tỉnh/miền đọc nguồn window thay vì
+            # daily (views daily có thể = 0 khi sync tăng dần chưa
+            # backfill). Chi phí thêm: 3 cửa sổ x số tỉnh call/run.
             await _run_step(
                 f"fn_network_kpi({window}d)",
                 lambda wf=win_from: acm_fn.network_kpi(
@@ -300,29 +328,24 @@ async def run_sync_once(
                     acm_fn.FnNetworkKpiParams(from_date=wf, to_date=as_of),
                 ),
                 AcmKpiWindow,
-                ("window_days", "as_of"),
-                lambda row, w=window: (
-                    []
-                    if row is None
-                    else [
-                        {
-                            "window_days": w,
-                            "as_of": as_of,
-                            "views": row.views,
-                            "views_prev": row.views_prev,
-                            "views_change_pct": row.views_change_pct,
-                            "avg_views_per_day": row.avg_views_per_day,
-                            "views_per_minute": row.views_per_minute,
-                            "places": row.places,
-                            "places_prev": row.places_prev,
-                            "partners": row.partners,
-                            "partners_prev": row.partners_prev,
-                            "provinces": row.provinces,
-                            "provinces_total": row.provinces_total,
-                        }
-                    ]
-                ),
+                ("window_days", "as_of", "province_code"),
+                lambda row, w=window: _kpi_window_rows(row, w, as_of, ""),
             )
+            for code in province_codes:
+                await _run_step(
+                    f"fn_network_kpi({window}d, {code})",
+                    lambda wf=win_from, c=code: acm_fn.network_kpi(
+                        acm_session,
+                        acm_fn.FnNetworkKpiParams(
+                            from_date=wf, to_date=as_of, province_code=c
+                        ),
+                    ),
+                    AcmKpiWindow,
+                    ("window_days", "as_of", "province_code"),
+                    lambda row, w=window, c=code: _kpi_window_rows(
+                        row, w, as_of, c
+                    ),
+                )
             # Top partners: giữ call toàn quốc (province_code '' — phục vụ
             # view không lọc) + thêm 1 call / tỉnh (limit 100 để re-rank
             # theo miền được chính xác: top-10 mỗi tỉnh có thể sót

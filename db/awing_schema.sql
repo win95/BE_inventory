@@ -388,6 +388,7 @@ CREATE TABLE IF NOT EXISTS acm_places_category_mien (
 CREATE TABLE IF NOT EXISTS acm_kpi_window (
     window_days INTEGER NOT NULL,
     as_of DATE NOT NULL,
+    province_code TEXT NOT NULL DEFAULT '',
     views BIGINT NOT NULL DEFAULT 0,
     views_prev BIGINT NOT NULL DEFAULT 0,
     views_change_pct DOUBLE PRECISION,
@@ -400,8 +401,11 @@ CREATE TABLE IF NOT EXISTS acm_kpi_window (
     provinces INTEGER NOT NULL DEFAULT 0,
     provinces_total INTEGER NOT NULL DEFAULT 0,
     synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (window_days, as_of)
+    PRIMARY KEY (window_days, as_of, province_code)
 );
+-- 2026-12-11: KPI window theo tỉnh — province_code '' = hàng toàn quốc (DB cũ nhận cột + PK mới qua 2 câu dưới, chạy lại an toàn, khối DO 1 dòng để splitter không cắt nhầm).
+ALTER TABLE acm_kpi_window ADD COLUMN IF NOT EXISTS province_code TEXT NOT NULL DEFAULT '';
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'acm_kpi_window_pkey' AND pg_get_constraintdef(oid) LIKE '%province_code%') THEN ALTER TABLE acm_kpi_window DROP CONSTRAINT acm_kpi_window_pkey; ALTER TABLE acm_kpi_window ADD PRIMARY KEY (window_days, as_of, province_code); END IF; END $$;
 
 CREATE TABLE IF NOT EXISTS acm_top_partners_window (
     window_days INTEGER NOT NULL,

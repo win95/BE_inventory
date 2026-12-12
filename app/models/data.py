@@ -236,10 +236,13 @@ class AcmPlacesCategoryMien(Base):
 
 
 class AcmKpiWindow(Base):
+    """KPI 1 cửa sổ — 1 dòng / (cửa sổ, as_of, tỉnh); province_code '' = toàn quốc."""
+
     __tablename__ = "acm_kpi_window"
 
     window_days: Mapped[int] = mapped_column(Integer, primary_key=True)
     as_of: Mapped[str] = mapped_column(Date, primary_key=True)
+    province_code: Mapped[str] = mapped_column(String, primary_key=True, default="")
     views: Mapped[int] = mapped_column(BigInteger, default=0)
     views_prev: Mapped[int] = mapped_column(BigInteger, default=0)
     views_change_pct: Mapped[float | None] = mapped_column(Float, nullable=True)

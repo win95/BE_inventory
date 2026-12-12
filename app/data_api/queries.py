@@ -145,6 +145,53 @@ async def _mien_label(session: AsyncSession, region: str) -> str | None:
     return await labels_repo.get_label_or_none(session, "region", region)
 
 
+async def _partners_in_scope(
+    session: AsyncSession, days: int, codes: list[str] | None,
+) -> tuple[int | None, str | None]:
+    """partners distinct trong phạm vi từ top-partners window (repo call)."""
+    partners = None
+    partners_note: str | None = None
+    if days in (30, 90, 365):
+        if not codes:
+            # Miền/tỉnh không khớp: views/places đã = 0 theo đường
+            # daily với codes=[] nên partners = 0 cho nhất quán.
+            partners = 0
+            partners_note = (
+                "Miền/tỉnh đã chọn không khớp nhau (tỉnh không thuộc "
+                "miền) nên không có đối tác trong phạm vi."
+            )
+        else:
+            as_of_p = await acm_read_repo.latest_top_partners_asof(
+                session, days, province_codes=codes
+            )
+            if as_of_p is not None:
+                partners = await acm_read_repo.count_partners_in_scope(
+                    session, days, as_of_p, codes
+                )
+            elif await acm_read_repo.latest_province_partners_asof(
+                session, days
+            ) is not None:
+                # Đã sync theo tỉnh nhưng phạm vi này không có
+                # đối tác nào (vd tỉnh không có workspace).
+                partners = 0
+                partners_note = (
+                    "Không có đối tác trong phạm vi đã chọn cho cửa sổ "
+                    f"{days} ngày."
+                )
+            else:
+                partners_note = (
+                    "Chưa có dữ liệu đối tác theo tỉnh cho cửa sổ "
+                    f"{days} ngày (đồng bộ theo tỉnh chưa chạy) nên "
+                    "partners trả null."
+                )
+    else:
+        partners_note = (
+            "partners (distinct toàn cửa sổ) chỉ có cho cửa sổ "
+            "30/90/365 đã đồng bộ nên trả null với cửa sổ này."
+        )
+    return partners, partners_note
+
+
 async def snapshot(
     session: AsyncSession, identity: Identity, days: int,
     include_views: bool = True,
@@ -165,9 +212,17 @@ async def snapshot(
 
     codes = await _filter_codes(session, region, province)
     kpi = None
+    scope_kpi = None
     partners_note: str | None = None
     if codes is None:
         kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
+    elif codes and days in (30, 90, 365):
+        # Lọc tỉnh/miền + cửa sổ chuẩn: views/places từ KPI window
+        # theo tỉnh (không phụ thuộc views daily); thiếu hàng tỉnh
+        # nào thì scope_kpi None -> fallback đường daily như cũ.
+        scope_kpi = await acm_read_repo.kpi_window_scope(
+            session, days, end.isoformat(), codes
+        )
     if kpi is not None:
         cur_views = int(kpi["views"] or 0)
         places = int(kpi["places"] or 0)
@@ -180,6 +235,25 @@ async def snapshot(
             growth = round(float(growth), 2)
         per_day = round(float(kpi["avg_views_per_day"] or 0), 2)
         per_minute = round(float(kpi["views_per_minute"] or 0), 2)
+    elif scope_kpi is not None:
+        cur_views = scope_kpi["views"]
+        places = scope_kpi["places"]
+        places_prev = scope_kpi["places_prev"]
+        # partners giữ đường distinct từ top-partners window (không
+        # cộng hàng tỉnh của KPI window — workspace nhiều tỉnh sẽ
+        # double-count); partners_prev vẫn null như đường daily.
+        partners, partners_note = await _partners_in_scope(session, days, codes)
+        partners_prev = None
+        provinces_total = len(codes)
+        growth = None
+        if scope_kpi["views_prev"]:
+            growth = round(
+                (cur_views - scope_kpi["views_prev"]) * 100.0
+                / scope_kpi["views_prev"],
+                2,
+            )
+        per_day = round(cur_views / days, 2) if days else 0
+        per_minute = round(per_day / 1440, 2)
     else:
         cur_views = await acm_read_repo.views_total(
             session, start.isoformat(), end.isoformat(),
@@ -195,46 +269,8 @@ async def snapshot(
         places_prev = await acm_read_repo.places_on(
             session, prev_end.isoformat(), province_codes=codes
         )
-        partners = None
+        partners, partners_note = await _partners_in_scope(session, days, codes)
         partners_prev = None
-        if days in (30, 90, 365):
-            if not codes:
-                # Miền/tỉnh không khớp: views/places đã = 0 theo đường
-                # daily với codes=[] nên partners = 0 cho nhất quán.
-                partners = 0
-                partners_note = (
-                    "Miền/tỉnh đã chọn không khớp nhau (tỉnh không thuộc "
-                    "miền) nên không có đối tác trong phạm vi."
-                )
-            else:
-                as_of_p = await acm_read_repo.latest_top_partners_asof(
-                    session, days, province_codes=codes
-                )
-                if as_of_p is not None:
-                    partners = await acm_read_repo.count_partners_in_scope(
-                        session, days, as_of_p, codes
-                    )
-                elif await acm_read_repo.latest_province_partners_asof(
-                    session, days
-                ) is not None:
-                    # Đã sync theo tỉnh nhưng phạm vi này không có
-                    # đối tác nào (vd tỉnh không có workspace).
-                    partners = 0
-                    partners_note = (
-                        "Không có đối tác trong phạm vi đã chọn cho cửa sổ "
-                        f"{days} ngày."
-                    )
-                else:
-                    partners_note = (
-                        "Chưa có dữ liệu đối tác theo tỉnh cho cửa sổ "
-                        f"{days} ngày (đồng bộ theo tỉnh chưa chạy) nên "
-                        "partners trả null."
-                    )
-        else:
-            partners_note = (
-                "partners (distinct toàn cửa sổ) chỉ có cho cửa sổ "
-                "30/90/365 đã đồng bộ nên trả null với cửa sổ này."
-            )
         provinces_total = (
             len(codes) if codes is not None
             else len(await dims_repo.list_provinces(session))
@@ -259,9 +295,14 @@ async def snapshot(
     )
     if codes is not None:
         if partners is not None:
+            source = (
+                "views/places lấy từ KPI cửa sổ theo tỉnh đã đồng bộ, "
+                if scope_kpi is not None
+                else "views/places/provinces_covered/partners tính theo "
+                "tỉnh trong phạm vi; "
+            )
             note += (
-                " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (views/places/"
-                "provinces_covered/partners tính theo tỉnh trong phạm vi; "
+                " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (" + source +
                 "partners = số workspace distinct từ dữ liệu top đối tác "
                 "theo tỉnh đã đồng bộ, partners_prev chưa có nguồn theo "
                 "tỉnh nên trả null)."
