@@ -4,21 +4,18 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import Date, desc, func, select
+from sqlalchemy import Date, bindparam, desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import config
 from ..data_api.vn_tz import VN_TZ
 from ..models import (
     AcmCategoryDaily,
-    AcmKpiWindow,
-    AcmMienDaily,
     AcmPlacesCategoryMien,
     AcmProvinceDaily,
     AcmTimeseriesDaily,
     AcmTopPartnersWindow,
 )
-from ._common import get_dict
 
 # Chiều breakdown cho phép (giữ whitelist như facts_repo.BY_COLUMNS).
 BY_COLUMNS = ("venue_type", "province", "region")
@@ -97,43 +94,67 @@ async def views_total(
 async def kpi_window(
     session: AsyncSession, window_days: int, as_of: str
 ) -> dict | None:
-    """Hàng acm_kpi_window toàn quốc (province_code '') — None khi chưa sync."""
-    return await get_dict(
-        session,
-        select(AcmKpiWindow).where(
-            AcmKpiWindow.window_days == window_days,
-            AcmKpiWindow.as_of == _as_date(as_of),
-            AcmKpiWindow.province_code == "",
-        ),
-    )
+    """Hàng v_kpi_window toàn quốc — None khi chưa sync (repo call)."""
+    row = (
+        await session.execute(
+            text(
+                "SELECT views, views_prev, views_change_pct, "
+                "avg_views_per_day, views_per_minute, places, places_prev, "
+                "partners, partners_prev, provinces, provinces_total "
+                "FROM v_kpi_window WHERE scope_type = 'national' "
+                "AND window_days = :w AND as_of = :d"
+            ),
+            {"w": window_days, "d": _as_date(as_of)},
+        )
+    ).mappings().first()
+    return dict(row) if row is not None else None
 
 
 async def kpi_window_scope(
     session: AsyncSession, window_days: int, as_of: str,
-    province_codes: list[str],
+    province_codes: list[str], region: str | None = None,
+    province: str | None = None,
 ) -> dict | None:
-    """Cộng KPI window các tỉnh trong phạm vi; None khi thiếu hàng tỉnh nào."""
+    """KPI window phạm vi lọc từ v_kpi_window, None khi thiếu hàng (repo call)."""
     if not province_codes:
         return None
-    row = (
-        await session.execute(
-            select(
-                func.count().label("n_rows"),
-                func.coalesce(func.sum(AcmKpiWindow.views), 0).label("views"),
-                func.coalesce(func.sum(AcmKpiWindow.views_prev), 0).label("views_prev"),
-                func.coalesce(func.sum(AcmKpiWindow.places), 0).label("places"),
-                func.coalesce(func.sum(AcmKpiWindow.places_prev), 0).label("places_prev"),
-            ).where(
-                AcmKpiWindow.window_days == window_days,
-                AcmKpiWindow.as_of == _as_date(as_of),
-                AcmKpiWindow.province_code.in_(province_codes),
+    params = {"w": window_days, "d": _as_date(as_of)}
+    if region is not None and province is None:
+        scope_type, params["key"] = "region", region
+    elif len(set(province_codes)) == 1:
+        scope_type, params["key"] = "province", province_codes[0]
+    else:
+        scope_type = None
+    if scope_type is not None:
+        # Hàng region/province trong view đã cộng sẵn phạm vi (repo call).
+        row = (
+            await session.execute(
+                text(
+                    "SELECT views, views_prev, places, places_prev, n_provinces "
+                    "FROM v_kpi_window WHERE scope_type = :scope "
+                    "AND scope_key = :key AND window_days = :w AND as_of = :d"
+                ),
+                {**params, "scope": scope_type},
             )
-        )
-    ).mappings().one()
-    # Thiếu hàng của tỉnh nào (sync theo tỉnh chưa chạy/hỏng dở) thì
-    # tổng sẽ thiếu hụt lặng lẽ — trả None để caller fallback daily.
-    if int(row["n_rows"] or 0) != len(set(province_codes)):
-        return None
+        ).mappings().first()
+        # Thiếu hàng tỉnh nào thì n_provinces hụt so với tập mã kỳ vọng (repo call).
+        if row is None or int(row["n_provinces"]) != len(set(province_codes)):
+            return None
+    else:
+        # Tập mã tuỳ ý: cộng hàng tỉnh trong view, vẫn kiểm đủ hàng (repo call).
+        stmt = text(
+            "SELECT COUNT(*) AS n_provinces, "
+            "COALESCE(SUM(views), 0) AS views, "
+            "COALESCE(SUM(views_prev), 0) AS views_prev, "
+            "COALESCE(SUM(places), 0) AS places, "
+            "COALESCE(SUM(places_prev), 0) AS places_prev "
+            "FROM v_kpi_window WHERE scope_type = 'province' "
+            "AND scope_key IN :codes AND window_days = :w AND as_of = :d"
+        ).bindparams(bindparam("codes", expanding=True))
+        params["codes"] = list(set(province_codes))
+        row = (await session.execute(stmt, params)).mappings().one()
+        if int(row["n_provinces"]) != len(set(province_codes)):
+            return None
     return {
         "views": int(row["views"] or 0),
         "views_prev": int(row["views_prev"] or 0),
@@ -220,12 +241,7 @@ async def breakdown_views(
     """Dòng breakdown {k1, v, places} — ORDER BY v DESC."""
     start_d, end_d = _as_date(start), _as_date(end)
     if by == "region":
-        # B1: by=region đọc bảng tổng hợp sẵn acm_mien_daily (đồng bộ từ
-        # fn_reach_by_mien) thay vì group acm_province_daily theo mien —
-        # cùng số (views cộng theo ngày, places/provinces ở ngày cuối),
-        # không còn phụ thuộc giả định mien của từng tỉnh.
-        # Lọc tỉnh/miền (nếu có) resolve sang tập mien qua
-        # acm_province_daily — mien của một tỉnh là ổn định.
+        # B1: v_reach_by_region, views cộng cửa sổ, places/provinces ngày cuối (repo call).
         allowed_miens: list[str] | None = None
         if province is not None or province_codes is not None:
             stmt = select(AcmProvinceDaily.mien).distinct().where(
@@ -242,41 +258,25 @@ async def breakdown_views(
             ]
             if not allowed_miens:
                 return []
-        views_stmt = (
-            select(AcmMienDaily.mien.label("k1"), func.sum(AcmMienDaily.views).label("v"))
-            .where(AcmMienDaily.day.between(start_d, end_d))
-            .group_by(AcmMienDaily.mien)
+        sql = (
+            "SELECT mien AS k1, SUM(views) AS v, "
+            "COALESCE(SUM(places) FILTER (WHERE day = :end), 0) AS places, "
+            "COALESCE(SUM(provinces) FILTER (WHERE day = :end), 0) AS provinces "
+            "FROM v_reach_by_region WHERE day BETWEEN :start AND :end "
         )
-        places_stmt = (
-            select(
-                AcmMienDaily.mien.label("k1"),
-                func.sum(AcmMienDaily.places).label("places"),
-                func.sum(AcmMienDaily.provinces).label("provinces"),
-            )
-            .where(AcmMienDaily.day == end_d)
-            .group_by(AcmMienDaily.mien)
-        )
+        params = {"start": start_d, "end": end_d}
         if allowed_miens is not None:
-            views_stmt = views_stmt.where(AcmMienDaily.mien.in_(allowed_miens))
-            places_stmt = places_stmt.where(AcmMienDaily.mien.in_(allowed_miens))
-        views_rows = {
-            _empty_to_none(r["k1"]): int(r["v"] or 0)
-            for r in (await session.execute(views_stmt)).mappings().all()
-        }
-        end_rows = {
-            _empty_to_none(r["k1"]): {
-                "places": int(r["places"] or 0),
-                "provinces": int(r["provinces"] or 0),
-            }
-            for r in (await session.execute(places_stmt)).mappings().all()
-        }
-        out = [
-            {"k1": k1, "v": v, "places": end_rows.get(k1, {}).get("places", 0),
-             "provinces": end_rows.get(k1, {}).get("provinces", 0)}
-            for k1, v in views_rows.items()
+            sql += "AND mien IN :miens "
+            params["miens"] = allowed_miens
+        stmt = text(sql + "GROUP BY mien ORDER BY v DESC")
+        if allowed_miens is not None:
+            stmt = stmt.bindparams(bindparam("miens", expanding=True))
+        return [
+            {"k1": r["k1"], "v": int(r["v"] or 0),
+             "places": int(r["places"] or 0),
+             "provinces": int(r["provinces"] or 0)}
+            for r in (await session.execute(stmt, params)).mappings().all()
         ]
-        out.sort(key=lambda r: r["v"], reverse=True)
-        return out
     if by == "venue_type":
         table, date_col, key_col = (
             AcmCategoryDaily, AcmCategoryDaily.day, AcmCategoryDaily.business_category,
@@ -564,47 +564,41 @@ async def top_provinces_window(
     session: AsyncSession, start: str, end: str, limit: int,
     province_codes: list[str] | None = None,
 ) -> list[dict]:
-    """Top tỉnh trong 1 CỬA SỔ (B4 theo bảng chuẩn tran 2026-12-04 15:32,"""
-    start_d, end_d = _as_date(start), _as_date(end)
-    views_stmt = (
-        select(
-            AcmProvinceDaily.province_code,
-            func.sum(AcmProvinceDaily.views).label("v"),
-        )
-        .where(AcmProvinceDaily.day.between(start_d, end_d))
-        .group_by(AcmProvinceDaily.province_code)
+    """Top tỉnh trong 1 cửa sổ từ v_province_ranking (repo call)."""
+    if province_codes is not None and not province_codes:
+        return []
+    sql = (
+        "SELECT province_code, SUM(views) AS views, "
+        "MAX(province_name) FILTER (WHERE day = :end) AS province_name, "
+        "MAX(region_name) FILTER (WHERE day = :end) AS region_name, "
+        "MAX(mien) FILTER (WHERE day = :end) AS mien, "
+        "COALESCE(MAX(places) FILTER (WHERE day = :end), 0) AS places, "
+        "COALESCE(MAX(partners) FILTER (WHERE day = :end), 0) AS partners, "
+        "MAX(top_categories) FILTER (WHERE day = :end) AS top_categories "
+        "FROM v_province_ranking WHERE day BETWEEN :start AND :end "
+    )
+    params = {"start": _as_date(start), "end": _as_date(end), "limit": limit}
+    if province_codes is not None:
+        sql += "AND province_code IN :codes "
+        params["codes"] = province_codes
+    stmt = text(
+        sql + "GROUP BY province_code "
+        "ORDER BY views DESC, province_code LIMIT :limit"
     )
     if province_codes is not None:
-        views_stmt = views_stmt.where(
-            AcmProvinceDaily.province_code.in_(province_codes)
-        )
-    views_rows = {
-        r["province_code"]: int(r["v"] or 0)
-        for r in (await session.execute(views_stmt)).mappings().all()
-    }
-    if not views_rows:
-        return []
-    end_rows = {
-        r.province_code: r
-        for r in (
-            await session.execute(
-                select(AcmProvinceDaily).where(AcmProvinceDaily.day == end_d)
-            )
-        ).scalars().all()
-    }
-    ranked = sorted(views_rows.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
-    out = []
-    for i, (code, views) in enumerate(ranked):
-        end_row = end_rows.get(code)
-        out.append({
+        stmt = stmt.bindparams(bindparam("codes", expanding=True))
+    rows = (await session.execute(stmt, params)).mappings().all()
+    return [
+        {
             "rank": i + 1,
-            "province_code": code,
-            "province_name": end_row.province_name if end_row else code,
-            "region_name": end_row.region_name if end_row else None,
-            "mien": _empty_to_none(end_row.mien) if end_row else None,
-            "views": views,
-            "places": int(end_row.places or 0) if end_row else 0,
-            "partners": int(end_row.partners or 0) if end_row else 0,
-            "top_categories": end_row.top_categories if end_row else None,
-        })
-    return out
+            "province_code": r["province_code"],
+            "province_name": r["province_name"] or r["province_code"],
+            "region_name": r["region_name"],
+            "mien": r["mien"],
+            "views": int(r["views"] or 0),
+            "places": int(r["places"] or 0),
+            "partners": int(r["partners"] or 0),
+            "top_categories": r["top_categories"],
+        }
+        for i, r in enumerate(rows)
+    ]

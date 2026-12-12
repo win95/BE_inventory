@@ -504,3 +504,68 @@ CREATE TABLE IF NOT EXISTS mcp_api_keys (
 -- khi có cột này) nhận cột qua ALTER dưới đây trong cùng 1 lần apply
 -- `psql -f db/awing_schema.sql` (IF NOT EXISTS nên chạy lại an toàn).
 ALTER TABLE mcp_api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+
+-- === View panel /v1 (2026-12-12) — database tự aggregation ===
+-- Tran duyệt: bảng dữ liệu API v1 có view tương ứng để giảm code,
+-- database tự làm phần cộng dồn/lọc phạm vi, BE chỉ SELECT + WHERE
+-- và enforce tier từ token (view không chứa logic tier). Đợt này 3
+-- panel: snapshot, xếp hạng tỉnh (B4), theo miền (B1). Nguồn số liệu
+-- và ngữ nghĩa giữ nguyên như code cũ, view chỉ đóng gói aggregation.
+-- CREATE OR REPLACE nên boot áp lại idempotent trên DB cũ. Lưu ý:
+-- đổi danh sách cột của view sau này phải DROP VIEW trước vì
+-- CREATE OR REPLACE không bỏ/đổi tên cột được.
+
+-- v_kpi_window: KPI cửa sổ theo phạm vi cho snapshot. scope_type
+-- national (scope_key '') và province (scope_key = mã tỉnh) là hàng
+-- acm_kpi_window nguyên trạng, region (scope_key Bac/Trung/Nam) cộng
+-- hàng tỉnh thuộc miền. Thành viên miền suy đúng như code resolve
+-- filter region: province_code có region_name thuộc region_mappings
+-- của miền đó, lấy DISTINCT cặp (tỉnh, miền) để tỉnh không bị cộng
+-- 2 lần nếu region_name đổi theo thời gian. n_provinces = số hàng
+-- tỉnh đã cộng vào hàng region, code so với số tỉnh kỳ vọng để phát
+-- hiện sync thiếu hàng rồi fallback daily như cũ. partners của hàng
+-- region để NULL có chủ đích: partners distinct không cộng theo tỉnh
+-- được, snapshot vẫn lấy từ top-partners window.
+CREATE OR REPLACE VIEW v_kpi_window AS
+SELECT 'national' AS scope_type, '' AS scope_key, window_days, as_of,
+       views, views_prev, views_change_pct, avg_views_per_day,
+       views_per_minute, places, places_prev, partners, partners_prev,
+       provinces, provinces_total, 1 AS n_provinces
+  FROM acm_kpi_window
+ WHERE province_code = ''
+UNION ALL
+SELECT 'province', province_code, window_days, as_of,
+       views, views_prev, views_change_pct, avg_views_per_day,
+       views_per_minute, places, places_prev, partners, partners_prev,
+       provinces, provinces_total, 1
+  FROM acm_kpi_window
+ WHERE province_code <> ''
+UNION ALL
+SELECT 'region', m.region, k.window_days, k.as_of,
+       SUM(k.views), SUM(k.views_prev), NULL, NULL, NULL,
+       SUM(k.places), SUM(k.places_prev), NULL, NULL, NULL, NULL,
+       COUNT(*)
+  FROM acm_kpi_window k
+  JOIN (SELECT DISTINCT pd.province_code, rm.region
+          FROM acm_province_daily pd
+          JOIN region_mappings rm ON rm.region_name = pd.region_name) m
+    ON m.province_code = k.province_code
+ WHERE k.province_code <> ''
+ GROUP BY m.region, k.window_days, k.as_of;
+
+-- v_province_ranking: hàng tỉnh theo ngày đã chuẩn hoá cho B4 (mien
+-- rỗng thành NULL như API trả). Cửa sổ [from, to] là tham số request
+-- nên aggregation theo cửa sổ nằm trong câu SELECT của repo trên
+-- view này thay vì vòng lặp Python như cũ. Nguồn vẫn daily.
+CREATE OR REPLACE VIEW v_province_ranking AS
+SELECT day, province_code, province_name, region_name,
+       NULLIF(mien, '') AS mien, views, places, partners, top_categories
+  FROM acm_province_daily;
+
+-- v_reach_by_region: hàng miền theo ngày đã chuẩn hoá cho B1 (mien
+-- rỗng thành NULL). Cùng lý do cửa sổ như v_province_ranking, repo
+-- cộng views trong cửa sổ và places/provinces ở ngày cuối bằng một
+-- câu SELECT trên view này. Nguồn vẫn acm_mien_daily.
+CREATE OR REPLACE VIEW v_reach_by_region AS
+SELECT day, NULLIF(mien, '') AS mien, views, places, provinces
+  FROM acm_mien_daily;

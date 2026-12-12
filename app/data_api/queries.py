@@ -221,7 +221,8 @@ async def snapshot(
         # theo tỉnh (không phụ thuộc views daily); thiếu hàng tỉnh
         # nào thì scope_kpi None -> fallback đường daily như cũ.
         scope_kpi = await acm_read_repo.kpi_window_scope(
-            session, days, end.isoformat(), codes
+            session, days, end.isoformat(), codes,
+            region=region, province=province,
         )
     if kpi is not None:
         cur_views = int(kpi["views"] or 0)
