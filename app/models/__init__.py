@@ -26,6 +26,8 @@ from .data import (
     Province,
     ProvinceAlias,
     RegionMapping,
+    TransportPoint,
+    TransportSyncRun,
     VenueType,
 )
 from .interactions import (
@@ -84,6 +86,8 @@ __all__ = [
     "ProvinceAlias",
     "RegionMapping",
     "SavedView",
+    "TransportPoint",
+    "TransportSyncRun",
     "UnlockGrant",
     "VenueType",
     "WebhookEvent",

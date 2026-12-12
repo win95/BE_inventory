@@ -468,6 +468,12 @@ CREATE TABLE IF NOT EXISTS culture_points (
     source_url TEXT NOT NULL,
     license TEXT NOT NULL DEFAULT 'CC0',
     attribution TEXT NOT NULL DEFAULT 'Wikidata, CC0',
+    -- Ưu tiên hiển thị (2026-12-12): sitelinks = wikibase:sitelinks
+    -- (số bài Wikipedia, proxy độ nổi tiếng), unesco = có P757.
+    -- Endpoint suy priority_tier large/medium/small từ 2 cột này +
+    -- ngưỡng config (CULTURE_PRIORITY_SITELINKS_*), không lưu tier.
+    sitelinks INTEGER NOT NULL DEFAULT 0,
+    unesco BOOLEAN NOT NULL DEFAULT FALSE,
     retrieved_at TIMESTAMPTZ NOT NULL,
     synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (qid, type)
@@ -475,8 +481,64 @@ CREATE TABLE IF NOT EXISTS culture_points (
 CREATE INDEX IF NOT EXISTS idx_culture_points_type ON culture_points (type);
 CREATE INDEX IF NOT EXISTS idx_culture_points_province_code ON culture_points (province_code);
 CREATE INDEX IF NOT EXISTS idx_culture_points_province ON culture_points (province);
+-- DB cũ (bảng tạo trước 2026-12-12) nhận 2 cột ưu tiên qua ALTER
+-- trong cùng 1 lần apply (IF NOT EXISTS nên chạy lại an toàn; dòng cũ
+-- mặc định 0/false cho tới lần culture sync kế tiếp ghi đè).
+ALTER TABLE culture_points ADD COLUMN IF NOT EXISTS sitelinks INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE culture_points ADD COLUMN IF NOT EXISTS unesco BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE TABLE IF NOT EXISTS culture_sync_runs (
+    id SERIAL PRIMARY KEY,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL,
+    groups_fetched INTEGER NOT NULL DEFAULT 0,
+    rows_written INTEGER NOT NULL DEFAULT 0,
+    unmapped_province INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    error TEXT
+);
+
+-- === Transport Points (OpenStreetMap, ODbL) — layer giao thông ===
+-- Nguồn ngoài (Overpass API, 1 query/tuần, không key) -> bảng này ->
+-- GET /v1/transport-points chỉ đọc (xem docs/transport-points-osm.md).
+-- Bảng RIÊNG chỉ chứa dữ liệu OSM: licence ODbL share-alike cho
+-- derivative database chỉ gọn trong bảng này, không lan sang ACM/
+-- văn hóa. Attribution bắt buộc: '© OpenStreetMap contributors'.
+-- source_id = 'osm:node/<id>' | 'osm:way/<id>' | 'osm:relation/<id>';
+-- PK (source_id, type) như culture (1 element 1 type sau phân loại,
+-- PK kép giữ đối xứng + an toàn nếu phân loại đổi).
+-- type/priority (DATA ở app/services/transport_sync.py, 1 nơi):
+-- airport=5, port=4, railway_station=3, metro_station=2, bus_rest=1
+-- (bến xe + trạm dừng nghỉ gộp 1 loại theo chốt với FE).
+-- province = tên tỉnh app (point-in-polygon với ranh giới tỉnh seed
+-- scripts/data/vietnam-provinces.json, 63 polygon tỉnh cũ đã map 34
+-- tỉnh 2025); NULL khi điểm không khớp polygon nào (vẫn hiện toàn
+-- quốc). province_code = mã ACM resolve lúc sync, NULL khi ACM chưa
+-- sync (endpoint lọc fallback theo tên tỉnh).
+-- retrieved_at: thời điểm lấy từ Overpass; asOf endpoint = MAX.
+CREATE TABLE IF NOT EXISTS transport_points (
+    source_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    province TEXT,
+    province_code TEXT,
+    priority INTEGER NOT NULL,
+    lat DOUBLE PRECISION NOT NULL,
+    lng DOUBLE PRECISION NOT NULL,
+    source_url TEXT NOT NULL,
+    license TEXT NOT NULL DEFAULT 'ODbL',
+    attribution TEXT NOT NULL DEFAULT '© OpenStreetMap contributors',
+    retrieved_at TIMESTAMPTZ NOT NULL,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (source_id, type)
+);
+CREATE INDEX IF NOT EXISTS idx_transport_points_type ON transport_points (type);
+CREATE INDEX IF NOT EXISTS idx_transport_points_province_code ON transport_points (province_code);
+CREATE INDEX IF NOT EXISTS idx_transport_points_province ON transport_points (province);
+CREATE INDEX IF NOT EXISTS idx_transport_points_priority ON transport_points (priority);
+
+CREATE TABLE IF NOT EXISTS transport_sync_runs (
     id SERIAL PRIMARY KEY,
     started_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at TIMESTAMPTZ,

@@ -107,12 +107,25 @@ GET /v1/culture-points?region=Bac&province=100079&culture_type=museum
        "type": "museum", "province_code": "100001",
        "lat": 21.040556, "lng": 105.798333,
        "admin_unit": "Hà Nội",
-       "source_url": "https://www.wikidata.org/wiki/Q1048345"}
+       "source_url": "https://www.wikidata.org/wiki/Q1048345",
+       "sitelinks": 12, "unesco": false, "priority_tier": "medium"}
     ],
     "attribution": "Wikidata, CC0"
   }
   ```
 - `asOf` = ngày lấy dữ liệu mới nhất (`MAX(retrieved_at)`).
+- Ưu tiên hiển thị (2026-12-12, cho kích thước marker FE): mỗi point
+  thêm `sitelinks` (int, `wikibase:sitelinks` — số bài Wikipedia,
+  proxy độ nổi tiếng), `unesco` (bool, có P757) và `priority_tier`
+  (`large`|`medium`|`small`): large khi UNESCO hoặc sitelinks ≥
+  `CULTURE_PRIORITY_SITELINKS_LARGE` (mặc định 20), medium khi
+  sitelinks ≥ `CULTURE_PRIORITY_SITELINKS_MEDIUM` (mặc định 5), còn
+  lại small. Ngưỡng chốt theo phân bố thật WDQS 2026-12-12 (1 query
+  gộp 4 nhóm có tọa độ, 153 item trong khung VN, UNESCO 20,
+  sitelinks trung vị 2, p75=5, p90=15, max 127): large 24 (~16%),
+  medium 31, small 98. Dòng sync trước 2026-12-12 có
+  sitelinks=0/unesco=false (tier small, trừ khi UNESCO) cho tới lần
+  sync kế tiếp ghi đè.
 - `province_code` null khi chưa map được tỉnh / ACM chưa sync.
 - `note` chỉ xuất hiện khi cần — hiện tại: `culture_type=craft_village`
   trả rỗng kèm note giải thích vì sao không có điểm nào.
@@ -186,7 +199,8 @@ như mọi bảng khác):
 
 - `culture_points(qid, type, name, province, province_code, lat, lng,
   admin_unit, description, source_url, license='CC0',
-  attribution='Wikidata, CC0', retrieved_at, synced_at)` —
+  attribution='Wikidata, CC0', sitelinks, unesco, retrieved_at,
+  synced_at)` —
   PK `(qid, type)`; index `(type)`, `(province_code)`, `(province)`.
 - `culture_sync_runs(id, started_at, finished_at, status,
   groups_fetched, rows_written, unmapped_province, detail, error)` —

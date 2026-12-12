@@ -5,9 +5,10 @@ import datetime
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core import config
 from ..core.exceptions import NoDataError, invalid_param
 from ..dependencies.auth import Identity
-from ..models import CulturePoint, Province
+from ..models import CulturePoint, Province, TransportPoint
 from ..permissions import policy
 from ..repositories import acm_read_repo, dims_repo
 from ..repositories import labels as labels_repo
@@ -835,6 +836,22 @@ async def meta(session: AsyncSession, locale: str = "vi") -> dict:
 # docs/culture-points-wikidata.md.
 
 CULTURE_ATTRIBUTION = "Wikidata, CC0"
+
+
+def culture_priority_tier(sitelinks: int, unesco: bool) -> str:
+    """Mức ưu tiên hiển thị culture: large/medium/small.
+
+    large khi UNESCO (P757) hoặc sitelinks >= ngưỡng cao, medium khi
+    sitelinks >= ngưỡng vừa, còn lại small. Ngưỡng là config
+    CULTURE_PRIORITY_SITELINKS_* (1 nơi, chốt theo phân bố thật
+    2026-12-12 — xem app/core/config.py), đọc lúc gọi để đổi env/
+    monkeypatch test có hiệu lực ngay.
+    """
+    if unesco or sitelinks >= config.CULTURE_PRIORITY_SITELINKS_LARGE:
+        return "large"
+    if sitelinks >= config.CULTURE_PRIORITY_SITELINKS_MEDIUM:
+        return "medium"
+    return "small"
 _CRAFT_EMPTY_NOTE = (
     "Làng nghề chưa có điểm nào: trên Wikidata chỉ có 4 item tên "
     "'Làng nghề' ở Việt Nam và không item nào có tọa độ (P625) nên "
@@ -894,16 +911,17 @@ async def _region_province_names(session: AsyncSession, region: str) -> list[str
     )
 
 
-def _part_condition(codes: list[str], names: list[str]):
+def _part_condition(codes: list[str], names: list[str], model=CulturePoint):
     """Điều kiện lọc cho 1 chiều (region HOẶC province): khớp theo mã
     ACM hoặc theo tên tỉnh app — dòng sync trước khi ACM có dữ liệu có
     province_code NULL nhưng vẫn khớp theo tên. Cả hai đều rỗng ->
-    False (fail-closed: không khớp dòng nào) thay vì bỏ lọc."""
+    False (fail-closed: không khớp dòng nào) thay vì bỏ lọc.
+    Dùng chung culture_points/transport_points (cùng cột province*)."""
     ors = []
     if codes:
-        ors.append(CulturePoint.province_code.in_(codes))
+        ors.append(model.province_code.in_(codes))
     if names:
-        ors.append(CulturePoint.province.in_(names))
+        ors.append(model.province.in_(names))
     if not ors:
         return False
     if len(ors) == 1:
@@ -971,6 +989,9 @@ async def culture_points(
                 "lng": r.lng,
                 "admin_unit": r.admin_unit,
                 "source_url": r.source_url,
+                "sitelinks": r.sitelinks,
+                "unesco": r.unesco,
+                "priority_tier": culture_priority_tier(r.sitelinks, r.unesco),
             }
             for r in rows
         ],
@@ -979,3 +1000,83 @@ async def culture_points(
     if culture_type == "craft_village" and not rows:
         result["note"] = _CRAFT_EMPTY_NOTE
     return result
+
+
+# --- Transport Points (OpenStreetMap, ODbL) -------------------------------
+# Mirror culture_points: mở cho guest, trả tọa độ thô (sân bay/cảng/ga
+# là địa điểm công khai, tọa độ vốn công khai trên OSM). Attribution
+# ODbL bắt buộc ở mọi response. Xem docs/transport-points-osm.md.
+
+TRANSPORT_ATTRIBUTION = "© OpenStreetMap contributors"
+
+
+async def transport_points(
+    session: AsyncSession,
+    region: str | None = None,
+    province_code: str | None = None,
+    province_name: str | None = None,
+    transport_type: str | None = None,
+) -> dict:
+    """GET /v1/transport-points: điểm giao thông công khai từ OSM.
+
+    region đã normalize (Bac/Trung/Nam); province đã normalize thành
+    (mã ACM, tên tỉnh app) — ít nhất 1 trong 2 khi có lọc tỉnh, khớp
+    theo mã HOẶC tên như culture. Lọc region hợp mã ACM của miền với
+    tên tỉnh app của miền (bảng provinces). Dòng province NULL
+    (point-in-polygon không khớp) chỉ khớp khi KHÔNG lọc tỉnh/miền.
+    Bảng rỗng (chưa sync lần nào) -> NoDataError 503; lọc ra 0 dòng
+    là 200 + total 0. Sắp xếp priority giảm dần (sân bay trước).
+    """
+    conditions = []
+    if transport_type is not None:
+        conditions.append(TransportPoint.type == transport_type)
+    if region is not None:
+        codes = await _region_province_codes(session, region)
+        names = await _province_names_for_codes(session, codes or [])
+        names = sorted(set(names) | set(await _region_province_names(session, region)))
+        conditions.append(_part_condition(codes or [], names, TransportPoint))
+    if province_code is not None or province_name is not None:
+        codes = [province_code] if province_code else []
+        names = [province_name] if province_name else []
+        if province_code and not province_name:
+            names = await _province_names_for_codes(session, [province_code])
+        conditions.append(_part_condition(codes, names, TransportPoint))
+
+    latest = (
+        await session.execute(select(func.max(TransportPoint.retrieved_at)))
+    ).scalar()
+    if latest is None:
+        raise NoDataError(
+            "Chưa có dữ liệu Transport Points — worker transport sync chưa "
+            "chạy lần nào (xem GET /v1/admin/sync/status)."
+        )
+    as_of = latest.date().isoformat() if hasattr(latest, "date") else str(latest)
+    stmt = (
+        select(TransportPoint)
+        .where(*conditions)
+        .order_by(
+            TransportPoint.priority.desc(),
+            TransportPoint.type,
+            TransportPoint.name,
+        )
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return {
+        "asOf": as_of,
+        "total": len(rows),
+        "points": [
+            {
+                "source_id": r.source_id,
+                "type": r.type,
+                "name": r.name,
+                "province": r.province,
+                "province_code": r.province_code,
+                "priority": r.priority,
+                "lat": r.lat,
+                "lng": r.lng,
+                "source_url": r.source_url,
+            }
+            for r in rows
+        ],
+        "attribution": TRANSPORT_ATTRIBUTION,
+    }

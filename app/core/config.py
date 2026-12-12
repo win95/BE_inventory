@@ -263,6 +263,32 @@ CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS = int(
 CULTURE_SYNC_ENABLED = os.environ.get("CULTURE_SYNC_ENABLED", "true").strip().lower() not in (
     "0", "false", "no", "off",
 )
+# Ngưỡng ưu tiên hiển thị Culture Points (priority_tier, 2026-12-12):
+# large khi UNESCO (P757) hoặc sitelinks >= ngưỡng cao, medium khi
+# sitelinks >= ngưỡng vừa, còn lại small. Chốt theo phân bố thật
+# WDQS 2026-12-12 (153 item trong khung VN, sitelinks trung vị 2,
+# p75=5, p90=15, UNESCO 20): 20/5 cho large 24 (~16%), medium 31,
+# small 98 — xem docs/culture-points-wikidata.md.
+CULTURE_PRIORITY_SITELINKS_LARGE = int(
+    os.environ.get("CULTURE_PRIORITY_SITELINKS_LARGE", "20")
+)
+CULTURE_PRIORITY_SITELINKS_MEDIUM = int(
+    os.environ.get("CULTURE_PRIORITY_SITELINKS_MEDIUM", "5")
+)
+# Đồng bộ Transport Points (OpenStreetMap/Overpass, 2026-12-12):
+# TransportSyncWorker chạy mỗi khoảng này (1 query Overpass/tuần,
+# fair-use); lần đầu trễ 900s sau boot (lệch pha culture 600s để 2
+# worker không dội nguồn ngoài cùng lúc lúc restart); tắt riêng bằng
+# TRANSPORT_SYNC_ENABLED=false (vẫn trigger được tay qua API admin).
+TRANSPORT_SYNC_INTERVAL_SECONDS = int(
+    os.environ.get("TRANSPORT_SYNC_INTERVAL_SECONDS", "604800")
+)
+TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS = int(
+    os.environ.get("TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS", "900")
+)
+TRANSPORT_SYNC_ENABLED = os.environ.get(
+    "TRANSPORT_SYNC_ENABLED", "true"
+).strip().lower() not in ("0", "false", "no", "off")
 # Rate limit /v1/*: 60 req/phút theo danh tính (khách theo IP, lead theo
 # lead_id, tài khoản theo email) — theo mẫu rate_limit.py.
 DATA_API_RATE_LIMIT_PER_MINUTE = int(
@@ -285,6 +311,8 @@ __all__ = [
     "ACTIVATION_LINK_TTL_DAYS",
     "APP_ENV",
     "CONTACT_RATE_LIMIT_PER_MINUTE",
+    "CULTURE_PRIORITY_SITELINKS_LARGE",
+    "CULTURE_PRIORITY_SITELINKS_MEDIUM",
     "CULTURE_SYNC_ENABLED",
     "CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS",
     "CULTURE_SYNC_INTERVAL_SECONDS",
@@ -341,6 +369,9 @@ __all__ = [
     "SMTP_USER",
     "STRAPI_URL",
     "STRAPI_WEBHOOK_SECRET",
+    "TRANSPORT_SYNC_ENABLED",
+    "TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS",
+    "TRANSPORT_SYNC_INTERVAL_SECONDS",
     "TRUSTED_PROXY_CIDRS",
     "TRUSTED_PROXY_HOPS",
     "TURNSTILE_SECRET",

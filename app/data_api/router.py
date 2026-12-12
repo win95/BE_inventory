@@ -656,3 +656,52 @@ async def get_culture_points(
         )
     except queries.NoDataError as exc:
         return _error(503, "DATA_NOT_READY", str(exc))
+
+
+@router.get("/v1/transport-points")
+async def get_transport_points(
+    request: Request,
+    region: str | None = Query(None),
+    province: str | None = Query(None),
+    type: str | None = Query(None),
+    session: AsyncSession = Depends(db.get_app_session),
+):
+    """Điểm giao thông công khai từ OpenStreetMap (ODbL) — mở cho guest.
+
+    Nguồn: bảng transport_points (sync 1 lần/tuần từ Overpass API,
+    xem docs/transport-points-osm.md). type = airport|port|
+    railway_station|metro_station|bus_rest (priority 5->1 trong
+    response); province nhận mã ACM hoặc tên tỉnh app; region
+    Bac|Trung|Nam. Attribution OSM bắt buộc trong response.
+    """
+    try:
+        identity = await _identity(request, session)
+    except _Unauthorized as exc:
+        return _error(401, "INVALID_TOKEN", exc.message)
+    limited = await _rate_limit(request, identity)
+    if limited is not None:
+        return limited
+    try:
+        region_n = v1_params.normalize_region(region)
+        province_code_n, province_name_n = (
+            await v1_params.normalize_province_filter(session, province)
+        )
+        type_n = v1_params.normalize_transport_type(type)
+    except v1_params.ParamValidationError as exc:
+        return _param_error(exc)
+    try:
+        return await _cached_or_query(
+            identity,
+            "transport-points",
+            v1_params.cache_params(
+                region=region_n,
+                province_code=province_code_n,
+                province_name=province_name_n,
+                type=type_n,
+            ),
+            lambda: queries.transport_points(
+                session, region_n, province_code_n, province_name_n, type_n
+            ),
+        )
+    except queries.NoDataError as exc:
+        return _error(503, "DATA_NOT_READY", str(exc))

@@ -8,7 +8,11 @@ dữ liệu đã sync.
 
 5 nhóm (slug chung BE+FE), mỗi nhóm 1 câu SPARQL lấy QID, tên (vi ưu
 tiên, fallback en qua label service), mô tả, P625 (tọa độ), P131
-(đơn vị hành chính) — chỉ bản ghi CÓ tọa độ hợp lệ (trong khung VN
+(đơn vị hành chính), wikibase:sitelinks + P757 optional (ưu tiên
+hiển thị priority_tier large/medium/small — ngưỡng config
+CULTURE_PRIORITY_SITELINKS_*, chốt theo phân bố thật 2026-12-12,
+xem docs/culture-points-wikidata.md; thêm trường, không thêm
+request) — chỉ bản ghi CÓ tọa độ hợp lệ (trong khung VN
 lat 8–24, lng 102–110, không 0,0); dedupe theo QID, lấy dòng đầu
 (ORDER BY ... ?coord nên "đầu" là ổn định giữa các lần chạy):
 
@@ -117,38 +121,48 @@ CULTURE_TYPES = ("heritage", "museum", "craft_village", "festival", "community")
 # --- Câu SPARQL theo nhóm (số lượng live 2026-12-09 trong docstring) ---
 _QUERIES: dict[str, str] = {
     "heritage": """
-SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel WHERE {
+SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel ?sitelinks ?unescoId WHERE {
   { ?item wdt:P757 ?id ; wdt:P17 wd:Q881 ; wdt:P625 ?coord . }
   UNION
   { ?item wdt:P31/wdt:P279* ?cls ; wdt:P17 wd:Q881 ; wdt:P625 ?coord .
     VALUES ?cls { wd:Q9259 wd:Q839954 wd:Q1081138 wd:Q4989906 } }
   OPTIONAL { ?item wdt:P131 ?admin }
+  OPTIONAL { ?item wdt:P757 ?unescoId }
+  ?item wikibase:sitelinks ?sitelinks .
   SERVICE wikibase:label { bd:serviceParam wikibase:language "vi,en". }
 } ORDER BY ?item ?coord ?admin""",
     "museum": """
-SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel WHERE {
+SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel ?sitelinks ?unescoId WHERE {
   ?item wdt:P31/wdt:P279* wd:Q33506 ; wdt:P17 wd:Q881 ; wdt:P625 ?coord .
   OPTIONAL { ?item wdt:P131 ?admin }
+  OPTIONAL { ?item wdt:P757 ?unescoId }
+  ?item wikibase:sitelinks ?sitelinks .
   SERVICE wikibase:label { bd:serviceParam wikibase:language "vi,en". }
 } ORDER BY ?item ?coord ?admin""",
     "craft_village": """
-SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel WHERE {
+SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel ?sitelinks ?unescoId WHERE {
   ?item rdfs:label ?l ; wdt:P17 wd:Q881 ; wdt:P625 ?coord .
   FILTER(LANG(?l) = "vi" && CONTAINS(LCASE(?l), "làng nghề"))
   OPTIONAL { ?item wdt:P131 ?admin }
+  OPTIONAL { ?item wdt:P757 ?unescoId }
+  ?item wikibase:sitelinks ?sitelinks .
   SERVICE wikibase:label { bd:serviceParam wikibase:language "vi,en". }
 } ORDER BY ?item ?coord ?admin""",
     "festival": """
-SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel WHERE {
+SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel ?sitelinks ?unescoId WHERE {
   ?item wdt:P31/wdt:P279* wd:Q132241 ; wdt:P17 wd:Q881 ; wdt:P625 ?coord .
   OPTIONAL { ?item wdt:P131 ?admin }
+  OPTIONAL { ?item wdt:P757 ?unescoId }
+  ?item wikibase:sitelinks ?sitelinks .
   SERVICE wikibase:label { bd:serviceParam wikibase:language "vi,en". }
 } ORDER BY ?item ?coord ?admin""",
     "community": """
-SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel WHERE {
+SELECT ?item ?itemLabel ?itemDescription ?coord ?admin ?adminLabel ?sitelinks ?unescoId WHERE {
   ?item wdt:P31/wdt:P279* ?cls ; wdt:P17 wd:Q881 ; wdt:P625 ?coord .
   VALUES ?cls { wd:Q4161959 wd:Q5061188 wd:Q1329623 }
   OPTIONAL { ?item wdt:P131 ?admin }
+  OPTIONAL { ?item wdt:P757 ?unescoId }
+  ?item wikibase:sitelinks ?sitelinks .
   SERVICE wikibase:label { bd:serviceParam wikibase:language "vi,en". }
 } ORDER BY ?item ?coord ?admin""",
 }
@@ -348,6 +362,14 @@ def parse_bindings(
             continue
         seen.add(qid)
         lat, lng = coord
+        # Ưu tiên hiển thị (2026-12-12): sitelinks = wikibase:sitelinks
+        # (mọi item đều có, kể cả 0), unesco = có P757. Parse phòng thủ:
+        # thiếu/hỏng -> 0/False, không loại dòng vì 2 trường phụ này.
+        try:
+            sitelinks = max(int((b.get("sitelinks") or {}).get("value")), 0)
+        except (TypeError, ValueError):
+            sitelinks = 0
+        unesco = bool((b.get("unescoId") or {}).get("value"))
         admin_qid = (b.get("admin") or {}).get("value", "").rsplit("/", 1)[-1] or None
         province: str | None = None
         if not admin_qid:
@@ -370,6 +392,8 @@ def parse_bindings(
                 "source_url": WIKIDATA_URL.format(qid=qid),
                 "license": LICENSE,
                 "attribution": ATTRIBUTION,
+                "sitelinks": sitelinks,
+                "unesco": unesco,
                 "retrieved_at": retrieved_at,
             }
         )

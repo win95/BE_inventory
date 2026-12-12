@@ -26,6 +26,10 @@ EXPORT_VIEWS = frozenset({"breakdown", "timeseries"})
 CULTURE_TYPES = frozenset(
     {"heritage", "museum", "craft_village", "festival", "community"}
 )
+# Slug transport (priority mapping DATA ở services/transport_sync.py).
+TRANSPORT_TYPES = frozenset(
+    {"airport", "port", "railway_station", "metro_station", "bus_rest"}
+)
 
 _MAX_STR = 64
 _MAX_BBOX_LEN = 80
@@ -103,6 +107,19 @@ def normalize_culture_type(culture_type: str | None) -> str | None:
     return t
 
 
+def normalize_transport_type(transport_type: str | None) -> str | None:
+    """type cho /v1/transport-points: 1 trong 5 slug (None = tất cả)."""
+    if transport_type is None or not str(transport_type).strip():
+        return None
+    t = str(transport_type).strip()
+    if t not in TRANSPORT_TYPES:
+        raise ParamValidationError(
+            "INVALID_TRANSPORT_TYPE",
+            "type chỉ nhận airport|port|railway_station|metro_station|bus_rest.",
+        )
+    return t
+
+
 def normalize_granularity(granularity: str) -> str:
     g = (granularity or "day").strip().lower()
     if g not in GRANULARITIES:
@@ -170,6 +187,34 @@ async def normalize_province(session: AsyncSession, province: str | None) -> str
         code = await _code_for_province_name(session, app_name)
         if code:
             return code
+    raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
+
+
+async def normalize_province_filter(
+    session: AsyncSession, province: str | None
+) -> tuple[str | None, str | None]:
+    """Filter tỉnh cho transport-points: trả (mã ACM, tên tỉnh app).
+
+    Khác normalize_province (chỉ mã, ACM chưa sync thì tên tỉnh bị
+    400): ở đây tên tỉnh app/alias luôn hợp lệ — mã ACM kèm theo khi
+    resolve được, không thì lọc theo tên (dòng sync trước khi ACM có
+    dữ liệu có province_code NULL nhưng province có tên). Mã ACM
+    thuần trả (mã, None), query tự resolve tên từ mã.
+    """
+    if province is None or not str(province).strip():
+        return None, None
+    raw = str(province).strip()
+    if len(raw) > _MAX_STR:
+        raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
+    if await acm_read_repo.province_code_exists(session, raw):
+        return raw, None
+    app_name = None
+    if await provinces_repo.exists(session, raw):
+        app_name = raw
+    else:
+        app_name = await provinces_repo.resolve_province(session, raw)
+    if app_name:
+        return await _code_for_province_name(session, app_name), app_name
     raise ParamValidationError("INVALID_PROVINCE", "province không hợp lệ.")
 
 

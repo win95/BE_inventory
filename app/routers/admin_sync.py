@@ -7,7 +7,7 @@ Auth dùng lại pattern MCP admin: header ``X-MCP-Admin-Key`` so với
 theo ``MCP_ADMIN_RATE_LIMIT_PER_MINUTE`` (mặc định 10/phút).
 
 Trigger trả 202 ngay, chạy nền (1 lần sync dài: ACM 3 ngày vài phút,
-backfill 730 ngày và culture 5–10 phút) — client poll
+backfill 730 ngày, culture 5–10 phút, transport ~1 phút) — client poll
 GET /v1/admin/sync/status để biết kết quả. 409 khi worker đang chạy 1
 lần sync cùng loại (cờ in-memory, đáng tin vì BE chỉ 1 replica;
 advisory lock vẫn là rào chắn cuối — lần chạy nền bị chặn lock sẽ trả
@@ -31,9 +31,10 @@ from ..core.errors import error_response
 from ..dependencies.admin_key import check_admin_key
 from ..dependencies.auth import get_session
 from ..dependencies.rate_limit import check_rate_limit
-from ..models import AcmSyncRun, CultureSyncRun
+from ..models import AcmSyncRun, CultureSyncRun, TransportSyncRun
 from ..services import acm_sync as acm_sync_mod
 from ..services import culture_sync as culture_sync_mod
+from ..services import transport_sync as transport_sync_mod
 
 router = APIRouter()
 
@@ -47,6 +48,10 @@ class AcmRunRequest(BaseModel):
 
 class CultureRunRequest(BaseModel):
     """Body rỗng (culture run_sync_once không nhận tham số)."""
+
+
+class TransportRunRequest(BaseModel):
+    """Body rỗng (transport run_sync_once không nhận tham số)."""
 
 
 def _iso(value: datetime.datetime | None) -> str | None:
@@ -87,8 +92,8 @@ def _acm_run_out(row: AcmSyncRun) -> dict:
     }
 
 
-def _culture_run_out(row: CultureSyncRun) -> dict:
-    """1 dòng culture_sync_runs -> JSON (detail JSON -> dict, hỏng thì để nguyên chuỗi)."""
+def _grouped_run_out(row) -> dict:
+    """1 dòng culture/transport_sync_runs -> JSON (detail JSON -> dict, hỏng thì để nguyên chuỗi)."""
     detail = None
     if row.detail:
         try:
@@ -125,8 +130,10 @@ async def sync_status(
         return err
     acm_row = await _latest_run(session, AcmSyncRun)
     culture_row = await _latest_run(session, CultureSyncRun)
+    transport_row = await _latest_run(session, TransportSyncRun)
     acm_worker = acm_sync_mod.acm_sync_worker
     culture_worker = culture_sync_mod.culture_sync_worker
+    transport_worker = transport_sync_mod.transport_sync_worker
     return {
         "acm": {
             "last_run": _acm_run_out(acm_row) if acm_row is not None else None,
@@ -138,7 +145,7 @@ async def sync_status(
             ),
         },
         "culture": {
-            "last_run": _culture_run_out(culture_row)
+            "last_run": _grouped_run_out(culture_row)
             if culture_row is not None
             else None,
             "worker_running": culture_worker.is_running,
@@ -148,6 +155,17 @@ async def sync_status(
                 config.CULTURE_SYNC_INTERVAL_SECONDS,
             ),
         },
+        "transport": {
+            "last_run": _grouped_run_out(transport_row)
+            if transport_row is not None
+            else None,
+            "worker_running": transport_worker.is_running,
+            "next_run_at": _next_run_at(
+                transport_worker.next_run_at,
+                transport_row.finished_at if transport_row is not None else None,
+                config.TRANSPORT_SYNC_INTERVAL_SECONDS,
+            ),
+        },
     }
 
 
@@ -155,7 +173,7 @@ async def sync_status(
 async def list_sync_runs(
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
-    sync: str = Query("acm", pattern="^(acm|culture)$"),
+    sync: str = Query("acm", pattern="^(acm|culture|transport)$"),
     limit: int = Query(20, ge=1, le=100),
 ):
     if (err := check_admin_key(request)) is not None:
@@ -167,12 +185,13 @@ async def list_sync_runs(
             )
         ).scalars().all()
         return {"sync": "acm", "runs": [_acm_run_out(r) for r in rows]}
+    model = CultureSyncRun if sync == "culture" else TransportSyncRun
     rows = (
         await session.execute(
-            select(CultureSyncRun).order_by(desc(CultureSyncRun.id)).limit(limit)
+            select(model).order_by(desc(model.id)).limit(limit)
         )
     ).scalars().all()
-    return {"sync": "culture", "runs": [_culture_run_out(r) for r in rows]}
+    return {"sync": sync, "runs": [_grouped_run_out(r) for r in rows]}
 
 
 @router.post("/v1/admin/sync/acm/run", status_code=202)
@@ -228,4 +247,28 @@ async def trigger_culture_sync(
         )
     return JSONResponse(
         status_code=202, content={"status": "accepted", "sync": "culture"}
+    )
+
+
+@router.post("/v1/admin/sync/transport/run", status_code=202)
+async def trigger_transport_sync(
+    request: Request,
+    body: TransportRunRequest | None = None,
+):
+    if (err := check_admin_key(request)) is not None:
+        return err
+    if (
+        err := await check_rate_limit(
+            "admin-sync-transport",
+            config.MCP_ADMIN_RATE_LIMIT_PER_MINUTE,
+            message="Kích hoạt sync transport quá nhanh, thử lại sau 1 phút.",
+        )
+    ) is not None:
+        return err
+    if not transport_sync_mod.transport_sync_worker.run_now():
+        return error_response(
+            409, "SYNC_ALREADY_RUNNING", "Transport sync đang chạy — thử lại sau."
+        )
+    return JSONResponse(
+        status_code=202, content={"status": "accepted", "sync": "transport"}
     )

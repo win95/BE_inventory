@@ -2,7 +2,17 @@
 
 import datetime
 
-from sqlalchemy import BigInteger, Date, DateTime, Float, Integer, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -139,6 +149,10 @@ class CulturePoint(Base):
     source_url: Mapped[str] = mapped_column(Text)
     license: Mapped[str] = mapped_column(String, default="CC0")
     attribution: Mapped[str] = mapped_column(String, default="Wikidata, CC0")
+    # Ưu tiên hiển thị: sitelinks (wikibase:sitelinks) + cờ UNESCO
+    # (P757); endpoint suy priority_tier từ 2 cột + ngưỡng config.
+    sitelinks: Mapped[int] = mapped_column(Integer, default=0)
+    unesco: Mapped[bool] = mapped_column(Boolean, default=False)
     retrieved_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
     synced_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp()
@@ -149,6 +163,59 @@ class CultureSyncRun(Base):
     """1 lần chạy sync Wikidata -> culture_points (như AcmSyncRun)."""
 
     __tablename__ = "culture_sync_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    started_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp()
+    )
+    finished_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String)
+    groups_fetched: Mapped[int] = mapped_column(Integer, default=0)
+    rows_written: Mapped[int] = mapped_column(Integer, default=0)
+    unmapped_province: Mapped[int] = mapped_column(Integer, default=0)
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TransportPoint(Base):
+    """Điểm giao thông từ OpenStreetMap (ODbL) — docs/transport-points-osm.md.
+
+    PK (source_id, type): source_id = 'osm:node/<id>' |
+    'osm:way/<id>' | 'osm:relation/<id>'. priority suy từ type theo
+    DATA ở app/services/transport_sync.py (airport 5 -> bus_rest 1).
+    province = tên tỉnh app qua point-in-polygon (NULL khi không khớp
+    polygon tỉnh nào); province_code = mã ACM (NULL khi ACM chưa sync
+    — endpoint lọc fallback theo tên tỉnh). Bảng riêng chỉ chứa dữ
+    liệu OSM để phạm vi share-alike ODbL gọn trong bảng này.
+    """
+
+    __tablename__ = "transport_points"
+
+    source_id: Mapped[str] = mapped_column(String, primary_key=True)
+    type: Mapped[str] = mapped_column("type", String, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    province: Mapped[str | None] = mapped_column(String, nullable=True)
+    province_code: Mapped[str | None] = mapped_column(String, nullable=True)
+    priority: Mapped[int] = mapped_column(Integer)
+    lat: Mapped[float] = mapped_column(Float)
+    lng: Mapped[float] = mapped_column(Float)
+    source_url: Mapped[str] = mapped_column(Text)
+    license: Mapped[str] = mapped_column(String, default="ODbL")
+    attribution: Mapped[str] = mapped_column(
+        String, default="© OpenStreetMap contributors"
+    )
+    retrieved_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    synced_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp()
+    )
+
+
+class TransportSyncRun(Base):
+    """1 lần chạy sync Overpass -> transport_points (như CultureSyncRun)."""
+
+    __tablename__ = "transport_sync_runs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     started_at: Mapped[datetime.datetime] = mapped_column(
