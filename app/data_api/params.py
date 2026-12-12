@@ -222,10 +222,10 @@ def bbox_cache_string(bbox: tuple[float, float, float, float] | None) -> str | N
 
 
 def normalize_window_days(window_days: int) -> int:
-    """Cửa sổ top đối tác (B3): chỉ 3 cửa sổ đã sync 30/90/365."""
-    if window_days not in (30, 90, 365):
+    """Cửa sổ top đối tác (B3): chỉ khung đã sync D7/D30/D90/D365."""
+    if window_days not in policy.WINDOW_DAYS:
         raise ParamValidationError(
-            "INVALID_PARAM", "window_days chỉ nhận 30|90|365."
+            "INVALID_PARAM", "window_days chỉ nhận 7|30|90|365."
         )
     return window_days
 

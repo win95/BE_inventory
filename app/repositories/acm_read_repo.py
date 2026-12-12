@@ -602,3 +602,60 @@ async def top_provinces_window(
         }
         for i, r in enumerate(rows)
     ]
+
+
+async def top_provinces_kpi_window(
+    session: AsyncSession, window_days: int, as_of: str, limit: int,
+    province_codes: list[str] | None = None,
+) -> list[dict] | None:
+    """Xếp hạng tỉnh từ hàng tỉnh v_kpi_window, None khi thiếu hàng (repo call)."""
+    if province_codes is not None and not province_codes:
+        return []
+    params = {"w": window_days, "end": _as_date(as_of)}
+    sql = (
+        "SELECT k.scope_key AS province_code, k.views, k.places, k.partners, "
+        "d.province_name, d.region_name, d.mien, d.top_categories "
+        "FROM v_kpi_window k "
+        "LEFT JOIN v_province_ranking d "
+        "ON d.province_code = k.scope_key AND d.day = :end "
+        "WHERE k.scope_type = 'province' AND k.window_days = :w "
+        "AND k.as_of = :end "
+    )
+    if province_codes is not None:
+        sql += "AND k.scope_key IN :codes "
+        params["codes"] = list(set(province_codes))
+    stmt = text(sql + "ORDER BY k.views DESC, k.scope_key")
+    if province_codes is not None:
+        stmt = stmt.bindparams(bindparam("codes", expanding=True))
+    rows = (await session.execute(stmt, params)).mappings().all()
+    # Đủ hàng mới dùng: thiếu tỉnh nào (sync chưa chạy/hỏng dở) thì
+    # trả None để caller fallback daily, không xếp hạng thiếu lặng lẽ.
+    if province_codes is not None:
+        expected = set(province_codes)
+    else:
+        expected = {
+            r[0]
+            for r in await session.execute(
+                text(
+                    "SELECT DISTINCT province_code FROM v_province_ranking "
+                    "WHERE day = :end"
+                ),
+                {"end": _as_date(as_of)},
+            )
+        }
+    if not expected.issubset({r["province_code"] for r in rows}):
+        return None
+    return [
+        {
+            "rank": i + 1,
+            "province_code": r["province_code"],
+            "province_name": r["province_name"] or r["province_code"],
+            "region_name": r["region_name"],
+            "mien": r["mien"],
+            "views": int(r["views"] or 0),
+            "places": int(r["places"] or 0),
+            "partners": int(r["partners"] or 0),
+            "top_categories": r["top_categories"],
+        }
+        for i, r in enumerate(rows[:limit])
+    ]

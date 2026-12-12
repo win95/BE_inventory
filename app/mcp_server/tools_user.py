@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from .. import db
 from ..data_api import queries
 from ..dependencies.auth import Identity
+from ..permissions import policy
 from ..repositories import acm_read_repo
 
 _LEAD = Identity(tier="lead")
@@ -111,9 +112,9 @@ def register_user_tools(server: MCPServer) -> None:
 
     @server.tool()
     async def get_top_partners(window_days: int = 30) -> dict:
-        """Top đối tác theo views, 1 cửa sổ đã sync (window_days chỉ 30|90|365)."""
-        if window_days not in (30, 90, 365):
-            raise ValueError("window_days chỉ nhận 30|90|365.")
+        """Top đối tác theo views, 1 khung đã sync D7/D30/D90/D365 (window_days=7|30|90|365)."""
+        if window_days not in policy.WINDOW_DAYS:
+            raise ValueError("window_days chỉ nhận 7|30|90|365.")
         session = db.connect()
         try:
             out = await queries.top_partners(session, _LEAD, window_days)

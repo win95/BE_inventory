@@ -151,8 +151,8 @@ async def _partners_in_scope(
     """partners distinct trong phạm vi từ top-partners window (repo call)."""
     partners = None
     partners_note: str | None = None
-    if days in (30, 90, 365):
-        if not codes:
+    if days in policy.WINDOW_DAYS:
+        if codes is not None and not codes:
             # Miền/tỉnh không khớp: views/places đã = 0 theo đường
             # daily với codes=[] nên partners = 0 cho nhất quán.
             partners = 0
@@ -161,14 +161,16 @@ async def _partners_in_scope(
                 "miền) nên không có đối tác trong phạm vi."
             )
         else:
+            # codes=None là toàn quốc (hàng province_code=''), khác
+            # codes=[] không khớp ở trên (repo call).
             as_of_p = await acm_read_repo.latest_top_partners_asof(
                 session, days, province_codes=codes
             )
             if as_of_p is not None:
                 partners = await acm_read_repo.count_partners_in_scope(
-                    session, days, as_of_p, codes
+                    session, days, as_of_p, codes or [""]
                 )
-            elif await acm_read_repo.latest_province_partners_asof(
+            elif codes and await acm_read_repo.latest_province_partners_asof(
                 session, days
             ) is not None:
                 # Đã sync theo tỉnh nhưng phạm vi này không có
@@ -187,7 +189,7 @@ async def _partners_in_scope(
     else:
         partners_note = (
             "partners (distinct toàn cửa sổ) chỉ có cho cửa sổ "
-            "30/90/365 đã đồng bộ nên trả null với cửa sổ này."
+            "7/30/90/365 đã đồng bộ nên trả null với cửa sổ này."
         )
     return partners, partners_note
 
@@ -216,7 +218,7 @@ async def snapshot(
     partners_note: str | None = None
     if codes is None:
         kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
-    elif codes and days in (30, 90, 365):
+    elif codes and days in policy.WINDOW_DAYS:
         # Lọc tỉnh/miền + cửa sổ chuẩn: views/places từ KPI window
         # theo tỉnh (không phụ thuộc views daily); thiếu hàng tỉnh
         # nào thì scope_kpi None -> fallback đường daily như cũ.
@@ -292,7 +294,7 @@ async def snapshot(
         "Số liệu từ bảng ACM đã đồng bộ (views/places); connections/venues "
         "không có nguồn từ ACM nên không còn trả. places = địa điểm đã tạo "
         "tới cuối kỳ (kể cả không chạy QC), khác venues cũ. partners "
-        "(distinct toàn cửa sổ) chỉ có cho cửa sổ 30/90/365 đã đồng bộ."
+        "(distinct toàn cửa sổ) chỉ có cho khung D7/D30/D90/D365 đã đồng bộ."
     )
     if codes is not None:
         if partners is not None:
@@ -649,8 +651,8 @@ async def top_partners(
     region: str | None = None, province: str | None = None,
 ) -> dict:
     """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync"""
-    if window_days not in (30, 90, 365):
-        raise invalid_param("window_days chỉ nhận 30|90|365.")
+    if window_days not in policy.WINDOW_DAYS:
+        raise invalid_param("window_days chỉ nhận 7|30|90|365.")
     if region is None and province is None:
         as_of = await acm_read_repo.latest_top_partners_asof(session, window_days)
         if as_of is None:
@@ -725,15 +727,27 @@ async def top_provinces(
     to_s: str | None, limit: int,
     region: str | None = None, province: str | None = None,
 ) -> dict:
-    """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (acm_province_daily)."""
+    """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (KPI window/daily)."""
     latest = await acm_read_repo.latest_province_daily_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu tỉnh trong DB.")
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     codes = await _filter_codes(session, region, province)
-    provinces = await acm_read_repo.top_provinces_window(
-        session, from_d, to_d, limit, province_codes=codes
-    )
+    window_days = (
+        datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)
+    ).days + 1
+    provinces = None
+    if window_days in policy.WINDOW_DAYS and to_d == latest:
+        # Khung chuẩn D7/D30/D90/D365 tới ngày mới nhất: xếp hạng từ
+        # hàng tỉnh KPI window (không phụ thuộc views daily trễ);
+        # thiếu hàng thì repo trả None -> fallback daily (repo call).
+        provinces = await acm_read_repo.top_provinces_kpi_window(
+            session, window_days, to_d, limit, province_codes=codes
+        )
+    if provinces is None:
+        provinces = await acm_read_repo.top_provinces_window(
+            session, from_d, to_d, limit, province_codes=codes
+        )
     out = {
         "asOf": await asof(session),
         "from": from_d,

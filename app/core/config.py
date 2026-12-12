@@ -242,11 +242,12 @@ DATA_API_STALE_CACHE_TTL_SECONDS = int(
 )
 # Đồng bộ ACM -> App DB (Phase 1.5, D-SYNC-01/02/04): AcmSyncWorker chạy
 # mỗi khoảng này, mỗi lần sync N ngày gần nhất; KPI + top partners sync
-# theo các cửa sổ (ngày) liệt kê ở đây.
+# theo các khung cửa sổ liệt kê ở đây (quy ước tên khung: 7=D7, 30=D30,
+# 90=D90, 365=D365 — giá trị env/API vẫn là số ngày).
 ACM_SYNC_INTERVAL_SECONDS = int(os.environ.get("ACM_SYNC_INTERVAL_SECONDS", "21600"))
 ACM_SYNC_DAYS = int(os.environ.get("ACM_SYNC_DAYS", "3"))
 ACM_SYNC_WINDOWS = tuple(
-    int(x) for x in os.environ.get("ACM_SYNC_WINDOWS", "30,90,365").split(",") if x
+    int(x) for x in os.environ.get("ACM_SYNC_WINDOWS", "7,30,90,365").split(",") if x
 )
 # Đồng bộ Culture Points (2026-12-10, thiết kế lại không script):
 # CultureSyncWorker chạy mỗi khoảng này; lần đầu trễ 600s sau boot (1 lần

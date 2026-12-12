@@ -9,6 +9,11 @@ from ..core import config as _config
 # (khung §12.4) — khi chốt, chỉ đổi số này.
 MAX_DAYS = {"guest": 30, "lead": 90, "account": 365}
 
+# Khung cửa sổ chuẩn D7/D30/D90/D365 đã sync hàng window (KPI +
+# top-partners, toàn quốc + theo tỉnh) — snapshot/xếp hạng/top đối tác
+# đọc nguồn window ở các khung này; khớp ACM_SYNC_WINDOWS khi deploy.
+WINDOW_DAYS = (7, 30, 90, 365)
+
 # Ô nào có ít hơn 5 điểm HOẶC ít hơn 1.000 lượt thì gộp vào "Khác".
 THRESHOLD_MIN_VENUES = 5
 THRESHOLD_MIN_CONNECTIONS = 1000
