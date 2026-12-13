@@ -127,8 +127,6 @@ GET /v1/culture-points?region=Bac&province=100079&culture_type=museum
   sitelinks=0/unesco=false (tier small, trừ khi UNESCO) cho tới lần
   sync kế tiếp ghi đè.
 - `province_code` null khi chưa map được tỉnh / ACM chưa sync.
-- `note` chỉ xuất hiện khi cần — hiện tại: `culture_type=craft_village`
-  trả rỗng kèm note giải thích vì sao không có điểm nào.
 - Chưa sync lần nào → 503 `DATA_NOT_READY` (như các endpoint /v1
   khác); lọc ra 0 dòng → 200 + `total: 0`.
 - Lỗi param: 400 `INVALID_REGION` / `INVALID_PROVINCE` /

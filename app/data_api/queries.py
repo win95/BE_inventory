@@ -20,24 +20,10 @@ from . import hexes as hexes_lib
 # Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
 __all__ = ["NoDataError"]
 
-# Metric đã biết tên nhưng KHÔNG có nguồn views từ bảng sync (xem docstring
-# module): endpoint trả rỗng + note thay vì 400.
+# Metric đã biết tên nhưng KHÔNG có nguồn views từ bảng sync: endpoint
+# trả rỗng thay vì 400.
 _NO_SOURCE_METRICS = frozenset(
     {"connections", "venues", "partners", "connections_per_venue"}
-)
-_NO_SOURCE_NOTE = (
-    "Chỉ số '{metric}' chưa có nguồn từ ACM: 7 function ACM chỉ trả views "
-    "(lượt xem), places (địa điểm) và partners theo cửa sổ — dùng metric=views."
-)
-_NO_JOINT_NOTE = (
-    "Lọc đồng thời tỉnh/miền + loại địa điểm chưa có nguồn: bảng sync không "
-    "có joint tỉnh×loại theo views (acm_places_category_mien chỉ có places)."
-)
-_NO_SPLIT_NOTE = (
-    "Chưa hỗ trợ split_by '{split_by}': bảng sync không có joint 2 chiều theo views."
-)
-_NO_H3_NOTE = (
-    "Ô H3 res {res} chưa có nguồn từ ACM: 7 function ACM không trả dữ liệu H3."
 )
 _UNLABELLED = "Chưa có nhãn"
 
@@ -148,51 +134,29 @@ async def _mien_label(session: AsyncSession, region: str) -> str | None:
 
 async def _partners_in_scope(
     session: AsyncSession, days: int, codes: list[str] | None,
-) -> tuple[int | None, str | None]:
+) -> int | None:
     """partners distinct trong phạm vi từ top-partners window (repo call)."""
-    partners = None
-    partners_note: str | None = None
-    if days in policy.WINDOW_DAYS:
-        if codes is not None and not codes:
-            # Miền/tỉnh không khớp: views/places đã = 0 theo đường
-            # daily với codes=[] nên partners = 0 cho nhất quán.
-            partners = 0
-            partners_note = (
-                "Miền/tỉnh đã chọn không khớp nhau (tỉnh không thuộc "
-                "miền) nên không có đối tác trong phạm vi."
-            )
-        else:
-            # codes=None là toàn quốc (hàng province_code=''), khác
-            # codes=[] không khớp ở trên (repo call).
-            as_of_p = await acm_read_repo.latest_top_partners_asof(
-                session, days, province_codes=codes
-            )
-            if as_of_p is not None:
-                partners = await acm_read_repo.count_partners_in_scope(
-                    session, days, as_of_p, codes or [""]
-                )
-            elif codes and await acm_read_repo.latest_province_partners_asof(
-                session, days
-            ) is not None:
-                # Đã sync theo tỉnh nhưng phạm vi này không có
-                # đối tác nào (vd tỉnh không có workspace).
-                partners = 0
-                partners_note = (
-                    "Không có đối tác trong phạm vi đã chọn cho cửa sổ "
-                    f"{days} ngày."
-                )
-            else:
-                partners_note = (
-                    "Chưa có dữ liệu đối tác theo tỉnh cho cửa sổ "
-                    f"{days} ngày (đồng bộ theo tỉnh chưa chạy) nên "
-                    "partners trả null."
-                )
-    else:
-        partners_note = (
-            "partners (distinct toàn cửa sổ) chỉ có cho cửa sổ "
-            "7/30/90/365 đã đồng bộ nên trả null với cửa sổ này."
+    if days not in policy.WINDOW_DAYS:
+        return None
+    if codes is not None and not codes:
+        # Miền/tỉnh không khớp: views/places đã = 0 theo đường
+        # daily với codes=[] nên partners = 0 cho nhất quán.
+        return 0
+    # codes=None là toàn quốc (hàng province_code=''), khác
+    # codes=[] không khớp ở trên (repo call).
+    as_of_p = await acm_read_repo.latest_top_partners_asof(
+        session, days, province_codes=codes
+    )
+    if as_of_p is not None:
+        return await acm_read_repo.count_partners_in_scope(
+            session, days, as_of_p, codes or [""]
         )
-    return partners, partners_note
+    if codes and await acm_read_repo.latest_province_partners_asof(
+        session, days
+    ) is not None:
+        # Đã sync theo tỉnh nhưng phạm vi này không có đối tác nào.
+        return 0
+    return None
 
 
 async def snapshot(
@@ -216,7 +180,6 @@ async def snapshot(
     codes = await _filter_codes(session, region, province)
     kpi = None
     scope_kpi = None
-    partners_note: str | None = None
     if codes is None:
         kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
     elif codes and days in policy.WINDOW_DAYS:
@@ -246,7 +209,7 @@ async def snapshot(
         # partners giữ đường distinct từ top-partners window (không
         # cộng hàng tỉnh của KPI window — workspace nhiều tỉnh sẽ
         # double-count); partners_prev vẫn null như đường daily.
-        partners, partners_note = await _partners_in_scope(session, days, codes)
+        partners = await _partners_in_scope(session, days, codes)
         partners_prev = None
         provinces_total = len(codes)
         growth = None
@@ -273,7 +236,7 @@ async def snapshot(
         places_prev = await acm_read_repo.places_on(
             session, prev_end.isoformat(), province_codes=codes
         )
-        partners, partners_note = await _partners_in_scope(session, days, codes)
+        partners = await _partners_in_scope(session, days, codes)
         partners_prev = None
         provinces_total = (
             len(codes) if codes is not None
@@ -291,34 +254,6 @@ async def snapshot(
         "places": await labels_repo.get_label(session, "metric", "places"),
         "partners": await labels_repo.get_label(session, "metric", "partners"),
     }
-    note = (
-        "Số liệu từ bảng ACM đã đồng bộ (views/places); connections/venues "
-        "không có nguồn từ ACM nên không còn trả. places = địa điểm đã tạo "
-        "tới cuối kỳ (kể cả không chạy QC), khác venues cũ. partners "
-        "(distinct toàn cửa sổ) chỉ có cho khung D7/D30/D90/D365 đã đồng bộ."
-    )
-    if codes is not None:
-        if partners is not None:
-            source = (
-                "views/places lấy từ KPI cửa sổ theo tỉnh đã đồng bộ, "
-                if scope_kpi is not None
-                else "views/places/provinces_covered/partners tính theo "
-                "tỉnh trong phạm vi; "
-            )
-            note += (
-                " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (" + source +
-                "partners = số workspace distinct từ dữ liệu top đối tác "
-                "theo tỉnh đã đồng bộ, partners_prev chưa có nguồn theo "
-                "tỉnh nên trả null)."
-            )
-            if partners_note:
-                note += " " + partners_note
-        else:
-            note += (
-                " Số liệu đã thu hẹp theo miền/tỉnh đã chọn (views/places/"
-                "provinces_covered tính theo tỉnh trong phạm vi). "
-                + (partners_note or "")
-            )
     out = {
         "asOf": await asof(session),
         "window_days": days,
@@ -334,14 +269,12 @@ async def snapshot(
         "per_day": per_day,
         "per_minute": per_minute,
         "labels": labels,
-        "note": note,
     }
     if include_views:
         out["views"] = cur_views
         out["labels"]["views"] = await labels_repo.get_label(session, "metric", "views")
     if clamped:
         out["clamped"] = True
-        out["note"] = note + f" Cửa sổ cắt về tối đa {max_days} ngày của tầng {identity.tier}."
     return out
 
 
@@ -355,14 +288,11 @@ async def timeseries(
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     if granularity not in ("day", "week", "month"):
         raise invalid_param("granularity chỉ nhận day|week|month.")
-    notes: list[str] = []
     if metric in _NO_SOURCE_METRICS:
         points: list[dict] = []
-        notes.append(_NO_SOURCE_NOTE.format(metric=metric))
     else:
         if venue_type is not None and (province is not None or region is not None):
             points = []
-            notes.append(_NO_JOINT_NOTE)
         else:
             codes = await _region_province_codes(session, region)
             cur_rows = {
@@ -408,12 +338,6 @@ async def timeseries(
     }
     if clamped:
         out["clamped"] = True
-        notes.append(
-            f"Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
-            f"của tầng {identity.tier}."
-        )
-    if notes:
-        out["note"] = " ".join(notes)
     return out
 
 
@@ -430,8 +354,6 @@ async def breakdown(
             "asOf": await asof(session), "metric": metric, "by": by,
             "label": await labels_repo.get_label(session, "metric", metric),
             "from": from_d, "to": to_d, "rows": [], "other": None, "total": 0,
-            "note": "Chưa có dữ liệu theo ngành/định dạng từ ACM "
-                    "(7 function không trả chiều này).",
         }
     if metric in _NO_SOURCE_METRICS:
         out = {
@@ -439,14 +361,9 @@ async def breakdown(
             "label": await labels_repo.get_label(session, "metric", metric),
             "by": by, "split_by": split_by, "from": from_d, "to": to_d,
             "rows": [], "other": None, "total": 0,
-            "note": _NO_SOURCE_NOTE.format(metric=metric),
         }
         if clamped:
             out["clamped"] = True
-            out["note"] += (
-                f" Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
-                f"của tầng {identity.tier}."
-            )
         return out
     if split_by:
         if split_by not in acm_read_repo.BY_COLUMNS or split_by == by:
@@ -458,7 +375,6 @@ async def breakdown(
             "label": await labels_repo.get_label(session, "metric", metric),
             "by": by, "split_by": split_by, "from": from_d, "to": to_d,
             "rows": [], "other": None, "total": 0,
-            "note": _NO_SPLIT_NOTE.format(split_by=split_by),
         }
     # Lọc joint tỉnh/miền×loại cần bảng joint theo views — chưa có.
     if venue_type is not None and by != "venue_type":
@@ -466,14 +382,14 @@ async def breakdown(
             "asOf": await asof(session), "metric": metric,
             "label": await labels_repo.get_label(session, "metric", metric),
             "by": by, "split_by": split_by, "from": from_d, "to": to_d,
-            "rows": [], "other": None, "total": 0, "note": _NO_JOINT_NOTE,
+            "rows": [], "other": None, "total": 0,
         }
     if (province is not None or region is not None) and by == "venue_type":
         return {
             "asOf": await asof(session), "metric": metric,
             "label": await labels_repo.get_label(session, "metric", metric),
             "by": by, "split_by": split_by, "from": from_d, "to": to_d,
-            "rows": [], "other": None, "total": 0, "note": _NO_JOINT_NOTE,
+            "rows": [], "other": None, "total": 0,
         }
     codes = await _region_province_codes(session, region)
     business_category = venue_type if by == "venue_type" else None
@@ -539,10 +455,6 @@ async def breakdown(
     }
     if clamped:
         out["clamped"] = True
-        out["note"] = (
-            f"Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
-            f"của tầng {identity.tier}."
-        )
     return out
 
 
@@ -602,7 +514,6 @@ async def hexes(
     return {
         "asOf": await asof(session), "res": res, "date": date, "cells": [],
         "other": None,
-        "note": _NO_H3_NOTE.format(res=res),
     }
 
 
@@ -615,35 +526,21 @@ async def places_by_category_mien(
     if latest is None:
         raise NoDataError("Chưa có dữ liệu địa điểm theo loại × miền trong DB.")
     date = clamp_date(identity, latest, date_s)
-    notes: list[str] = []
     if region is None:
         rows = await acm_read_repo.places_by_category_mien(session, date)
     else:
         mien = await _mien_label(session, region)
         if mien is None:
             rows = []
-            notes.append(
-                f"Không có nhãn miền cho region={region} trong data_labels "
-                "(chưa seed) nên ma trận trả rỗng."
-            )
         else:
             rows = await acm_read_repo.places_by_category_mien(
                 session, date, mien=mien
             )
-    if province is not None:
-        notes.append(
-            "Ma trận loại × miền không có chiều tỉnh — bảng nguồn "
-            "acm_places_category_mien chỉ có (ngày, loại, miền). Lọc tỉnh "
-            "được nhận nhưng không thu hẹp số liệu; muốn xem 1 tỉnh hãy "
-            "dùng B4 / breakdown by=province."
-        )
     out = {
         "asOf": await asof(session),
         "date": date,
         "rows": rows,
     }
-    if notes:
-        out["note"] = " ".join(notes)
     return out
 
 
@@ -686,26 +583,11 @@ async def top_partners(
             raise NoDataError(
                 f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
             )
-        if not codes:
-            note = (
-                "Miền/tỉnh đã chọn không khớp nhau (tỉnh không thuộc "
-                "miền) nên không có đối tác trong phạm vi."
-            )
-        elif as_of_any_prov is not None:
-            note = (
-                "Không có đối tác trong phạm vi đã chọn cho cửa sổ này."
-            )
-        else:
-            note = (
-                "Chưa có dữ liệu đối tác theo tỉnh cho cửa sổ này "
-                "(đồng bộ theo tỉnh chưa chạy) nên trả rỗng."
-            )
         return {
             "asOf": await asof(session),
             "window_days": window_days,
             "as_of": as_of,
             "partners": [],
-            "note": note,
         }
     partners = await acm_read_repo.top_partners(
         session, window_days, as_of, province_codes=codes
@@ -715,11 +597,6 @@ async def top_partners(
         "window_days": window_days,
         "as_of": as_of,
         "partners": partners,
-        "note": (
-            "Top đối tác đã thu hẹp theo miền/tỉnh đã chọn: cộng "
-            "views/places của mỗi workspace theo tỉnh trong phạm vi rồi "
-            "xếp hạng lại theo tổng views (top 10)."
-        ),
     }
 
 
@@ -757,10 +634,6 @@ async def top_provinces(
     }
     if clamped:
         out["clamped"] = True
-        out["note"] = (
-            f"Cửa sổ cắt về tối đa {policy.max_days(identity.tier)} ngày "
-            f"của tầng {identity.tier}."
-        )
     return out
 
 
@@ -824,7 +697,6 @@ async def meta(session: AsyncSession, locale: str = "vi") -> dict:
             "min_venues": policy.THRESHOLD_MIN_VENUES,
             "min_connections": policy.THRESHOLD_MIN_CONNECTIONS,
         },
-        "matrix_note": "Ma trận mở khoá §6.3 là bản đề xuất, chờ duyệt (D-R2-01).",
     }
 
 
@@ -852,11 +724,6 @@ def culture_priority_tier(sitelinks: int, unesco: bool) -> str:
     if sitelinks >= config.CULTURE_PRIORITY_SITELINKS_MEDIUM:
         return "medium"
     return "small"
-_CRAFT_EMPTY_NOTE = (
-    "Làng nghề chưa có điểm nào: trên Wikidata chỉ có 4 item tên "
-    "'Làng nghề' ở Việt Nam và không item nào có tọa độ (P625) nên "
-    "không vẽ được lên bản đồ — xem docs/culture-points-wikidata.md."
-)
 
 
 def _app_name_for_acm_name(acm_name: str, by_norm: dict[str, str]) -> str | None:
@@ -997,8 +864,6 @@ async def culture_points(
         ],
         "attribution": CULTURE_ATTRIBUTION,
     }
-    if culture_type == "craft_village" and not rows:
-        result["note"] = _CRAFT_EMPTY_NOTE
     return result
 
 

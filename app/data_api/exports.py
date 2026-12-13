@@ -148,8 +148,6 @@ async def _rows_for_export(session: AsyncSession, identity: Identity, params: di
         columns = [("period", "Kỳ"), ("value", "Giá trị"),
                    ("prev_value", "Kỳ trước"), ("diff_pct", "Chênh lệch %")]
         title = f"Timeseries {metric} ({data['from']} – {data['to']})"
-        if data.get("note"):
-            title += f" — {data['note']}"
         return rows, columns, title
     data = await queries.breakdown(
         session, identity, metric, params.get("by", "venue_type"), params.get("split_by"),
@@ -171,8 +169,6 @@ async def _rows_for_export(session: AsyncSession, identity: Identity, params: di
         f"Breakdown {metric} theo {params.get('by', 'venue_type')} "
         f"({data['from']} – {data['to']})"
     )
-    if data.get("note"):
-        title += f" — {data['note']}"
     return rows, columns, title
 
 
