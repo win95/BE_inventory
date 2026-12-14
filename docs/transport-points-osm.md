@@ -24,12 +24,16 @@ thương mại, không phí, với 2 nghĩa vụ:
    cần attribution).
 
 Overpass public instance theo fair-use (<10.000 query/ngày,
-<1–5 GB/ngày): sync 1 query/tuần vài trăm KB nằm sâu trong giới hạn.
+<1–5 GB/ngày): sync 5 query nhỏ/tuần (1 query/loại, tổng vài trăm
+KB) nằm sâu trong giới hạn. Mirror dự phòng (kumi.systems,
+nchc.org.tw) phục vụ cùng dữ liệu OSM nên licence/attribution
+không đổi khi fallback.
 
 ## Pipeline
 
 ```
-Overpass API (overpass-api.de, 1 query/tuần, không key)
+Overpass API (overpass-api.de + mirror kumi.systems/nchc.org.tw,
+5 query nhỏ theo loại/tuần, không key)
   -> TransportSyncWorker (xem §Sync)
   -> bảng transport_points (+ transport_sync_runs)
   -> GET /v1/transport-points (chỉ đọc, mở cho guest như views)
@@ -48,8 +52,10 @@ Priority là DATA một nơi: `TRANSPORT_PRIORITY` trong
 | `metro_station` | Ga metro | 2 | `station=subway` | 82 |
 | `bus_rest` | Bến xe/Trạm dừng nghỉ | 1 | `amenity=bus_station` \| `highway=rest_area` \| `highway=services` | 791 |
 
-\* 1 query Overpass `out center tags` trong area `ISO3166-1=VN`
-2026-12-12: tổng 1.335 element (880 node, 446 way, 9 relation).
+\* Khảo sát 1 query gộp `out center tags` trong area
+`ISO3166-1=VN` 2026-12-12: tổng 1.335 element (880 node, 446 way,
+9 relation). Sync thật tách 5 query theo loại (xem §Sync) với
+cùng selector, tổng element kỳ vọng tương đương.
 Số sau lọc/dedupe/map tỉnh xem `detail` của lần chạy đầu trong
 `transport_sync_runs` (hoặc `GET /v1/admin/sync/status`).
 † `railway=station` thô 371, trong đó 78 element cũng là
@@ -161,17 +167,44 @@ Worker `TransportSyncWorker` trong pod BE (mirror
   - `GET /v1/admin/sync/runs?sync=transport&limit=20`.
   - `POST /v1/admin/sync/transport/run` — 202 ngay, chạy nền; 409
     khi worker đang chạy; rate limit như culture.
-- Mỗi lần chạy: advisory lock riêng (key 20261212) → 1 query
-  Overpass (timeout 240s client/180s server, retry 2 lần, tôn trọng
-  429/`Retry-After`, 504 chờ nền 30s×lần) → parse/lọc/dedupe/map
-  tỉnh → upsert + xóa stale trong 1 transaction → ghi
-  `transport_sync_runs` (`detail` JSON: per_type + mọi số loại/
-  dedupe/unmapped) → nhả lock, xoá cache /v1.
-- Fetch/parse hỏng hoặc 0 dòng sau lọc → **giữ nguyên dữ liệu cũ**,
-  status `failed` (không xóa stale); seed polygon hỏng → `partial`;
-  lock đang giữ → `skipped`.
+- Mỗi lần chạy: advisory lock riêng (key 20261212) → **5 query
+  nhỏ theo loại** (airport → port → railway_station →
+  metro_station → bus_rest; timeout 240s client/180s server mỗi
+  query) → gộp element (ga metro chồng ở query railway + metro,
+  dedupe theo kind/id) → parse/lọc/dedupe/map tỉnh → upsert + xóa
+  stale **chỉ cho loại fetch thành công và còn dòng sau lọc**,
+  trong 1 transaction → ghi `transport_sync_runs` (`detail` JSON:
+  per_type + mọi số loại/dedupe/unmapped + `fetch` ghi endpoint
+  thành công/số element hoặc lỗi của từng loại) → nhả lock, xoá
+  cache /v1.
+- **Mirror dự phòng** (2026-12-14): máy chính `overpass-api.de`
+  trả 502 cả 3 lần retry ở 2 lần trigger 12/12 + 14/12 (lần 14/12
+  hỏng <1s — dấu hiệu gateway/instance hỏng, không phải query
+  nặng: query gộp cũ chỉ ~1.335 element/vài trăm KB, query quá
+  nặng sẽ 504/timeout sau thời gian dài chứ không 502 tức thì).
+  Mỗi query theo loại thử lần lượt `TRANSPORT_OVERPASS_ENDPOINTS`
+  (mặc định `overpass-api.de` → `overpass.kumi.systems` →
+  `overpass.nchc.org.tw`, phân tách dấu phẩy; env rỗng về mặc
+  định). Cùng dữ liệu OSM/ODbL ở mọi endpoint, attribution không
+  đổi. Mỗi endpoint tối đa 3 lần thử (1 + retry 2), backoff 5s/10s,
+  504 chờ nền 30s/60s như cũ.
+- **429**: không chờ tại chỗ — chuyển endpoint kế tiếp ngay và
+  cooldown endpoint bị 429 tới hết `Retry-After` cho các loại sau
+  trong cùng lượt (`Retry-After` là giới hạn của từng instance,
+  mirror là máy khác nên không vi phạm; không gọi lại endpoint đó
+  trước khi hết cooldown). Mọi endpoint cùng cooldown thì chờ tới
+  `Retry-After` sớm nhất rồi thử lại 1 lượt. Endpoint hỏng hết
+  retry bị đánh dấu down trong lượt: loại sau thử endpoint còn
+  khỏe trước, chỉ quay lại endpoint down khi mọi endpoint khỏe
+  đều hỏng — máy chính chết không làm mỗi loại tốn thêm 3 lần thử.
+- Loại nào hỏng mọi endpoint / trả 0 element / 0 dòng sau lọc →
+  **giữ nguyên dữ liệu cũ của loại đó** (không prune), các loại
+  khác vẫn ghi, status `partial`; hỏng cả 5 loại → giữ nguyên
+  toàn bộ, status `failed`; seed polygon hỏng → `partial`; lock
+  đang giữ → `skipped`.
 - HTTP client dùng lại của culture (`trust_env=False` + proxy/SSL
-  env tường minh — quirk `no_proxy` IPv6 của VM).
+  env tường minh — quirk `no_proxy` IPv6 của VM), client mới cho
+  mỗi loại như culture (proxy chết lặng keep-alive).
 
 ## Schema
 
@@ -184,13 +217,14 @@ Worker `TransportSyncWorker` trong pod BE (mirror
   `(province_code)`, `(province)`, `(priority)`.
 - `transport_sync_runs(id, started_at, finished_at, status,
   groups_fetched, rows_written, unmapped_province, detail, error)`
-  — mirror `culture_sync_runs`; `groups_fetched=1` khi query
-  Overpass duy nhất fetch+parse OK.
+  — mirror `culture_sync_runs`; `groups_fetched` = số loại
+  (0–5) fetch thành công, còn dòng sau lọc và đã ghi.
 
 ## Deploy
 
 1. Pull code + restart BE (schema tự áp lúc boot; env mới có mặc
-   định đúng, configmap đã kèm 3 biến `TRANSPORT_SYNC_*`).
+   định đúng, configmap đã kèm 3 biến `TRANSPORT_SYNC_*` +
+   `TRANSPORT_OVERPASS_ENDPOINTS`).
 2. Trigger sync đầu tiên: `POST /v1/admin/sync/transport/run`
    (header `X-MCP-Admin-Key`), poll `GET /v1/admin/sync/status`
    tới khi `transport.last_run.status=ok`.

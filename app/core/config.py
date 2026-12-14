@@ -276,10 +276,11 @@ CULTURE_PRIORITY_SITELINKS_MEDIUM = int(
     os.environ.get("CULTURE_PRIORITY_SITELINKS_MEDIUM", "5")
 )
 # Đồng bộ Transport Points (OpenStreetMap/Overpass, 2026-12-12):
-# TransportSyncWorker chạy mỗi khoảng này (1 query Overpass/tuần,
-# fair-use); lần đầu trễ 900s sau boot (lệch pha culture 600s để 2
-# worker không dội nguồn ngoài cùng lúc lúc restart); tắt riêng bằng
-# TRANSPORT_SYNC_ENABLED=false (vẫn trigger được tay qua API admin).
+# TransportSyncWorker chạy mỗi khoảng này (5 query Overpass nhỏ theo
+# loại/tuần, fair-use); lần đầu trễ 900s sau boot (lệch pha culture
+# 600s để 2 worker không dội nguồn ngoài cùng lúc lúc restart); tắt
+# riêng bằng TRANSPORT_SYNC_ENABLED=false (vẫn trigger được tay qua
+# API admin).
 TRANSPORT_SYNC_INTERVAL_SECONDS = int(
     os.environ.get("TRANSPORT_SYNC_INTERVAL_SECONDS", "604800")
 )
@@ -289,6 +290,27 @@ TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS = int(
 TRANSPORT_SYNC_ENABLED = os.environ.get(
     "TRANSPORT_SYNC_ENABLED", "true"
 ).strip().lower() not in ("0", "false", "no", "off")
+# Endpoint Overpass theo thứ tự ưu tiên, phân tách dấu phẩy
+# (2026-12-14): máy chính overpass-api.de trả 502 cả 3 lần ở 2 lần
+# trigger 12/12 + 14/12 nên thêm mirror dự phòng kumi.systems +
+# nchc.org.tw — cùng dữ liệu OSM/ODbL, attribution không đổi. Mỗi
+# query theo loại thử lần lượt danh sách này; env rỗng/toàn khoảng
+# trắng thì về mặc định (không để sync chạy với 0 endpoint).
+_TRANSPORT_OVERPASS_ENDPOINTS_DEFAULT = (
+    "https://overpass-api.de/api/interpreter,"
+    "https://overpass.kumi.systems/api/interpreter,"
+    "https://overpass.nchc.org.tw/api/interpreter"
+)
+TRANSPORT_OVERPASS_ENDPOINTS = tuple(
+    dict.fromkeys(
+        endpoint.strip()
+        for endpoint in os.environ.get(
+            "TRANSPORT_OVERPASS_ENDPOINTS",
+            _TRANSPORT_OVERPASS_ENDPOINTS_DEFAULT,
+        ).split(",")
+        if endpoint.strip()
+    )
+) or tuple(_TRANSPORT_OVERPASS_ENDPOINTS_DEFAULT.split(","))
 # Rate limit /v1/*: 60 req/phút theo danh tính (khách theo IP, lead theo
 # lead_id, tài khoản theo email) — theo mẫu rate_limit.py.
 DATA_API_RATE_LIMIT_PER_MINUTE = int(
@@ -369,6 +391,7 @@ __all__ = [
     "SMTP_USER",
     "STRAPI_URL",
     "STRAPI_WEBHOOK_SECRET",
+    "TRANSPORT_OVERPASS_ENDPOINTS",
     "TRANSPORT_SYNC_ENABLED",
     "TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS",
     "TRANSPORT_SYNC_INTERVAL_SECONDS",

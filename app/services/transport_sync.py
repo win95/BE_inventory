@@ -1,15 +1,20 @@
 """Đồng bộ Transport Points từ OpenStreetMap (ODbL) -> App DB.
 
-Nguồn: Overpass API https://overpass-api.de/api/interpreter (không
-key, xem docs/transport-points-osm.md). /v1/transport-points chỉ đọc
+Nguồn: Overpass API (không key, xem docs/transport-points-osm.md)
+qua danh sách endpoint config.TRANSPORT_OVERPASS_ENDPOINTS — máy
+chính overpass-api.de + mirror dự phòng kumi.systems/nchc.org.tw
+(2026-12-14, sau 2 lần máy chính trả 502 cả 3 lần retry); cùng dữ
+liệu OSM/ODbL ở mọi endpoint. /v1/transport-points chỉ đọc
 bảng ``transport_points`` nên Overpass chết vẫn phục vụ dữ liệu đã
 sync. Bảng riêng chỉ chứa dữ liệu OSM để phạm vi share-alike ODbL
 (derivative database) gọn trong bảng này; attribution bắt buộc
 "© OpenStreetMap contributors" ở mọi response.
 
-1 query Overpass/tuần (fair-use: sync tuần 1 query vài trăm KB nằm
-sâu dưới giới hạn 10.000 query/ngày), ``out center tags`` lấy tâm
-cho way/relation, trong area ISO3166-1=VN:
+5 query Overpass nhỏ/tuần, 1 query/loại (fair-use: sync tuần 5
+query tổng vài trăm KB nằm sâu dưới giới hạn 10.000 query/ngày;
+tách theo loại từ 2026-12-14 để 1 loại/máy hỏng không kéo cả lượt
+sync — mirror mẫu per-group của culture_sync), ``out center tags``
+lấy tâm cho way/relation, trong area ISO3166-1=VN:
 
 - airport (priority 5): aeroway=aerodrome
 - port (4): industrial=port | landuse=harbour | harbour=yes
@@ -73,13 +78,22 @@ Chu kỳ mirror CultureSyncWorker: 1 lần/tuần
 (TRANSPORT_SYNC_INTERVAL_SECONDS), lần đầu trễ 900s, bỏ qua lần đầu
 nếu lần ok gần nhất còn tươi; trigger tay POST
 /v1/admin/sync/transport/run (202, chạy nền). Mỗi lần chạy: advisory
-lock riêng -> 1 query Overpass -> parse/lọc/dedupe/map tỉnh ->
-upsert + xóa stale trong 1 transaction -> ghi transport_sync_runs
--> nhả lock. Fetch/parse hỏng hoặc kết quả rỗng (0 dòng sau lọc)
-thì GIỮ nguyên dữ liệu cũ, status failed; partial khi ghi được dữ
-liệu nhưng seed polygon tỉnh không đọc được (province NULL toàn bộ).
-Retry tôn trọng 429/Retry-After, 504 (Overpass bận) chờ lâu hơn,
-không hammer.
+lock riêng -> 5 query theo loại, mỗi query thử lần lượt các
+endpoint (retry 2 lần/endpoint, backoff như cũ, 504 chờ nền dài;
+429 thì KHÔNG chờ tại chỗ mà chuyển endpoint kế tiếp ngay +
+cooldown endpoint đó tới hết Retry-After cho các loại sau trong
+cùng lượt — Retry-After là giới hạn của từng instance, mirror là
+máy khác; endpoint đã hỏng hết retry bị đánh dấu down, loại sau
+thử endpoint còn khỏe trước, chỉ quay lại endpoint down khi mọi
+endpoint khỏe đều hỏng) -> gộp element (railway/metro chồng nhau
+dedupe theo kind/id) -> parse/lọc/dedupe/map tỉnh -> upsert + xóa
+stale CHỈ cho loại fetch thành công và còn dòng sau lọc, trong 1
+transaction -> ghi transport_sync_runs (detail kèm endpoint thành
+công/lỗi của từng loại) -> nhả lock. Loại nào hỏng/0 element/0
+dòng sau lọc thì giữ nguyên dữ liệu cũ của loại đó, các loại khác
+vẫn ghi, status partial; hỏng cả 5 loại thì giữ nguyên toàn bộ,
+status failed; partial cũng khi seed polygon tỉnh không đọc được
+(province NULL toàn bộ).
 
 HTTP: dùng lại client của culture_sync (trust_env=False + proxy/
 SSL env tường minh — quirk no_proxy IPv6 của VM, xem TOOLS.md).
@@ -96,7 +110,7 @@ import time
 from pathlib import Path
 
 import httpx
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -108,7 +122,6 @@ from . import culture_sync as _culture
 
 logger = logging.getLogger("awing.transport_sync")
 
-OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter"
 OSM_URL = "https://www.openstreetmap.org/{kind}/{osm_id}"
 ATTRIBUTION = "© OpenStreetMap contributors"
 LICENSE = "ODbL"
@@ -161,20 +174,49 @@ _GENERIC_BUS_REST_NAME = {
     "services": "Trạm dừng nghỉ",
 }
 
-OVERPASS_QUERY = """[out:json][timeout:180];
-area["ISO3166-1"="VN"][admin_level=2]->.vn;
-(
-  nwr["aeroway"="aerodrome"](area.vn);
-  nwr["industrial"="port"](area.vn);
-  nwr["landuse"="harbour"](area.vn);
-  nwr["harbour"="yes"](area.vn);
-  nwr["railway"="station"](area.vn);
-  nwr["station"="subway"](area.vn);
-  nwr["amenity"="bus_station"](area.vn);
-  nwr["highway"="rest_area"](area.vn);
-  nwr["highway"="services"](area.vn);
-);
-out center tags;"""
+# Selector Overpass theo loại (DATA): 5 query nhỏ thay 1 query gộp
+# 9 selector cả nước (2026-12-14) — mỗi loại fetch/fallback/prune
+# độc lập như nhóm culture. railway_station (railway=station) chứa
+# cả ga metro, metro_station (station=subway) chồng lên nó: gộp
+# element dedupe theo (kind, id) trước parse, classify() vẫn quyết
+# type cuối; prune theo loại chỉ dựa trên query của chính loại đó.
+_TRANSPORT_SELECTORS: dict[str, tuple[str, ...]] = {
+    "airport": ('["aeroway"="aerodrome"]',),
+    "port": (
+        '["industrial"="port"]',
+        '["landuse"="harbour"]',
+        '["harbour"="yes"]',
+    ),
+    "railway_station": ('["railway"="station"]',),
+    "metro_station": ('["station"="subway"]',),
+    "bus_rest": (
+        '["amenity"="bus_station"]',
+        '["highway"="rest_area"]',
+        '["highway"="services"]',
+    ),
+}
+
+
+def _overpass_query(transport_type: str) -> str:
+    """Query Overpass cho 1 loại trong area VN (timeout server 180s)."""
+    selectors = "\n".join(
+        f"  nwr{selector}(area.vn);"
+        for selector in _TRANSPORT_SELECTORS[transport_type]
+    )
+    return (
+        "[out:json][timeout:180];\n"
+        'area["ISO3166-1"="VN"][admin_level=2]->.vn;\n'
+        "(\n"
+        f"{selectors}\n"
+        ");\n"
+        "out center tags;"
+    )
+
+
+TRANSPORT_QUERIES: dict[str, str] = {
+    transport_type: _overpass_query(transport_type)
+    for transport_type in TRANSPORT_PRIORITY
+}
 
 _DATA_DIR = Path(__file__).resolve().parent.parent.parent / "scripts" / "data"
 _PROVINCES_GEOJSON = _DATA_DIR / "vietnam-provinces.json"
@@ -483,61 +525,171 @@ def parse_elements(
 # --- Fetch Overpass --------------------------------------------------------
 
 
-def _fetch_elements(client: httpx.Client) -> list[dict]:
-    """1 query Overpass, trả elements thô (retry 2 lần, tôn trọng 429/504)."""
-    last_exc: Exception | None = None
-    for attempt in range(_FETCH_RETRIES + 1):
-        try:
-            resp = client.post(
-                OVERPASS_ENDPOINT,
-                data={"data": OVERPASS_QUERY},
-                headers={
-                    "User-Agent": "AWING-BE-transport-points/1.0",
-                    "Accept": "application/json",
-                },
-                timeout=_REQUEST_TIMEOUT,
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-            elements = payload.get("elements") if isinstance(payload, dict) else None
-            if not isinstance(elements, list):
-                raise RuntimeError(f"Overpass trả payload lạ: {str(payload)[:200]}")
-            return elements
-        except Exception as exc:  # noqa: BLE001 - retry rồi mới báo hỏng
-            last_exc = exc
-            logger.warning(
-                "transport sync: Overpass fetch lần %d lỗi: %s", attempt + 1, exc
-            )
-            if attempt >= _FETCH_RETRIES:
-                break
-            wait = _culture._retry_after_seconds(exc)
-            if wait is None:
-                status = (
-                    exc.response.status_code
-                    if isinstance(exc, httpx.HTTPStatusError)
-                    else None
-                )
-                # 504 = Overpass bận/quá tải: chờ nền dài, không hammer.
-                wait = (
-                    _BUSY_WAIT_SECONDS * (attempt + 1)
-                    if status == 504
-                    else 5 * (attempt + 1)
-                )
-            else:
+def _new_fetch_state() -> dict:
+    """State endpoint dùng chung 1 lượt sync (cooldown 429 + down)."""
+    return {"cooldown_until": {}, "down": set()}
+
+
+def _fetch_type_elements(
+    client: httpx.Client,
+    transport_type: str,
+    endpoints: tuple[str, ...] | list[str] | None = None,
+    state: dict | None = None,
+) -> tuple[list[dict], str]:
+    """Fetch query của 1 loại, thử lần lượt endpoint, trả (elements, endpoint).
+
+    Mỗi endpoint tối đa 1 + _FETCH_RETRIES lần thử với backoff cũ
+    (5s/10s; 504 chờ nền 30s/60s). 429: không chờ tại chỗ — ghi
+    cooldown tới hết Retry-After vào state dùng chung rồi chuyển
+    endpoint kế tiếp ngay (giới hạn theo instance, mirror là máy
+    khác; các loại sau trong cùng lượt cũng bỏ qua endpoint đang
+    cooldown). Endpoint hỏng hết retry bị đánh dấu down trong state:
+    loại sau thử endpoint còn khỏe trước, endpoint down chỉ được thử
+    lại khi mọi endpoint khỏe đều hỏng. Mọi endpoint đều đang
+    cooldown thì chờ tới cooldown sớm nhất hết hạn rồi thử lại 1
+    lượt (tôn trọng Retry-After, không hammer). Hỏng toàn bộ ->
+    RuntimeError liệt kê lỗi từng endpoint.
+    """
+    endpoint_list = list(endpoints or config.TRANSPORT_OVERPASS_ENDPOINTS)
+    if state is None:
+        state = _new_fetch_state()
+    cooldown_until: dict[str, float] = state["cooldown_until"]
+    down: set[str] = state["down"]
+    query = TRANSPORT_QUERIES[transport_type]
+    errors: list[str] = []
+    waited_for_cooldown = False
+    while True:
+        now = time.monotonic()
+        available = [
+            endpoint
+            for endpoint in endpoint_list
+            if cooldown_until.get(endpoint, 0.0) <= now
+        ]
+        # Endpoint khỏe theo thứ tự config trước, endpoint down sau.
+        ordered = [e for e in available if e not in down] + [
+            e for e in available if e in down
+        ]
+        for endpoint in endpoint_list:
+            remaining = cooldown_until.get(endpoint, 0.0) - now
+            if remaining > 0:
                 logger.info(
-                    "transport sync: bị 429, chờ %.0fs theo Retry-After", wait
+                    "transport sync: %s bỏ qua %s (cooldown 429 còn %.0fs)",
+                    transport_type, endpoint, remaining,
                 )
+        for endpoint in ordered:
+            last_exc: Exception | None = None
+            for attempt in range(_FETCH_RETRIES + 1):
+                try:
+                    resp = client.post(
+                        endpoint,
+                        data={"data": query},
+                        headers={
+                            "User-Agent": "AWING-BE-transport-points/1.0",
+                            "Accept": "application/json",
+                        },
+                        timeout=_REQUEST_TIMEOUT,
+                    )
+                    resp.raise_for_status()
+                    payload = resp.json()
+                    elements = (
+                        payload.get("elements")
+                        if isinstance(payload, dict)
+                        else None
+                    )
+                    if not isinstance(elements, list):
+                        raise RuntimeError(
+                            f"Overpass trả payload lạ: {str(payload)[:200]}"
+                        )
+                    down.discard(endpoint)
+                    logger.info(
+                        "transport sync: %s fetch OK từ %s (%d element, lần thử %d)",
+                        transport_type, endpoint, len(elements), attempt + 1,
+                    )
+                    return elements, endpoint
+                except Exception as exc:  # noqa: BLE001 - retry/fallback rồi mới báo hỏng
+                    last_exc = exc
+                    logger.warning(
+                        "transport sync: %s fetch %s lần %d lỗi: %s",
+                        transport_type, endpoint, attempt + 1, exc,
+                    )
+                    wait_429 = _culture._retry_after_seconds(exc)
+                    if wait_429 is not None:
+                        cooldown_until[endpoint] = time.monotonic() + wait_429
+                        logger.info(
+                            "transport sync: %s bị 429 ở %s, cooldown %.0fs "
+                            "theo Retry-After, chuyển endpoint kế tiếp ngay",
+                            transport_type, endpoint, wait_429,
+                        )
+                        errors.append(f"{endpoint}: 429, cooldown {wait_429:.0f}s")
+                        last_exc = None
+                        break
+                    if attempt >= _FETCH_RETRIES:
+                        break
+                    status = (
+                        exc.response.status_code
+                        if isinstance(exc, httpx.HTTPStatusError)
+                        else None
+                    )
+                    # 504 = Overpass bận/quá tải: chờ nền dài, không hammer.
+                    wait = (
+                        _BUSY_WAIT_SECONDS * (attempt + 1)
+                        if status == 504
+                        else 5 * (attempt + 1)
+                    )
+                    time.sleep(wait)
+            if last_exc is not None:
+                down.add(endpoint)
+                errors.append(
+                    f"{endpoint}: hỏng sau {_FETCH_RETRIES + 1} lần: {last_exc}"
+                )
+                logger.warning(
+                    "transport sync: %s endpoint %s hỏng toàn bộ, "
+                    "chuyển endpoint kế tiếp",
+                    transport_type, endpoint,
+                )
+        # Không endpoint nào thành công ở lượt này. Nếu mọi endpoint
+        # đều đang cooldown 429 và chưa chờ lần nào: chờ cooldown
+        # sớm nhất hết hạn rồi thử lại đúng 1 lượt nữa.
+        now = time.monotonic()
+        future = [
+            cooldown_until[endpoint]
+            for endpoint in endpoint_list
+            if cooldown_until.get(endpoint, 0.0) > now
+        ]
+        if (
+            future
+            and len(future) == len(endpoint_list)
+            and not waited_for_cooldown
+        ):
+            wait = max(0.0, min(future) - now)
+            logger.info(
+                "transport sync: %s mọi endpoint đang cooldown 429, "
+                "chờ %.0fs tới Retry-After sớm nhất",
+                transport_type, wait,
+            )
             time.sleep(wait)
-    raise RuntimeError(
-        f"fetch Overpass hỏng sau {_FETCH_RETRIES + 1} lần: {last_exc}"
-    )
+            waited_for_cooldown = True
+            continue
+        raise RuntimeError(
+            f"fetch Overpass {transport_type} hỏng ở mọi endpoint: "
+            + "; ".join(errors)
+        )
 
 
 # --- Sync 1 lần + worker (mirror culture_sync) -----------------------------
 
 
-async def _upsert_and_prune(session: AsyncSession, rows: list[dict]) -> int:
-    """Upsert toàn bộ + xóa stale trong 1 transaction (fetch OK mới gọi)."""
+async def _upsert_and_prune(
+    session: AsyncSession, rows: list[dict], prune_types: list[str]
+) -> int:
+    """Upsert rows + xóa stale chỉ trong prune_types, 1 transaction.
+
+    prune_types = loại fetch thành công và còn dòng sau lọc ở lượt
+    này; loại hỏng/0 dòng không nằm trong danh sách nên dòng cũ của
+    nó giữ nguyên. Element đổi type giữa 2 lần sync: dòng type cũ
+    bị xóa khi type cũ thuộc prune_types (source_id không còn trong
+    tập dòng của type đó).
+    """
     stmt = pg_insert(TransportPoint).values(rows)
     update = {
         col.name: getattr(stmt.excluded, col.name)
@@ -550,28 +702,30 @@ async def _upsert_and_prune(session: AsyncSession, rows: list[dict]) -> int:
             index_elements=["source_id", "type"], set_=update
         )
     )
-    # Xóa stale theo cặp (source_id, type): element đổi type giữa 2
-    # lần sync thì dòng type cũ cũng phải biến mất.
-    await session.execute(
-        delete(TransportPoint).where(
-            tuple_(TransportPoint.source_id, TransportPoint.type).not_in(
-                [(r["source_id"], r["type"]) for r in rows]
+    for transport_type in prune_types:
+        kept_ids = [r["source_id"] for r in rows if r["type"] == transport_type]
+        if not kept_ids:
+            continue
+        await session.execute(
+            delete(TransportPoint).where(
+                TransportPoint.type == transport_type,
+                TransportPoint.source_id.not_in(kept_ids),
             )
         )
-    )
     await session.commit()
     return len(rows)
 
 
 async def run_sync_once() -> dict:
-    """Chạy 1 lần đồng bộ Overpass -> transport_points.
+    """Chạy 1 lần đồng bộ Overpass -> transport_points (5 query theo loại).
 
     Trả ``{status, groups_fetched, rows_written, per_type,
-    unmapped_province, error}`` — status ``ok`` / ``partial`` (ghi
-    được nhưng seed polygon tỉnh hỏng, province NULL toàn bộ) /
-    ``failed`` (fetch/parse/upsert hỏng hoặc 0 dòng sau lọc — dữ
-    liệu cũ giữ nguyên) / ``skipped`` (lock đang giữ).
-    groups_fetched = 1 khi query Overpass duy nhất fetch+parse OK.
+    unmapped_province, failed_types, error}`` — status ``ok`` (cả 5
+    loại xong) / ``partial`` (có loại hỏng hoặc seed polygon tỉnh
+    hỏng, dòng cũ của loại hỏng giữ nguyên) / ``failed`` (không loại
+    nào ghi được — dữ liệu cũ giữ nguyên toàn bộ) / ``skipped``
+    (lock đang giữ). groups_fetched = số loại fetch thành công, còn
+    dòng sau lọc và đã ghi (0–5).
     """
     lock_session = db.connect()
     session = db.connect()
@@ -582,6 +736,7 @@ async def run_sync_once() -> dict:
     detail: dict = {}
     status = "failed"
     error_text: str | None = None
+    failed_types: list[str] = []
     try:
         locked = (
             await lock_session.execute(
@@ -596,6 +751,7 @@ async def run_sync_once() -> dict:
                 "rows_written": 0,
                 "per_type": {},
                 "unmapped_province": 0,
+                "failed_types": [],
                 "error": "advisory lock đang giữ bởi lần sync khác",
             }
 
@@ -604,41 +760,131 @@ async def run_sync_once() -> dict:
         # builder của culture_sync — 1 logic map tên tỉnh app -> mã ACM).
         code_map = await _culture._build_code_map(session)
         retrieved_at = datetime.datetime.now(datetime.UTC)
-        try:
-            with _culture._http_client() as client:
-                elements = _fetch_elements(client)
-            rows, stats = parse_elements(elements, retrieved_at, polygons, code_map)
-            if not rows:
-                raise RuntimeError(
-                    "Overpass trả 0 dòng sau lọc — giữ dữ liệu cũ, không xóa stale"
+        errors: list[str] = []
+        fetch_detail: dict[str, dict] = {}
+        elements_by_type: dict[str, list[dict]] = {}
+        state = _new_fetch_state()
+        for transport_type in TRANSPORT_TYPES:
+            # Client MỚI cho mỗi loại như culture_sync (proxy giữ
+            # keep-alive rồi chết lặng connection sau request đầu).
+            try:
+                with _culture._http_client() as client:
+                    elements, endpoint = _fetch_type_elements(
+                        client, transport_type, state=state
+                    )
+            except Exception as exc:  # noqa: BLE001 - hỏng 1 loại không dừng sync
+                errors.append(f"{transport_type}: {exc}")
+                fetch_detail[transport_type] = {"error": str(exc)}
+                logger.warning(
+                    "transport sync: %s fetch hỏng mọi endpoint: %s",
+                    transport_type, exc,
                 )
-            groups_fetched = 1
-            detail = stats
-            per_type = stats["per_type"]
-            unmapped = stats["unmapped_province"]
-            rows_written = await _upsert_and_prune(session, rows)
-            if not polygons:
-                status = "partial"
-                error_text = (
-                    "seed ranh giới tỉnh không đọc được — province NULL toàn bộ"
+                continue
+            if not elements:
+                # 0 element cho 1 loại ở VN là dấu hiệu mirror trả
+                # dữ liệu cụt/rỗng, không phải sự thật: giữ dữ liệu
+                # cũ của loại này, không prune.
+                message = (
+                    "Overpass trả 0 element — giữ dữ liệu cũ của loại này"
                 )
-            else:
-                status = "ok"
-            logger.info(
-                "transport sync: fetched=%s kept=%s per_type=%s deduped=%s "
-                "unnamed_kept=%s dropped(state=%s non_civil=%s unnamed=%s "
-                "bad_coord=%s) unmapped=%s",
-                stats["fetched"], stats["kept"], per_type, stats["deduped"],
-                stats["unnamed_kept"], stats["dropped_state"],
-                stats["dropped_non_civil_airport"], stats["dropped_unnamed"],
-                stats["dropped_bad_coord"], unmapped,
-            )
-        except Exception as exc:  # noqa: BLE001 - hỏng thì giữ dữ liệu cũ
-            await session.rollback()
-            status = "failed"
-            error_text = str(exc)
-            logger.warning("transport sync hỏng (giữ dữ liệu cũ): %s", exc)
+                errors.append(f"{transport_type}: {message}")
+                fetch_detail[transport_type] = {
+                    "endpoint": endpoint,
+                    "elements": 0,
+                    "error": message,
+                }
+                logger.warning(
+                    "transport sync: %s %s (endpoint %s)",
+                    transport_type, message, endpoint,
+                )
+                continue
+            elements_by_type[transport_type] = elements
+            fetch_detail[transport_type] = {
+                "endpoint": endpoint,
+                "elements": len(elements),
+            }
 
+        detail = {"fetch": fetch_detail}
+        if elements_by_type:
+            # Gộp element các loại, dedupe theo (kind, id): ga metro
+            # xuất hiện ở cả query railway_station lẫn metro_station.
+            merged: list[dict] = []
+            seen: set[tuple] = set()
+            for transport_type in TRANSPORT_TYPES:
+                for element in elements_by_type.get(transport_type, []):
+                    key = (element.get("type"), element.get("id"))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    merged.append(element)
+            try:
+                rows, stats = parse_elements(
+                    merged, retrieved_at, polygons, code_map
+                )
+                detail = {**stats, "fetch": fetch_detail}
+                per_type = stats["per_type"]
+                unmapped = stats["unmapped_province"]
+                # Chỉ prune loại fetch OK và còn dòng sau lọc; loại
+                # fetch OK nhưng 0 dòng sau lọc coi như hỏng (giữ cũ).
+                prune_types = [
+                    transport_type
+                    for transport_type in elements_by_type
+                    if per_type.get(transport_type, 0) > 0
+                ]
+                for transport_type in elements_by_type:
+                    if transport_type not in prune_types:
+                        message = (
+                            "0 dòng sau lọc — giữ dữ liệu cũ của loại này"
+                        )
+                        errors.append(f"{transport_type}: {message}")
+                        fetch_detail[transport_type]["error"] = message
+                if not rows:
+                    raise RuntimeError(
+                        "Overpass trả 0 dòng sau lọc ở mọi loại — "
+                        "giữ dữ liệu cũ, không xóa stale"
+                    )
+                rows_written = await _upsert_and_prune(
+                    session, rows, prune_types
+                )
+                groups_fetched = len(prune_types)
+                if not polygons:
+                    errors.append(
+                        "seed ranh giới tỉnh không đọc được — "
+                        "province NULL toàn bộ"
+                    )
+                status = "partial" if errors else "ok"
+                logger.info(
+                    "transport sync: fetched=%s kept=%s per_type=%s deduped=%s "
+                    "unnamed_kept=%s dropped(state=%s non_civil=%s unnamed=%s "
+                    "bad_coord=%s) unmapped=%s fetch=%s",
+                    stats["fetched"], stats["kept"], per_type, stats["deduped"],
+                    stats["unnamed_kept"], stats["dropped_state"],
+                    stats["dropped_non_civil_airport"], stats["dropped_unnamed"],
+                    stats["dropped_bad_coord"], unmapped, fetch_detail,
+                )
+            except Exception as exc:  # noqa: BLE001 - hỏng thì giữ dữ liệu cũ
+                await session.rollback()
+                status = "failed"
+                rows_written = 0
+                groups_fetched = 0
+                errors.append(str(exc))
+                for transport_type in elements_by_type:
+                    fetch_detail[transport_type].setdefault(
+                        "error", f"ghi DB hỏng: {exc}"
+                    )
+                logger.warning("transport sync hỏng (giữ dữ liệu cũ): %s", exc)
+        else:
+            status = "failed"
+            logger.warning(
+                "transport sync hỏng cả 5 loại (giữ dữ liệu cũ): %s", errors
+            )
+
+        failed_types = [
+            transport_type
+            for transport_type in TRANSPORT_TYPES
+            if "error" in fetch_detail.get(transport_type, {})
+        ]
+        error_text = "; ".join(errors) if errors else None
         try:
             session.add(
                 TransportSyncRun(
@@ -656,8 +902,9 @@ async def run_sync_once() -> dict:
             await session.rollback()
             logger.exception("transport sync: không ghi được dòng transport_sync_runs")
         logger.info(
-            "transport sync xong: status=%s rows=%s unmapped=%s",
-            status, rows_written, unmapped,
+            "transport sync xong: status=%s groups=%s rows=%s unmapped=%s "
+            "failed_types=%s",
+            status, groups_fetched, rows_written, unmapped, failed_types,
         )
         if rows_written > 0:
             await _culture._invalidate_data_cache()
@@ -667,6 +914,7 @@ async def run_sync_once() -> dict:
             "rows_written": rows_written,
             "per_type": per_type,
             "unmapped_province": unmapped,
+            "failed_types": failed_types,
             "error": error_text,
         }
     finally:
