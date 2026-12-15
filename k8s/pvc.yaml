@@ -8,7 +8,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: be-data
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: awing-be
 spec:

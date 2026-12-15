@@ -5,7 +5,7 @@ keycloak/realm-awing.json (ban COPY cua FE repo — FE la nguon that).
 Chay tu repo root:
     python3 k8s/gen_keycloak_realm.py
 Sau do render lai bundle:
-    python3 k8s/render.py        # k8s/all-prod.yaml / all-staging.yaml
+    python3 k8s/render.py        # k8s/all-staging.yaml
 
 Logic: doc k8s/keycloak.yaml, tim document ConfigMap `keycloak-realm`,
 thay toan bo block scalar duoi key `realm-awing.json:` bang noi dung

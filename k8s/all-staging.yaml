@@ -1,9 +1,9 @@
 # ======================================================================
 # GENERATED — KHONG SUA TAY.
-# Sinh bang: python3 k8s/render.py [--env prod|staging|all]  (tu k8s/kustomization.yaml + cac manifest goc)
+# Sinh bang: python3 k8s/render.py  (tu k8s/kustomization.yaml + cac manifest goc)
 # Muon doi gi: sua manifest goc trong k8s/ roi chay lai script.
 #
-# BIEN THE: STAGING (home.awifi.vn) — namespace `pmo` (chung ca 2 env, khac cluster).
+# BIEN THE: STAGING (home.awifi.vn) — namespace `pmo-dev`.
 #
 # Deploy 1 file:
 #   kubectl apply -f k8s/all-staging.yaml
@@ -12,25 +12,25 @@
 # TRUOC KHI APPLY, bat buoc:
 #   1. Tao 3 Secret that (KHONG co trong file nay — 3 file secret.yaml,
 #      redis-secret.yaml, keycloak-secret.yaml chi la template placeholder):
-#        kubectl create secret generic be-secret -n pmo ...
-#        kubectl create secret generic redis-secret -n pmo ...
-#        kubectl create secret generic keycloak-secret -n pmo ...
+#        kubectl create secret generic be-secret -n pmo-dev ...
+#        kubectl create secret generic redis-secret -n pmo-dev ...
+#        kubectl create secret generic keycloak-secret -n pmo-dev ...
 #      (chi tiet: docs/docker-k8s.md §4.2)
 #   2. cert-manager + ClusterIssuer `letsencrypt-prod` phai co truoc
 #      (Ingress TLS dung letsencrypt-prod).
 #   3. Image registry.awing.vn phai ton tai
-#      (vd registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER — build/push
+#      (vd registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER — build/push
 #      truoc, CI thay $BUILD_NUMBER bang so that sau khi render;
 #      xem docs/docker-k8s.md §4.1).
 #   4. Secret `registry-dev-secret` (docker-registry, server
-#      registry.awing.vn) tao tay trong namespace pmo truoc khi apply —
+#      registry.awing.vn) tao tay trong namespace pmo-dev truoc khi apply —
 #      pod BE keo image qua imagePullSecrets nay.
 #   5. DNS: api.awifi.vn + auth.awifi.vn tro ve IP public cua Ingress controller.
 # ======================================================================
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: pmo
+  name: pmo-dev
   labels:
     app.kubernetes.io/part-of: awing
 ---
@@ -38,18 +38,18 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: be-config
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: awing-be
 data:
   KEYCLOAK_URL: https://auth.awifi.vn
-  KEYCLOAK_ADMIN_URL: http://keycloak.pmo.svc.cluster.local:8080
+  KEYCLOAK_ADMIN_URL: http://keycloak.pmo-dev.svc.cluster.local:8080
   KEYCLOAK_REALM: awing
   KEYCLOAK_CLIENT_ID: awing-web
   KEYCLOAK_SERVICE_CLIENT_ID: awing-be
   FRONTEND_ORIGIN: https://home.awifi.vn
-  FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
-  STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
+  FRONTEND_URL: http://frontend.pmo-dev.svc.cluster.local:3000
+  STRAPI_URL: http://strapi.pmo-dev.svc.cluster.local:1337
   DATA_CACHE_VERSION: '5'
   EMAIL_PROVIDER: fake
   EMAIL_FROM: no-reply@awifi.vn
@@ -66,12 +66,21 @@ data:
   NEWSLETTER_RATE_LIMIT_PER_MINUTE: '5'
   EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: '5'
   CV_APPLY_RATE_LIMIT_PER_MINUTE: '3'
+  CULTURE_SYNC_INTERVAL_SECONDS: '604800'
+  CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS: '600'
+  CULTURE_SYNC_ENABLED: 'true'
+  CULTURE_PRIORITY_SITELINKS_LARGE: '20'
+  CULTURE_PRIORITY_SITELINKS_MEDIUM: '5'
+  TRANSPORT_SYNC_INTERVAL_SECONDS: '604800'
+  TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS: '900'
+  TRANSPORT_SYNC_ENABLED: 'true'
+  TRANSPORT_OVERPASS_ENDPOINTS: https://overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter,https://overpass.nchc.org.tw/api/interpreter
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: be-data
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: awing-be
 spec:
@@ -86,7 +95,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: redis-be
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: redis-be
 spec:
@@ -173,7 +182,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redis-be
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: redis-be
 spec:
@@ -188,7 +197,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: keycloak-db
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: keycloak-db
 spec:
@@ -280,7 +289,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: keycloak-db
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: keycloak-db
 spec:
@@ -295,7 +304,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: be-db-schema
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: be-db
 data:
@@ -482,7 +491,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: be-db
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: be-db
 spec:
@@ -581,7 +590,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: be-db
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: be-db
 spec:
@@ -596,7 +605,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: keycloak-realm
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: keycloak
 data:
@@ -636,9 +645,9 @@ data:
     alias\": \"google\",\n      \"config\": {\n        \"clientId\": \"${GOOGLE_CLIENT_ID}\"\
     ,\n        \"clientSecret\": \"${GOOGLE_CLIENT_SECRET}\",\n        \"syncMode\"\
     : \"IMPORT\"\n      },\n      \"displayName\": \"Google\",\n      \"enabled\"\
-    : false,\n      \"firstBrokerLoginFlowAlias\": \"first broker login\",\n     \
-    \ \"providerId\": \"google\"\n    }\n  ],\n  \"loginWithEmailAllowed\": true,\n\
-    \  \"maxDeltaTimeSeconds\": 43200,\n  \"maxFailureWaitSeconds\": 900,\n  \"passwordPolicy\"\
+    : true,\n      \"firstBrokerLoginFlowAlias\": \"first broker login\",\n      \"\
+    providerId\": \"google\"\n    }\n  ],\n  \"loginWithEmailAllowed\": true,\n  \"\
+    maxDeltaTimeSeconds\": 43200,\n  \"maxFailureWaitSeconds\": 900,\n  \"passwordPolicy\"\
     : \"length(8) and notUsername\",\n  \"realm\": \"awing\",\n  \"registrationAllowed\"\
     : false,\n  \"rememberMe\": false,\n  \"resetPasswordAllowed\": true,\n  \"roles\"\
     : {\n    \"realm\": [\n      {\n        \"description\": \"Tài khoản AWING — role\
@@ -659,7 +668,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: keycloak
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: keycloak
 spec:
@@ -684,7 +693,7 @@ spec:
       containers:
       - name: keycloak
         image: quay.io/keycloak/keycloak:26.8.2
-        args:
+        command:
         - start
         - --import-realm
         env:
@@ -719,9 +728,15 @@ spec:
         - name: KC_PROXY_HEADERS
           value: xforwarded
         - name: GOOGLE_CLIENT_ID
-          value: ''
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-secret
+              key: GOOGLE_CLIENT_ID
         - name: GOOGLE_CLIENT_SECRET
-          value: ''
+          valueFrom:
+            secretKeyRef:
+              name: keycloak-secret
+              key: GOOGLE_CLIENT_SECRET
         ports:
         - containerPort: 8080
           name: http
@@ -777,7 +792,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: keycloak
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: keycloak
 spec:
@@ -792,7 +807,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: keycloak
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: keycloak
   annotations:
@@ -819,7 +834,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: be
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: awing-be
 spec:
@@ -845,7 +860,7 @@ spec:
       - name: registry-dev-secret
       containers:
       - name: be
-        image: registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
+        image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8000
@@ -903,7 +918,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: be
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: awing-be
 spec:
@@ -919,7 +934,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: be
-  namespace: pmo
+  namespace: pmo-dev
   labels:
     app: awing-be
   annotations:
