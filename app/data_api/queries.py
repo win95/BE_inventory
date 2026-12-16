@@ -101,6 +101,13 @@ def clamp_date(identity: Identity, latest: str, date_s: str | None) -> str:
     return min(max(d, min_d), latest_d).isoformat()
 
 
+def clamp_window_days(identity: Identity, window_days: int) -> tuple[int, bool]:
+    """Khung chuẩn D7/D30/D90/D365 kẹp về khung lớn nhất tầng được xem (service call)."""
+    allowed = [w for w in policy.WINDOW_DAYS if w <= policy.max_days(identity.tier)]
+    clamped_days = min(window_days, max(allowed))
+    return clamped_days, clamped_days != window_days
+
+
 async def _region_province_codes(
     session: AsyncSession, region: str | None
 ) -> list[str] | None:
@@ -551,18 +558,23 @@ async def top_partners(
     """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync"""
     if window_days not in policy.WINDOW_DAYS:
         raise invalid_param("window_days chỉ nhận 7|30|90|365.")
+    # Clamp cửa sổ theo tầng như snapshot (guest 30 / lead 90 / account 365).
+    window_days, clamped = clamp_window_days(identity, window_days)
     if region is None and province is None:
         as_of = await acm_read_repo.latest_top_partners_asof(session, window_days)
         if as_of is None:
             raise NoDataError(
                 f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
             )
-        return {
+        out = {
             "asOf": await asof(session),
             "window_days": window_days,
             "as_of": as_of,
             "partners": await acm_read_repo.top_partners(session, window_days, as_of),
         }
+        if clamped:
+            out["clamped"] = True
+        return out
     codes = await _filter_codes(session, region, province)
     as_of = await acm_read_repo.latest_top_partners_asof(
         session, window_days, province_codes=codes
@@ -583,21 +595,27 @@ async def top_partners(
             raise NoDataError(
                 f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
             )
-        return {
+        out = {
             "asOf": await asof(session),
             "window_days": window_days,
             "as_of": as_of,
             "partners": [],
         }
+        if clamped:
+            out["clamped"] = True
+        return out
     partners = await acm_read_repo.top_partners(
         session, window_days, as_of, province_codes=codes
     )
-    return {
+    out = {
         "asOf": await asof(session),
         "window_days": window_days,
         "as_of": as_of,
         "partners": partners,
     }
+    if clamped:
+        out["clamped"] = True
+    return out
 
 
 async def top_provinces(
