@@ -119,5 +119,6 @@
     }
   ],
   "verifyEmail": false,
-  "waitIncrementSeconds": 60
+  "waitIncrementSeconds": 60,
+  "loginTheme": "awing"
 }
