@@ -33,7 +33,7 @@ metadata:
   name: be-config
   namespace: pmo
   labels:
-    app: awing-be
+    app: awing-api
 data:
   KEYCLOAK_URL: https://auth.awifi.vn
   KEYCLOAK_ADMIN_URL: http://keycloak.pmo.svc.cluster.local:8080
@@ -86,7 +86,7 @@ metadata:
   name: be-data
   namespace: pmo
   labels:
-    app: awing-be
+    app: awing-api
 spec:
   accessModes:
   - ReadWriteOnce
@@ -806,7 +806,7 @@ data:
 ---
 # Keycloak trên k8s — Deployment 1 replica.
 #
-# - command `start --import-realm` (KHÔNG start-dev trên k8s):
+# - args `start --import-realm` (KHÔNG start-dev trên k8s):
 #   start-dev là HTTP dev, không kiểm tra hostname — production dùng
 #   `start` + KC_HOSTNAME=https://auth.awifi.vn + TLS ở Ingress.
 # - KC_HOSTNAME_STRICT=true: Keycloak chỉ phục vụ đúng hostname public
@@ -849,7 +849,9 @@ spec:
       containers:
         - name: keycloak
           image: quay.io/keycloak/keycloak:26.8.2
-          command: ["start", "--import-realm"]
+          # args (KHÔNG command): command ghi đè ENTRYPOINT /opt/keycloak/bin/kc.sh
+          # của image → container exec "start" và chết ngay.
+          args: ["start", "--import-realm"]
           env:
             - name: KC_DB
               value: postgres
@@ -1014,18 +1016,18 @@ metadata:
   name: be
   namespace: pmo
   labels:
-    app: awing-be
+    app: awing-api
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      app: awing-be
+      app: awing-api
   template:
     metadata:
       labels:
-        app: awing-be
+        app: awing-api
     spec:
       securityContext:
         fsGroup: 10001
@@ -1038,7 +1040,7 @@ spec:
       - name: registry-dev-secret
       containers:
       - name: be
-        image: registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER
+        image: registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 8000
@@ -1098,11 +1100,11 @@ metadata:
   name: be
   namespace: pmo
   labels:
-    app: awing-be
+    app: awing-api
 spec:
   type: ClusterIP
   selector:
-    app: awing-be
+    app: awing-api
   ports:
   - name: http
     port: 8000
@@ -1114,7 +1116,7 @@ metadata:
   name: be
   namespace: pmo
   labels:
-    app: awing-be
+    app: awing-api
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-prod
 spec:
