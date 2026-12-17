@@ -58,7 +58,7 @@ async def post_lead(
     session: AsyncSession = Depends(get_session),
 ):
     # BE 40c fix (M6): email đã xoá tài khoản thì từ chối ngay — không
-    # tạo lead mới, không gửi OTP, không đẩy CRM, không ghi consents.
+    # tạo lead mới, không đẩy CRM, không ghi consents.
     # Xoá là cuối cùng (NĐ 13); kiểm tra trước cả rate limit/Turnstile.
     if await accounts_service.is_email_deleted(session, payload.email):
         return _error(
@@ -80,8 +80,7 @@ async def post_lead(
     regions_json = json.dumps(payload.regions or [], ensure_ascii=False)
     industries_json = json.dumps(payload.industries or [], ensure_ascii=False)
     utm_json = json.dumps(payload.utm or {}, ensure_ascii=False)
-    # Chống trùng: email chưa xác thực trong 10 phút thì dùng lại lead cũ
-    # (cập nhật thông tin + gửi mã mới) thay vì tạo lead trùng.
+    # Chống trùng: lead cũ chưa đẩy CRM trong 10 phút thì dùng lại.
     existing = await leads_repo.get_recent_unverified_by_email(session, payload.email)
     if existing:
         lead_id = existing["id"]
@@ -133,11 +132,38 @@ async def post_lead(
         payload.consentMarketing,
         payload.email,
     )
-    # Không commit ở đây: otp.create_otp() commit ngay sau, cùng session
-    # nên mọi ghi trên (lead + consents) được persist cùng lúc.
-    code = await otp.create_otp(session, lead_id)
-    otp_sent = email.send_otp_email(payload.email, code, payload.language)
-    return {"leadId": lead_id, "lead_id": lead_id, "otpSent": otp_sent}
+    # Service call: không còn cổng OTP (tran 2026-12-17) — ghi nhận xong
+    # là đẩy CRM + email cảm ơn ngay; verified đánh dấu để không đẩy trùng.
+    await leads_repo.mark_verified(session, lead_id)
+    await session.commit()
+    try:
+        await crm.queue_lead_sync(
+            session,
+            lead_id,
+            {
+                "lead_id": lead_id,
+                "name": payload.name,
+                "email": payload.email,
+                "phone": payload.phone,
+                "company": payload.company,
+                "industry": payload.industry,
+                "industries": payload.industries or [],
+                "brand": payload.brand,
+                "regions": payload.regions or [],
+                "notes": payload.notes,
+                "language": payload.language,
+                "market": payload.market,
+                "source": payload.source,
+                "utm": payload.utm or {},
+            },
+        )
+    except Exception:
+        logger.exception("Không đẩy được lead %s vào hàng đợi CRM", lead_id)
+    try:
+        email.send_lead_thank_you(payload.email, payload.name, payload.language)
+    except Exception:
+        logger.exception("Gửi email cảm ơn lead %s thất bại", lead_id)
+    return {"leadId": lead_id, "lead_id": lead_id, "otpSent": False}
 
 
 @router.post("/api/leads/{lead_id}/verify")

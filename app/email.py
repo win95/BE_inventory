@@ -234,7 +234,7 @@ def send_job_application_notice(
 
 
 def send_lead_thank_you(to: str, name: str, locale: str = "vi") -> bool:
-    # Service call: email cảm ơn sau khi lead xác thực OTP.
+    # Service call: email cảm ơn khi BE ghi nhận lead.
     if locale == "en":
         subject = "Thank you for contacting AWING"
         body = (
