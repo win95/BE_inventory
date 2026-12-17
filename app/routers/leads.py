@@ -9,7 +9,7 @@ import secrets
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import accounts_service, crm, email, otp, rate_limit, turnstile
+from .. import accounts_service, crm, email, otp, rate_limit
 from ..core import config
 from ..core.errors import error_response as _error
 from ..dependencies.auth import check_lead_token, get_session
@@ -59,7 +59,7 @@ async def post_lead(
 ):
     # BE 40c fix (M6): email đã xoá tài khoản thì từ chối ngay — không
     # tạo lead mới, không đẩy CRM, không ghi consents.
-    # Xoá là cuối cùng (NĐ 13); kiểm tra trước cả rate limit/Turnstile.
+    # Xoá là cuối cùng (NĐ 13); kiểm tra trước cả rate limit.
     if await accounts_service.is_email_deleted(session, payload.email):
         return _error(
             403,
@@ -72,11 +72,18 @@ async def post_lead(
         rate_limit.email_key(payload.email), config.LEAD_RATE_LIMIT_PER_MINUTE
     ):
         return resp
-    turnstile_ok = await turnstile.verify_turnstile_token(
-        payload.turnstileToken, rate_limit.client_ip(request)
-    )
-    if not turnstile_ok:
-        return _error(400, "TURNSTILE_FAILED", "Xác minh chống spam không thành công.")
+    # Chống spam thay Turnstile (tran 2026-12-17): thêm giới hạn theo IP
+    # (BFF forward x-forwarded-for; client_ip chỉ tin XFF từ proxy tin cậy)
+    # để đổi email không né được giới hạn theo email ở trên.
+    if resp := await check_rate_limit(
+        "lead:" + rate_limit.ip_key(request), config.LEAD_IP_RATE_LIMIT_PER_MINUTE
+    ):
+        return resp
+    # Honeypot: trường ẩn `website` người thật không điền; bot điền thì
+    # trả 201 giả, không ghi lead/CRM/email.
+    if payload.website:
+        logger.info("Lead honeypot triggered, dropped")
+        return {"leadId": 0, "lead_id": 0, "otpSent": False}
     regions_json = json.dumps(payload.regions or [], ensure_ascii=False)
     industries_json = json.dumps(payload.industries or [], ensure_ascii=False)
     utm_json = json.dumps(payload.utm or {}, ensure_ascii=False)
@@ -102,7 +109,7 @@ async def post_lead(
             market=payload.market,
             source=payload.source,
             utm=utm_json,
-            turnstile_checked=turnstile_ok,
+            turnstile_checked=False,
         )
     else:
         lead_id = await leads_repo.create(
@@ -123,7 +130,7 @@ async def post_lead(
             market=payload.market,
             source=payload.source,
             utm=utm_json,
-            turnstile_checked=turnstile_ok,
+            turnstile_checked=False,
         )
     await _log_consents(
         session,

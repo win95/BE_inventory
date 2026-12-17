@@ -93,10 +93,8 @@ FRONTEND_URL = os.environ.get("FRONTEND_URL", "http://localhost:3000").rstrip("/
 REVALIDATE_SECRET = os.environ.get("REVALIDATE_SECRET", "")
 
 # Lead + OTP (BE 11-13, R1-2).
-# Turnstile: secret key của Cloudflare. Để trống = chế độ giả lập (quyết
-# định #4 chưa chốt): backend chấp nhận mọi token (kể cả null) và ghi log,
-# KHÔNG gọi siteverify. Khi có secret thì token sai bị từ chối thật.
-TURNSTILE_SECRET = os.environ.get("TURNSTILE_SECRET", "")
+# Chống spam lead: rate limit email+IP + honeypot (không Turnstile,
+# tran 2026-12-17).
 # Email: "fake" (mặc định): chỉ ghi log nội dung email, không gửi thật.
 # "smtp" (Lark Mail — quyết định #4 chốt 2026-12-10, thay SES/SendGrid):
 # gửi thật qua SMTP_SSL smtp.larksuite.com:465, login bằng SMTP_USER +
@@ -132,6 +130,10 @@ LEAD_TOKEN_EXPIRE_MINUTES = int(os.environ.get("LEAD_TOKEN_EXPIRE_MINUTES", "60"
 # Sau kiến trúc BFF mọi request đều qua proxy Next.js nên giới hạn theo IP
 # thành giới hạn chung toàn site — giới hạn theo email trong payload.
 LEAD_RATE_LIMIT_PER_MINUTE = int(os.environ.get("LEAD_RATE_LIMIT_PER_MINUTE", "5"))
+# Giới hạn tạo lead theo IP (chống đổi email né giới hạn theo email).
+LEAD_IP_RATE_LIMIT_PER_MINUTE = int(
+    os.environ.get("LEAD_IP_RATE_LIMIT_PER_MINUTE", "20")
+)
 CONTACT_RATE_LIMIT_PER_MINUTE = int(os.environ.get("CONTACT_RATE_LIMIT_PER_MINUTE", "5"))
 NEWSLETTER_RATE_LIMIT_PER_MINUTE = int(
     os.environ.get("NEWSLETTER_RATE_LIMIT_PER_MINUTE", "5")
@@ -409,6 +411,5 @@ __all__ = [
     "TRANSPORT_SYNC_INTERVAL_SECONDS",
     "TRUSTED_PROXY_CIDRS",
     "TRUSTED_PROXY_HOPS",
-    "TURNSTILE_SECRET",
     "UPLOADS_DIR",
 ]

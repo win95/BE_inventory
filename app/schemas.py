@@ -34,7 +34,7 @@ class ErrorResponse(BaseModel):
 class LeadPayload(BaseModel):
     # Lead form R1-2 (LEAD-01, Docs §6.2; BE 11): bắt buộc họ tên / công ty /
     # email / SĐT E.164 / đồng ý liên hệ; tùy chọn ngành / thương hiệu /
-    # khu vực / ghi chú; đồng ý nhận tin; token Turnstile (null khi giả lập);
+    # khu vực / ghi chú; đồng ý nhận tin; honeypot `website` (trường ẩn);
     # UTM + nguồn + ngôn ngữ + thị trường (trường ẩn).
     name: str = Field(min_length=1, max_length=200)
     email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
@@ -50,7 +50,8 @@ class LeadPayload(BaseModel):
     message: str | None = Field(default=None, max_length=5000)
     consentContact: bool
     consentMarketing: bool = False
-    turnstileToken: str | None = None
+    # Honeypot chống bot: FE render ẩn, người thật để trống.
+    website: str | None = Field(default=None, max_length=200)
     utm: dict[str, str] | None = None
     source: str | None = Field(default=None, max_length=100)
     language: str = "vi"

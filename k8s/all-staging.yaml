@@ -4,8 +4,8 @@
 # Deploy: kubectl apply -f k8s/all-staging.yaml
 # TRUOC KHI APPLY: tao Secret that be-secret gom: DATABASE_URL, JWT_SECRET,
 # KEYCLOAK_CLIENT_SECRET, KEYCLOAK_SERVICE_CLIENT_SECRET, REDIS_URL,
-# CRM_WEBHOOK_URL + CRM_WEBHOOK_TOKEN (webhook Lark Base), TURNSTILE_SECRET
-# (Cloudflare Turnstile secret key), SMTP_USER + SMTP_PASSWORD (Lark Mail,
+# CRM_WEBHOOK_URL + CRM_WEBHOOK_TOKEN (webhook Lark Base),
+# SMTP_USER + SMTP_PASSWORD (Lark Mail,
 # khi EMAIL_PROVIDER=smtp) / redis-secret / keycloak-secret
 # + registry-dev-secret bang kubectl create secret (khong co trong file nay),
 # cert-manager ClusterIssuer letsencrypt-prod, image registry.awing.vn ton tai
@@ -53,6 +53,7 @@ data:
   REGISTER_RATE_LIMIT_PER_MINUTE: '5'
   ME_PATCH_RATE_LIMIT_PER_MINUTE: '5'
   LEAD_RATE_LIMIT_PER_MINUTE: '5'
+  LEAD_IP_RATE_LIMIT_PER_MINUTE: '20'
   CONTACT_RATE_LIMIT_PER_MINUTE: '5'
   NEWSLETTER_RATE_LIMIT_PER_MINUTE: '5'
   EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: '5'

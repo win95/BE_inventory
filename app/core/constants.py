@@ -4,10 +4,8 @@ from __future__ import annotations
 
 # Timeout gọi Keycloak (admin + login + OIDC), httpx.Client.
 HTTP_TIMEOUT_SECONDS = 15.0
-# Timeout urllib: Turnstile siteverify / search Strapi / revalidate FE.
+# Timeout urllib: search Strapi / revalidate FE.
 URLLIB_TIMEOUT_SECONDS = 10
-# URL siteverify Cloudflare Turnstile.
-TURNSTILE_SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
 JWT_ALGORITHM = "HS256"
 
