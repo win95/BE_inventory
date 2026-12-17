@@ -26,6 +26,14 @@
     <#if message?has_content && (message.type != 'warning' || !isAppInitiatedAction??)>
       <div class="awing-alert awing-alert-${message.type}">${kcSanitize(message.summary)?no_esc}</div>
     </#if>
+    <#if social.providers?? && social.providers?size gt 0>
+      <#list social.providers as p>
+        <a class="awing-social awing-social-primary" href="${p.loginUrl}"><#if p.alias == 'google'>${msg("awingGoogle")}<#else>${p.displayName!p.alias}</#if></a>
+      </#list>
+    </#if>
+    <div class="awing-divider"><span>${msg("awingOr")}</span></div>
+    <details class="awing-account">
+      <summary>${msg("awingAccountToggle")}</summary>
     <form id="kc-form-login" action="${url.loginAction}" method="post">
       <label for="username">${msg("usernameOrEmail")}</label>
       <input id="username" name="username" type="text" autocomplete="username" autofocus
@@ -39,12 +47,7 @@
       <input type="hidden" name="credentialId" value="${(auth.selectedCredential!'')?html}">
       <button class="awing-submit" type="submit">${msg("doLogIn")}</button>
     </form>
-    <#if social.providers?? && social.providers?size gt 0>
-      <div class="awing-divider"><span>${msg("awingOr")}</span></div>
-      <#list social.providers as p>
-        <a class="awing-social" href="${p.loginUrl}"><#if p.alias == 'google'>${msg("awingGoogle")}<#else>${p.displayName!p.alias}</#if></a>
-      </#list>
-    </#if>
+    </details>
   </section>
 </main>
 </body>
