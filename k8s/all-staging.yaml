@@ -10,10 +10,12 @@
 # + registry-dev-secret bang kubectl create secret (khong co trong file nay),
 # cert-manager ClusterIssuer letsencrypt-prod, image registry.awing.vn ton tai
 # ($BUILD_NUMBER do CI thay), DNS api/auth.awifi.vn.
-# Postgres DUNG CHUNG: be-db; Keycloak dung database rieng `keycloak`,
-# role `keycloak` (tran tao tay tren be-db truoc khi apply:
-# CREATE ROLE keycloak LOGIN PASSWORD = keycloak-secret/KEYCLOAK_DB_PASSWORD;
-# CREATE DATABASE keycloak OWNER keycloak). Khong con keycloak-db rieng.
+# Keycloak dung Postgres DUNG CHUNG: host = keycloak-secret/KEYCLOAK_DB_HOST
+# (staging = Postgres chung, IP chi nam trong secret, khong hardcode o day),
+# database `keycloak`, role `keycloak`
+# (password = keycloak-secret/KEYCLOAK_DB_PASSWORD), tao
+# bang ~/Awing/scripts/staging-shared-pg.sql (superuser chay truoc khi
+# apply). Khong con keycloak-db rieng.
 # Redis DUNG CHUNG redis-be: BE API DB 0, Strapi DB 1, FE PNCH DB 2.
 # Ngoai le duy nhat: k8s/rbac-deployer.yaml (cluster-admin apply 1 lan,
 # khong gom vao bundle vi deployer khong co quyen tao RoleBinding).
@@ -852,7 +854,10 @@ spec:
             - name: KC_DB
               value: postgres
             - name: KC_DB_URL_HOST
-              value: be-db
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: KEYCLOAK_DB_HOST
             - name: KC_DB_URL_DATABASE
               value: keycloak
             - name: KC_DB_USERNAME
