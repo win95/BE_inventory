@@ -78,6 +78,7 @@ async def post_lead(
     if not turnstile_ok:
         return _error(400, "TURNSTILE_FAILED", "Xác minh chống spam không thành công.")
     regions_json = json.dumps(payload.regions or [], ensure_ascii=False)
+    industries_json = json.dumps(payload.industries or [], ensure_ascii=False)
     utm_json = json.dumps(payload.utm or {}, ensure_ascii=False)
     # Chống trùng: email chưa xác thực trong 10 phút thì dùng lại lead cũ
     # (cập nhật thông tin + gửi mã mới) thay vì tạo lead trùng.
@@ -92,6 +93,7 @@ async def post_lead(
             message=payload.message or "",
             company=payload.company,
             industry=payload.industry,
+            industries=industries_json,
             brand=payload.brand,
             regions=regions_json,
             notes=payload.notes,
@@ -112,6 +114,7 @@ async def post_lead(
             message=payload.message or "",
             company=payload.company,
             industry=payload.industry,
+            industries=industries_json,
             brand=payload.brand,
             regions=regions_json,
             notes=payload.notes,
@@ -134,7 +137,7 @@ async def post_lead(
     # nên mọi ghi trên (lead + consents) được persist cùng lúc.
     code = await otp.create_otp(session, lead_id)
     otp_sent = email.send_otp_email(payload.email, code, payload.language)
-    return {"leadId": lead_id, "otpSent": otp_sent}
+    return {"leadId": lead_id, "lead_id": lead_id, "otpSent": otp_sent}
 
 
 @router.post("/api/leads/{lead_id}/verify")
@@ -218,6 +221,8 @@ async def verify_lead(
                     "phone": lead["phone"],
                     "company": lead["company"],
                     "industry": lead["industry"],
+                    "industries": json.loads(lead.get("industries") or "[]")
+                    or ([lead["industry"]] if lead["industry"] else []),
                     "brand": lead["brand"],
                     "regions": json.loads(lead["regions"] or "[]"),
                     "notes": lead["notes"],
@@ -303,6 +308,8 @@ async def patch_lead(
     updates: dict[str, object] = {}
     if payload.industry is not None:
         updates["industry"] = payload.industry
+    if payload.industries is not None:
+        updates["industries"] = json.dumps(payload.industries, ensure_ascii=False)
     if payload.brand is not None:
         updates["brand"] = payload.brand
     if payload.regions is not None:

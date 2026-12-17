@@ -14,7 +14,7 @@ from ._common import get_dict, utcnow
 # LeadProfilePayload (PATCH /api/leads/{id}) và mirror PATCH /v1/me
 # (trừ `name` — PATCH /v1/me đổi tên tài khoản không ghi đè tên lead).
 PATCHABLE_COLUMNS = frozenset(
-    {"phone", "company", "industry", "brand", "regions", "notes", "consent_marketing"}
+    {"phone", "company", "industry", "industries", "brand", "regions", "notes", "consent_marketing"}
 )
 
 
@@ -55,6 +55,7 @@ async def create(
     message: str = "",
     company: str,
     industry: str | None = None,
+    industries: str | None = None,
     brand: str | None = None,
     regions: str | None = None,
     notes: str | None = None,
@@ -73,6 +74,7 @@ async def create(
         message=message,
         company=company,
         industry=industry,
+        industries=industries,
         brand=brand,
         regions=regions,
         notes=notes,
@@ -98,6 +100,7 @@ async def update_duplicate(
     message: str,
     company: str,
     industry: str | None,
+    industries: str | None,
     brand: str | None,
     regions: str,
     notes: str | None,
@@ -119,6 +122,7 @@ async def update_duplicate(
             message=message,
             company=company,
             industry=industry,
+            industries=industries,
             brand=brand,
             regions=regions,
             notes=notes,

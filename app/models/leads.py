@@ -20,6 +20,7 @@ class Lead(Base):
     message: Mapped[str | None] = mapped_column(Text, nullable=True)
     company: Mapped[str] = mapped_column(String, default="")
     industry: Mapped[str | None] = mapped_column(String, nullable=True)
+    industries: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON list mã
     brand: Mapped[str | None] = mapped_column(String, nullable=True)
     regions: Mapped[str | None] = mapped_column(Text, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)

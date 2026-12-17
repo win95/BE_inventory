@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS leads (
     message TEXT,
     company TEXT NOT NULL DEFAULT '',
     industry TEXT,
+    industries TEXT,
     brand TEXT,
     regions TEXT,
     notes TEXT,
@@ -647,3 +648,5 @@ SELECT day, province_code, province_name, region_name,
 CREATE OR REPLACE VIEW v_reach_by_region AS
 SELECT day, NULLIF(mien, '') AS mien, views, places, provinces
   FROM acm_mien_daily;
+
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS industries TEXT;

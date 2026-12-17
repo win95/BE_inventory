@@ -1,7 +1,22 @@
 """Schema Pydantic — nguồn sự thật cho kiểu dữ liệu (Plan §6)."""
 
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+INDUSTRY_CODES = ("retail", "fmcg", "fnb", "finance", "telecom", "agency", "other")
+REGION_CODES = ("nationwide", "north", "central", "south")
+REGION_LABEL_TO_CODE = {"Toàn quốc": "nationwide", "Miền Bắc": "north", "Miền Trung": "central", "Miền Nam": "south"}
+
+
+def _normalize_codes(values, allowed, label_map=None):
+    out = []
+    for v in values or []:
+        code = (label_map or {}).get(v, v)
+        if code not in allowed:
+            raise ValueError(f"invalid code: {v}")
+        if code not in out:
+            out.append(code)
+    return out
 
 
 
@@ -25,7 +40,10 @@ class LeadPayload(BaseModel):
     email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
     phone: str = Field(pattern=r"^\+[1-9]\d{7,14}$", max_length=20)
     company: str = Field(min_length=1, max_length=200)
-    industry: str | None = Field(default=None, max_length=100)
+    # industries/regions: list mã (retail..., nationwide/north/central/south).
+    # industry cũ (str hoặc list) vẫn nhận, gộp vào industries.
+    industry: str | list[str] | None = None
+    industries: list[str] | None = None
     brand: str | None = Field(default=None, max_length=200)
     regions: list[str] | None = None
     notes: str | None = Field(default=None, max_length=5000)
@@ -37,6 +55,18 @@ class LeadPayload(BaseModel):
     source: str | None = Field(default=None, max_length=100)
     language: str = "vi"
     market: str = "vn"
+
+    @model_validator(mode="after")
+    def _normalize_industries_regions(self):
+        merged = list(self.industries or [])
+        if isinstance(self.industry, list):
+            merged += self.industry
+        elif self.industry:
+            merged.append(self.industry)
+        self.industries = _normalize_codes(merged, INDUSTRY_CODES)
+        self.industry = self.industries[0] if self.industries else None
+        self.regions = _normalize_codes(self.regions, REGION_CODES, REGION_LABEL_TO_CODE)
+        return self
 
 
 class LeadSubmitResponse(BaseModel):
@@ -55,11 +85,26 @@ class OtpVerifyResponse(BaseModel):
 
 class LeadProfilePayload(BaseModel):
     # Bổ sung hồ sơ sau xác thực (FE 21): chỉ cập nhật trường nào gửi lên.
-    industry: str | None = Field(default=None, max_length=100)
+    industry: str | list[str] | None = None
+    industries: list[str] | None = None
     brand: str | None = Field(default=None, max_length=200)
     regions: list[str] | None = None
     notes: str | None = Field(default=None, max_length=5000)
     consentMarketing: bool | None = None
+
+    @model_validator(mode="after")
+    def _normalize(self):
+        if self.industries is not None or self.industry is not None:
+            merged = list(self.industries or [])
+            if isinstance(self.industry, list):
+                merged += self.industry
+            elif self.industry:
+                merged.append(self.industry)
+            self.industries = _normalize_codes(merged, INDUSTRY_CODES)
+            self.industry = self.industries[0] if self.industries else None
+        if self.regions is not None:
+            self.regions = _normalize_codes(self.regions, REGION_CODES, REGION_LABEL_TO_CODE)
+        return self
 
 
 
