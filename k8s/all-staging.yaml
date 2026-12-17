@@ -2,8 +2,11 @@
 # FILE K8S DUY NHAT (tran 2026-12-16: 1 file all, xoa file le).
 # Sua truc tiep file nay. Namespace `pmo-dev`, staging api/auth.awifi.vn.
 # Deploy: kubectl apply -f k8s/all-staging.yaml
-# TRUOC KHI APPLY: tao Secret that be-secret (gom CRM_WEBHOOK_URL +
-# CRM_WEBHOOK_TOKEN neu bat CRM webhook Lark Base)/redis-secret/keycloak-secret
+# TRUOC KHI APPLY: tao Secret that be-secret gom: DATABASE_URL, JWT_SECRET,
+# KEYCLOAK_CLIENT_SECRET, KEYCLOAK_SERVICE_CLIENT_SECRET, REDIS_URL,
+# CRM_WEBHOOK_URL + CRM_WEBHOOK_TOKEN (webhook Lark Base), TURNSTILE_SECRET
+# (Cloudflare Turnstile secret key), SMTP_USER + SMTP_PASSWORD (Lark Mail,
+# khi EMAIL_PROVIDER=smtp) / redis-secret / keycloak-secret
 # + registry-dev-secret bang kubectl create secret (khong co trong file nay),
 # cert-manager ClusterIssuer letsencrypt-prod, image registry.awing.vn ton tai
 # ($BUILD_NUMBER do CI thay), DNS api/auth.awifi.vn.
@@ -59,6 +62,14 @@ data:
   CULTURE_SYNC_ENABLED: 'true'
   CULTURE_PRIORITY_SITELINKS_LARGE: '20'
   CULTURE_PRIORITY_SITELINKS_MEDIUM: '5'
+  ACM_SYNC_INTERVAL_SECONDS: '21600'
+  ACM_SYNC_DAYS: '3'
+  ACM_SYNC_WINDOWS: 7,30,90,365
+  # Joint tinh x category: backfill tam nang (vd '90') roi reset '3'.
+  ACM_SYNC_JOINT_DAYS: '3'
+  SMTP_HOST: smtp.larksuite.com
+  SMTP_PORT: '465'
+  SMTP_USE_SSL: 'true'
   TRANSPORT_SYNC_INTERVAL_SECONDS: '604800'
   TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS: '900'
   TRANSPORT_SYNC_ENABLED: 'true'
