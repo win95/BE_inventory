@@ -1,6 +1,6 @@
 # ======================================================================
 # FILE K8S DUY NHAT (tran 2026-12-16: 1 file all, xoa file le).
-# Sua truc tiep file nay. Namespace `pmo-dev`, staging api/auth.awifi.vn.
+# Sua truc tiep file nay. Namespace `pmo`, staging api/auth.awifi.vn.
 # Deploy: kubectl apply -f k8s/all-staging.yaml
 # TRUOC KHI APPLY: tao Secret that be-secret gom: DATABASE_URL, JWT_SECRET,
 # KEYCLOAK_CLIENT_SECRET, KEYCLOAK_SERVICE_CLIENT_SECRET, REDIS_URL,
@@ -21,7 +21,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: pmo-dev
+  name: pmo
   labels:
     app.kubernetes.io/part-of: awing
 ---
@@ -29,18 +29,18 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: be-config
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: awing-be
 data:
   KEYCLOAK_URL: https://auth.awifi.vn
-  KEYCLOAK_ADMIN_URL: http://keycloak.pmo-dev.svc.cluster.local:8080
+  KEYCLOAK_ADMIN_URL: http://keycloak.pmo.svc.cluster.local:8080
   KEYCLOAK_REALM: awing
   KEYCLOAK_CLIENT_ID: awing-web
   KEYCLOAK_SERVICE_CLIENT_ID: awing-be
   FRONTEND_ORIGIN: https://home.awifi.vn
-  FRONTEND_URL: http://frontend.pmo-dev.svc.cluster.local:3000
-  STRAPI_URL: http://strapi.pmo-dev.svc.cluster.local:1337
+  FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
+  STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
   DATA_CACHE_VERSION: '6'
   EMAIL_PROVIDER: smtp
   EMAIL_FROM: no-reply@awifi.vn
@@ -82,7 +82,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: be-data
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: awing-be
 spec:
@@ -97,7 +97,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: redis-be
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: redis-be
 spec:
@@ -184,7 +184,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redis-be
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: redis-be
 spec:
@@ -199,7 +199,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: be-db-schema
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: be-db
 data:
@@ -386,7 +386,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: be-db
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: be-db
 spec:
@@ -485,7 +485,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: be-db
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: be-db
 spec:
@@ -501,7 +501,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: keycloak-theme
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: keycloak
 data:
@@ -672,7 +672,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: keycloak-realm
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: keycloak
 data:
@@ -822,7 +822,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: keycloak
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: keycloak
 spec:
@@ -962,7 +962,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: keycloak
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: keycloak
 spec:
@@ -980,7 +980,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: keycloak
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: keycloak
   annotations:
@@ -1007,7 +1007,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: be
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: awing-be
 spec:
@@ -1091,7 +1091,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: be
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: awing-be
 spec:
@@ -1107,7 +1107,7 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: be
-  namespace: pmo-dev
+  namespace: pmo
   labels:
     app: awing-be
   annotations:

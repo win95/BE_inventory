@@ -212,21 +212,21 @@ Cả 3 file Secret trong `k8s/` chỉ là template placeholder
 `CHANGE_ME_*` — **KHÔNG apply nguyên trạng**:
 
 ```bash
-kubectl create secret generic be-secret -n pmo-dev \
-  --from-literal=DATABASE_URL="postgresql+asyncpg://awing:<mat-khau>@be-db.pmo-dev.svc.cluster.local:5432/awing" \
+kubectl create secret generic be-secret -n pmo \
+  --from-literal=DATABASE_URL="postgresql+asyncpg://awing:<mat-khau>@be-db.pmo.svc.cluster.local:5432/awing" \
   --from-literal=ACMBASE_URL="postgresql+asyncpg://<acm-user>:<mat-khau>@<acm-host>:5432/acm" \
   --from-literal=BE_DB_PASSWORD="<mat-khau-postgres-be>" \
   --from-literal=JWT_SECRET="$(openssl rand -base64 32)" \
   --from-literal=MCP_ADMIN_KEY="$(openssl rand -base64 32)" \
   --from-literal=KEYCLOAK_CLIENT_SECRET="..." \
   --from-literal=KEYCLOAK_SERVICE_CLIENT_SECRET="..." \
-  --from-literal=REDIS_URL="redis://:<mat-khau>@redis-be.pmo-dev.svc.cluster.local:6379/0" \
+  --from-literal=REDIS_URL="redis://:<mat-khau>@redis-be.pmo.svc.cluster.local:6379/0" \
   --from-literal=STRAPI_WEBHOOK_SECRET="<trung-voi-fe>" \
   --from-literal=REVALIDATE_SECRET="<trung-voi-fe>" \
   --from-literal=TURNSTILE_SECRET=""
-kubectl create secret generic redis-secret -n pmo-dev \
+kubectl create secret generic redis-secret -n pmo \
   --from-literal=REDIS_BE_PASSWORD="<cung-mat-khau-nhu-trong-REDIS_URL>"
-kubectl create secret generic keycloak-secret -n pmo-dev \
+kubectl create secret generic keycloak-secret -n pmo \
   --from-literal=KEYCLOAK_DB_PASSWORD="$(openssl rand -base64 24)" \
   --from-literal=KEYCLOAK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 # (rồi xoá 3 file secret khỏi k8s/kustomization.yaml, hoặc giữ file
@@ -250,7 +250,7 @@ nhưng BE sẽ trả 503 cho các thao tác tài khoản cho tới khi có đủ
 ### 4.3. Apply
 
 ```bash
-# Apply 1 file duy nhất (staging, namespace pmo-dev)
+# Apply 1 file duy nhất (staging, namespace pmo)
 # (render trước nếu vừa sửa manifest gốc: python3 k8s/render.py)
 kubectl apply -f k8s/all-staging.yaml
 ```
@@ -258,9 +258,9 @@ kubectl apply -f k8s/all-staging.yaml
 ### 4.4. Kiểm tra
 
 ```bash
-kubectl -n pmo-dev get pods,svc,pvc,ingress
-kubectl -n pmo-dev exec deploy/be -- python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/').read())"
-kubectl -n pmo-dev port-forward svc/be 8000:8000 &
+kubectl -n pmo get pods,svc,pvc,ingress
+kubectl -n pmo exec deploy/be -- python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8000/').read())"
+kubectl -n pmo port-forward svc/be 8000:8000 &
 curl http://localhost:8000/v1/meta
 # Keycloak + OIDC: xem §5 — kiểm tra discovery, login direct grant
 # và login OIDC end-to-end qua FE.
@@ -270,7 +270,7 @@ curl http://localhost:8000/v1/meta
 
 | File | Nội dung |
 |---|---|
-| `namespace.yaml` | Namespace `pmo-dev`. |
+| `namespace.yaml` | Namespace `pmo`. |
 | `deployment.yaml` | BE: replicas 1, Recreate, image `registry.awing.vn/awing-dev/pmo-web-be:$BUILD_NUMBER` (CI thay số thật sau render), probes `GET /`, resources 250m/512Mi → 500m/1Gi, runAsNonRoot, PVC `/data` + emptyDir `/tmp`, fallback `hostAliases` OIDC (comment, xem §5). |
 | `service.yaml` | ClusterIP `be:8000` (chỉ trong cluster). |
 | `pvc.yaml` | RWO 1Gi, storageClassName `csi-cephfs-sc`. |
@@ -284,7 +284,7 @@ curl http://localhost:8000/v1/meta
 | `be-db.yaml` | Postgres BE (facts /v1): StatefulSet 1 replica + Service `be-db:5432` + PVC RWO 2Gi, mật khẩu từ `be-secret` (`BE_DB_PASSWORD`), schema init từ ConfigMap `be-db-schema` (chỉ chạy lần đầu khi PVC trống). |
 | `keycloak.yaml` | Keycloak: ConfigMap realm (copy byte-identical từ FE repo) + Deployment `start --import-realm` (`KC_HOSTNAME=https://auth.awing.cloud`, strict, probes `:9000/health/ready`, 500m/1Gi → 1/2Gi) + Service `keycloak:8080` + Ingress `auth.awing.cloud` + TLS `keycloak-tls`. |
 | `ingress.yaml` | BE: host `api.awing.cloud`, TLS `be-tls` (cert-manager `letsencrypt-prod`). OIDC callback đi qua BFF của FE, không qua ingress này. |
-| `kustomization.yaml` | Gộp 14 manifest; `k8s/render.py` render ra file duy nhất `k8s/all-staging.yaml` (namespace `pmo-dev`) để `kubectl apply -f`. |
+| `kustomization.yaml` | Gộp 14 manifest; `k8s/render.py` render ra file duy nhất `k8s/all-staging.yaml` (namespace `pmo`) để `kubectl apply -f`. |
 
 ### 5 mục mở đợt trước — đã giải quyết
 
@@ -298,10 +298,10 @@ curl http://localhost:8000/v1/meta
 
 **Còn cần tran chốt trước khi lên k8s thật:**
 - cert-manager đã cài trên cluster chưa (chưa thì TLS không cấp được).
-- Tài khoản registry.awing.vn đã có chưa + Secret `registry-dev-secret` đã tạo trong namespace pmo-dev chưa (pod kéo image qua imagePullSecrets này).
+- Tài khoản registry.awing.vn đã có chưa + Secret `registry-dev-secret` đã tạo trong namespace pmo chưa (pod kéo image qua imagePullSecrets này).
 - DNS `api.awing.cloud` + `auth.awing.cloud` đã trỏ về Ingress controller chưa.
 - FE/Strapi đã có manifest k8s (`FE_inventory/k8s/`, 2026-12-03) với đúng
-  tên service `frontend`/`strapi.pmo-dev.svc.cluster.local` nên
+  tên service `frontend`/`strapi.pmo.svc.cluster.local` nên
   `FRONTEND_URL`/`STRAPI_URL` trong ConfigMap nay là tên thật, không còn
   giả định. DNS cần thêm `awing.cloud` + `cms.awing.cloud` trỏ về
   Ingress controller.
@@ -315,7 +315,7 @@ chính URL public này cho discovery/token/userinfo
 (`KEYCLOAK_URL=https://auth.awing.cloud` trong ConfigMap) — tức là
 traffic từ pod đi ra Ingress LB rồi quay lại (hairpin). Ngược lại,
 Admin API (tạo/tìm/đọc user, reset password) không cần qua public:
-`KEYCLOAK_ADMIN_URL=http://keycloak.pmo-dev.svc.cluster.local:8080`
+`KEYCLOAK_ADMIN_URL=http://keycloak.pmo.svc.cluster.local:8080`
 đi thẳng trong cluster.
 
 ### Mặc định: hairpin qua Ingress LB
@@ -326,7 +326,7 @@ Admin API (tạo/tìm/đọc user, reset password) không cần qua public:
 - Chạy được trên Hetzner k3s khi LB public tới được từ pod (thường
   được với Hetzner LB / MetalLB + public IP). Kiểm tra từ trong pod:
   ```bash
-  kubectl -n pmo-dev exec deploy/be -- python -c \
+  kubectl -n pmo exec deploy/be -- python -c \
     "import urllib.request, json; print(json.loads(urllib.request.urlopen('https://auth.awing.cloud/realms/awing/.well-known/openid-configuration').read())['issuer'])"
   # phải in: https://auth.awing.cloud/realms/awing
   ```
