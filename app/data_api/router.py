@@ -133,6 +133,11 @@ async def get_snapshot(
     days: int = Query(7, ge=1, le=366),
     region: str | None = Query(None),
     province: str | None = Query(None),
+    category: str | None = Query(None),
+    venue_type: str | None = Query(None),
+    month: str | None = Query(None),
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
@@ -146,6 +151,13 @@ async def get_snapshot(
         days_n = v1_params.normalize_snapshot_days(days)
         region_n = v1_params.normalize_region(region)
         province_n = await v1_params.normalize_province(session, province)
+        category_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
+        from_n = v1_params.normalize_date(from_)
+        to_n = v1_params.normalize_date(to)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     # Như timeseries/breakdown: kiểm tra quyền từng metric trả về.
@@ -157,13 +169,18 @@ async def get_snapshot(
         return await _cached_or_query(
             identity,
             "snapshot",
-            v1_params.cache_params(days=days_n, region=region_n, province=province_n),
+            v1_params.cache_params(
+                days=days_n, region=region_n, province=province_n,
+                category=category_n, month=month_n,
+                **({"from": from_n} if from_n else {}), to=to_n,
+            ),
             # show_views chỉ phụ thuộc tầng; cache scope đã tách theo
             # tầng (guest / lead[...] / account) nên bản cache không
             # lẫn views giữa các tầng.
             lambda: queries.snapshot(
                 session, identity, days_n, include_views=show_views,
-                region=region_n, province=province_n,
+                region=region_n, province=province_n, category=category_n,
+                month=month_n, from_s=from_n, to_s=to_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -179,6 +196,8 @@ async def get_timeseries(
     region: str | None = Query(None),
     province: str | None = Query(None),
     venue_type: str | None = Query(None),
+    category: str | None = Query(None),
+    month: str | None = Query(None),
     granularity: str = Query("day"),
     session: AsyncSession = Depends(db.get_app_session),
 ):
@@ -196,7 +215,11 @@ async def get_timeseries(
         from_n = v1_params.normalize_date(from_)
         to_n = v1_params.normalize_date(to)
         province_n = await v1_params.normalize_province(session, province)
-        venue_type_n = await v1_params.normalize_venue_type(session, venue_type)
+        venue_type_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -213,6 +236,7 @@ async def get_timeseries(
         region=region_n,
         province=province_n,
         venue_type=venue_type_n,
+        month=month_n,
         granularity=granularity_n,
     )
     if from_n is not None:
@@ -222,7 +246,7 @@ async def get_timeseries(
             identity, "timeseries", cache_p,
             lambda: queries.timeseries(
                 session, identity, metric_n, from_n, to_n, region_n,
-                province_n, venue_type_n, granularity_n,
+                province_n, venue_type_n, granularity_n, month=month_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -246,6 +270,8 @@ async def get_breakdown(
     region: str | None = Query(None),
     province: str | None = Query(None),
     venue_type: str | None = Query(None),
+    category: str | None = Query(None),
+    month: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
@@ -263,7 +289,11 @@ async def get_breakdown(
         from_n = v1_params.normalize_date(from_)
         to_n = v1_params.normalize_date(to)
         province_n = await v1_params.normalize_province(session, province)
-        venue_type_n = await v1_params.normalize_venue_type(session, venue_type)
+        venue_type_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -283,6 +313,7 @@ async def get_breakdown(
         region=region_n,
         province=province_n,
         venue_type=venue_type_n,
+        month=month_n,
     )
     if from_n is not None:
         cache_p["from"] = from_n
@@ -291,7 +322,7 @@ async def get_breakdown(
             identity, "breakdown", cache_p,
             lambda: queries.breakdown(
                 session, identity, metric_n, by_n, split_by_n, from_n, to_n,
-                region_n, province_n, venue_type_n,
+                region_n, province_n, venue_type_n, month=month_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -308,6 +339,9 @@ async def get_places_by_category_mien(
     date: str | None = Query(None),
     region: str | None = Query(None),
     province: str | None = Query(None),
+    category: str | None = Query(None),
+    venue_type: str | None = Query(None),
+    month: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     """B2 — ma trận địa điểm theo loại × miền (views mở cho cả 3 tầng,"""
@@ -322,6 +356,11 @@ async def get_places_by_category_mien(
         date_n = v1_params.normalize_date(date)
         region_n = v1_params.normalize_region(region)
         province_n = await v1_params.normalize_province(session, province)
+        category_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -331,9 +370,13 @@ async def get_places_by_category_mien(
     try:
         return await _cached_or_query(
             identity, "places_by_category_mien",
-            v1_params.cache_params(date=date_n, region=region_n, province=province_n),
+            v1_params.cache_params(
+                date=date_n, region=region_n, province=province_n,
+                category=category_n, month=month_n,
+            ),
             lambda: queries.places_by_category_mien(
                 session, identity, date_n, region=region_n, province=province_n,
+                category=category_n, month=month_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -350,6 +393,9 @@ async def get_partners_top(
     window_days: int = Query(30),
     region: str | None = Query(None),
     province: str | None = Query(None),
+    category: str | None = Query(None),
+    venue_type: str | None = Query(None),
+    month: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     """B3 — top đối tác hạ tầng theo lượt xem (views mở cho cả 3 tầng,"""
@@ -364,6 +410,11 @@ async def get_partners_top(
         window_n = v1_params.normalize_window_days(window_days)
         region_n = v1_params.normalize_region(region)
         province_n = await v1_params.normalize_province(session, province)
+        category_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
     try:
@@ -373,9 +424,13 @@ async def get_partners_top(
     try:
         return await _cached_or_query(
             identity, "partners_top",
-            v1_params.cache_params(window_days=window_n, region=region_n, province=province_n),
+            v1_params.cache_params(
+                window_days=window_n, region=region_n, province=province_n,
+                category=category_n, month=month_n,
+            ),
             lambda: queries.top_partners(
                 session, identity, window_n, region=region_n, province=province_n,
+                category=category_n, month=month_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -394,6 +449,9 @@ async def get_provinces_top(
     limit: int = Query(10, ge=1, le=34),
     region: str | None = Query(None),
     province: str | None = Query(None),
+    category: str | None = Query(None),
+    venue_type: str | None = Query(None),
+    month: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     """B4 — leaderboard tỉnh theo tổng lượt xem trong cửa sổ (views mở"""
@@ -409,9 +467,17 @@ async def get_provinces_top(
         to_n = v1_params.normalize_date(to)
         region_n = v1_params.normalize_region(region)
         province_n = await v1_params.normalize_province(session, province)
+        category_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
     except v1_params.ParamValidationError as exc:
         return _param_error(exc)
-    cache_p = v1_params.cache_params(to=to_n, limit=limit, region=region_n, province=province_n)
+    cache_p = v1_params.cache_params(
+        to=to_n, limit=limit, region=region_n, province=province_n,
+        category=category_n, month=month_n,
+    )
     if from_n is not None:
         cache_p["from"] = from_n
     try:
@@ -424,6 +490,7 @@ async def get_provinces_top(
             lambda: queries.top_provinces(
                 session, identity, from_n, to_n, limit,
                 region=region_n, province=province_n,
+                category=category_n, month=month_n,
             ),
         )
     except queries.NoDataError as exc:
@@ -442,6 +509,9 @@ async def get_hexes(
     province: str | None = Query(None),
     region: str | None = Query(None),
     date: str | None = Query(None),
+    category: str | None = Query(None),
+    venue_type: str | None = Query(None),
+    month: str | None = Query(None),
     session: AsyncSession = Depends(db.get_app_session),
 ):
     try:
@@ -456,6 +526,11 @@ async def get_hexes(
         region_n = v1_params.normalize_region(region)
         date_n = v1_params.normalize_date(date)
         province_n = await v1_params.normalize_province(session, province)
+        category_n = v1_params.merge_category(
+            await v1_params.normalize_venue_type(session, venue_type),
+            await v1_params.normalize_venue_type(session, category),
+        )
+        month_n = v1_params.normalize_month(month)
         bbox_tuple = v1_params.parse_bbox(bbox)
         bbox_key = v1_params.bbox_cache_string(bbox_tuple)
     except v1_params.ParamValidationError as exc:
@@ -477,12 +552,15 @@ async def get_hexes(
         province=province_n,
         region=region_n,
         date=date_n,
+        category=category_n,
+        month=month_n,
     )
     try:
         return await _cached_or_query(
             identity, "hexes", cache_p,
             lambda: queries.hexes(
                 session, identity, res_n, bbox_tuple, province_n, region_n, date_n,
+                category=category_n, month=month_n,
             ),
         )
     except queries.NoDataError as exc:

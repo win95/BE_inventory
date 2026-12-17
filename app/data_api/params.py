@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime
 import re
 
@@ -322,3 +323,31 @@ def normalize_job_id(job_id: int) -> int:
 def cache_params(**kwargs) -> dict:
     """Dict chỉ gồm giá trị đã chuẩn hóa (None bỏ qua khi make_key)."""
     return {k: v for k, v in kwargs.items() if v is not None}
+
+_MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+def normalize_month(month: str | None) -> str | None:
+    """month=YYYY-MM cho filter tháng của toolbar (service call)."""
+    if month is None or not str(month).strip():
+        return None
+    raw = str(month).strip()
+    if not _MONTH_RE.match(raw):
+        raise ParamValidationError("INVALID_MONTH", "month phải dạng YYYY-MM.")
+    return raw
+
+
+def month_bounds(month: str) -> tuple[str, str]:
+    """month YYYY-MM -> (ngày đầu tháng, ngày cuối tháng) ISO (service call)."""
+    year, mon = int(month[:4]), int(month[5:7])
+    last = calendar.monthrange(year, mon)[1]
+    return f"{month}-01", f"{month}-{last:02d}"
+
+
+def merge_category(venue_type: str | None, category: str | None) -> str | None:
+    """category là alias của venue_type; gửi cả hai mà khác nhau thì 400 (service call)."""
+    if venue_type is not None and category is not None and venue_type != category:
+        raise ParamValidationError(
+            "INVALID_PARAM", "venue_type và category phải giống nhau nếu gửi cả hai."
+        )
+    return venue_type if venue_type is not None else category

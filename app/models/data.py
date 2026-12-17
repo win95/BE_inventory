@@ -276,6 +276,25 @@ class AcmCategoryDaily(Base):
     )
 
 
+
+class AcmProvinceCategoryDaily(Base):
+    """Joint tỉnh x loại theo ngày — fn_reach_by_category(province) (service call)."""
+
+    __tablename__ = "acm_province_category_daily"
+
+    day: Mapped[str] = mapped_column(Date, primary_key=True)
+    province_code: Mapped[str] = mapped_column(String, primary_key=True)
+    business_category: Mapped[str] = mapped_column(String, primary_key=True, default="")
+    places: Mapped[int] = mapped_column(BigInteger, default=0)
+    partners: Mapped[int] = mapped_column(BigInteger, default=0)
+    views: Mapped[int] = mapped_column(BigInteger, default=0)
+    avg_views_per_day: Mapped[float] = mapped_column(Float, default=0)
+    views_share_pct: Mapped[float | None] = mapped_column(Float, nullable=True)
+    synced_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp()
+    )
+
+
 class AcmMienDaily(Base):
     __tablename__ = "acm_mien_daily"
 

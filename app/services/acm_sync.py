@@ -19,6 +19,7 @@ from ..models import (
     AcmKpiWindow,
     AcmMienDaily,
     AcmPlacesCategoryMien,
+    AcmProvinceCategoryDaily,
     AcmProvinceDaily,
     AcmSyncRun,
     AcmTimeseriesDaily,
@@ -315,6 +316,35 @@ async def run_sync_once(
                 exc_info=True,
             )
             province_codes = []
+        # Joint tỉnh x loại theo ngày (repo call): 34 call/ngày cho
+        # ACM_SYNC_JOINT_DAYS ngày gần nhất của lần sync này.
+        joint_days = day_list[-max(0, min(n_days, config.ACM_SYNC_JOINT_DAYS)):] if config.ACM_SYNC_JOINT_DAYS > 0 else []
+        for day in joint_days:
+            for code in province_codes:
+                await _run_step(
+                    f"fn_reach_by_category({day}, {code})",
+                    lambda d=day, c=code: acm_fn.reach_by_category(
+                        acm_session,
+                        acm_fn.FnReachByCategoryParams(
+                            from_date=d, to_date=d, province_code=c
+                        ),
+                    ),
+                    AcmProvinceCategoryDaily,
+                    ("day", "province_code", "business_category"),
+                    lambda rows, d=day, c=code: [
+                        {
+                            "day": d,
+                            "province_code": c,
+                            "business_category": _blank(r.business_category),
+                            "places": r.places,
+                            "partners": r.partners,
+                            "views": r.views,
+                            "avg_views_per_day": r.avg_views_per_day,
+                            "views_share_pct": r.views_share_pct,
+                        }
+                        for r in rows
+                    ],
+                )
         for window in win_days:
             win_from = as_of - datetime.timedelta(days=window - 1)
             # KPI window: hàng toàn quốc (province_code '') + 1 call /

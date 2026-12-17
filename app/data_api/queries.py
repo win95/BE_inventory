@@ -108,6 +108,37 @@ def clamp_window_days(identity: Identity, window_days: int) -> tuple[int, bool]:
     return clamped_days, clamped_days != window_days
 
 
+def _month_window(month: str | None) -> tuple[str | None, str | None]:
+    """month YYYY-MM -> (from, to) ngày đầu/cuối tháng (service call)."""
+    if month is None:
+        return None, None
+    year, mon = int(month[:4]), int(month[5:7])
+    start = datetime.date(year, mon, 1)
+    end = (start + datetime.timedelta(days=32)).replace(day=1) - datetime.timedelta(days=1)
+    return start.isoformat(), end.isoformat()
+
+
+def _bucket_keys(granularity: str, start: str, end: str) -> list[str]:
+    """Mọi bucket day/week/month giao cửa sổ, để zero-fill điểm thiếu (service call)."""
+    start_d, end_d = datetime.date.fromisoformat(start), datetime.date.fromisoformat(end)
+    keys: list[str] = []
+    if granularity == "month":
+        cur = start_d.replace(day=1)
+        while cur <= end_d:
+            keys.append(cur.strftime("%Y-%m"))
+            cur = (cur + datetime.timedelta(days=32)).replace(day=1)
+        return keys
+    cur = start_d
+    step = 1
+    if granularity == "week":
+        cur = start_d - datetime.timedelta(days=start_d.weekday())
+        step = 7
+    while cur <= end_d:
+        keys.append(cur.isoformat())
+        cur += datetime.timedelta(days=step)
+    return keys
+
+
 async def _region_province_codes(
     session: AsyncSession, region: str | None
 ) -> list[str] | None:
@@ -170,26 +201,44 @@ async def snapshot(
     session: AsyncSession, identity: Identity, days: int,
     include_views: bool = True,
     region: str | None = None, province: str | None = None,
+    category: str | None = None, month: str | None = None,
+    from_s: str | None = None, to_s: str | None = None,
 ) -> dict:
-    """Tổng toàn quốc trong cửa sổ + tăng trưởng so với kỳ trước (BE 32)."""
+    """Tổng trong cửa sổ + tăng trưởng kỳ trước, lọc category/month (service call)."""
     latest = await _require_data(session)
-    max_days = policy.max_days(identity.tier)
-    clamped = False
-    if days > max_days:
-        days = max_days
-        clamped = True
-    days = max(days, 1)
-    end = datetime.date.fromisoformat(latest)
-    start = end - datetime.timedelta(days=days - 1)
+    month_from, month_to = _month_window(month)
+    from_s = from_s or month_from
+    to_s = to_s or month_to
+    if from_s is not None or to_s is not None:
+        from_d, to_d, clamped = clamp_window(
+            identity, latest, from_s, to_s, max(days, 1)
+        )
+        start = datetime.date.fromisoformat(from_d)
+        end = datetime.date.fromisoformat(to_d)
+        days = (end - start).days + 1
+    else:
+        max_days = policy.max_days(identity.tier)
+        clamped = False
+        if days > max_days:
+            days = max_days
+            clamped = True
+        days = max(days, 1)
+        end = datetime.date.fromisoformat(latest)
+        start = end - datetime.timedelta(days=days - 1)
     prev_end = start - datetime.timedelta(days=1)
     prev_start = prev_end - datetime.timedelta(days=days - 1)
 
     codes = await _filter_codes(session, region, province)
+    if category is not None:
+        return await _snapshot_category(
+            session, identity, days, start, end, prev_start, prev_end,
+            codes, category, include_views, clamped,
+        )
     kpi = None
     scope_kpi = None
-    if codes is None:
+    if codes is None and end.isoformat() == latest:
         kpi = await acm_read_repo.kpi_window(session, days, end.isoformat())
-    elif codes and days in policy.WINDOW_DAYS:
+    elif codes and days in policy.WINDOW_DAYS and end.isoformat() == latest:
         # Lọc tỉnh/miền + cửa sổ chuẩn: views/places từ KPI window
         # theo tỉnh (không phụ thuộc views daily); thiếu hàng tỉnh
         # nào thì scope_kpi None -> fallback đường daily như cũ.
@@ -237,11 +286,17 @@ async def snapshot(
             session, prev_start.isoformat(), prev_end.isoformat(),
             province_codes=codes,
         )
+        stock_day = await acm_read_repo.latest_province_day_on_or_before(
+            session, end.isoformat()
+        )
         places = await acm_read_repo.places_on(
-            session, end.isoformat(), province_codes=codes
+            session, stock_day or end.isoformat(), province_codes=codes
+        )
+        prev_stock_day = await acm_read_repo.latest_province_day_on_or_before(
+            session, prev_end.isoformat()
         )
         places_prev = await acm_read_repo.places_on(
-            session, prev_end.isoformat(), province_codes=codes
+            session, prev_stock_day or prev_end.isoformat(), province_codes=codes
         )
         partners = await _partners_in_scope(session, days, codes)
         partners_prev = None
@@ -254,8 +309,11 @@ async def snapshot(
             growth = round((cur_views - prev_views) * 100.0 / prev_views, 2)
         per_day = round(cur_views / days, 2) if days else 0
         per_minute = round(per_day / 1440, 2)
+    cov_day = await acm_read_repo.latest_province_day_on_or_before(
+        session, end.isoformat()
+    )
     cov_val = await acm_read_repo.provinces_covered_on(
-        session, end.isoformat(), province_codes=codes
+        session, cov_day or end.isoformat(), province_codes=codes
     )
     labels = {
         "places": await labels_repo.get_label(session, "metric", "places"),
@@ -285,55 +343,109 @@ async def snapshot(
     return out
 
 
+async def _snapshot_category(
+    session, identity, days, start, end, prev_start, prev_end,
+    codes, category, include_views, clamped,
+) -> dict:
+    """Snapshot lọc category: daily/joint, null khi chưa sync joint (service call)."""
+    kpi = await acm_read_repo.category_kpi(
+        session, start.isoformat(), end.isoformat(),
+        prev_start.isoformat(), prev_end.isoformat(), category,
+        province_codes=codes,
+    )
+    has = kpi["has_data"]
+    cur_views = kpi["views"] if has else None
+    growth = None
+    if has and kpi["views_prev"]:
+        growth = round((cur_views - kpi["views_prev"]) * 100.0 / kpi["views_prev"], 2)
+    per_day = round(cur_views / days, 2) if has and days else None
+    provinces_total = (
+        len(codes) if codes is not None
+        else len(await dims_repo.list_provinces(session))
+    )
+    cov_val = kpi["provinces_covered"]
+    labels = {
+        "places": await labels_repo.get_label(session, "metric", "places"),
+        "partners": await labels_repo.get_label(session, "metric", "partners"),
+    }
+    out = {
+        "asOf": await asof(session),
+        "window_days": days,
+        "from": start.isoformat(),
+        "to": end.isoformat(),
+        "places": kpi["places"] if has else None,
+        "places_prev": kpi["places_prev"],
+        "partners": kpi["partners"] if has else None,
+        "partners_prev": kpi["partners_prev"],
+        "provinces_covered": cov_val,
+        "provinces_total": provinces_total,
+        "growth_pct": growth,
+        "per_day": per_day,
+        "per_minute": round(per_day / 1440, 2) if per_day is not None else None,
+        "labels": labels,
+    }
+    if include_views:
+        out["views"] = cur_views
+        out["labels"]["views"] = await labels_repo.get_label(session, "metric", "views")
+    if clamped:
+        out["clamped"] = True
+    return out
+
+
 async def timeseries(
     session: AsyncSession, identity: Identity, metric: str,
     from_s: str | None, to_s: str | None, region: str | None,
     province: str | None, venue_type: str | None, granularity: str,
+    month: str | None = None,
 ) -> dict:
-    """Chuỗi theo ngày/tuần/tháng + kỳ trước + chênh lệch % (BE 33)."""
+    """Chuỗi ngày/tuần/tháng + kỳ trước, lọc joint + zero-fill (service call)."""
     latest = await _require_data(session)
+    month_from, month_to = _month_window(month)
+    from_s = from_s or month_from
+    to_s = to_s or month_to
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     if granularity not in ("day", "week", "month"):
         raise invalid_param("granularity chỉ nhận day|week|month.")
     if metric in _NO_SOURCE_METRICS:
         points: list[dict] = []
     else:
-        if venue_type is not None and (province is not None or region is not None):
-            points = []
-        else:
-            codes = await _region_province_codes(session, region)
-            cur_rows = {
-                _period_key(r["period"]): int(r["v"] or 0)
-                for r in await acm_read_repo.timeseries_views(
-                    session, granularity, from_d, to_d, codes, province, venue_type
-                )
-            }
-            # Kỳ trước: cửa sổ cùng độ dài ngay trước from_d. Căn theo THỨ TỰ
-            # (điểm thứ i của kỳ này so với điểm thứ i của kỳ trước) vì nhãn
-            # thời gian của 2 kỳ khác nhau.
-            n_days = (datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)).days + 1
-            prev_to = datetime.date.fromisoformat(from_d) - datetime.timedelta(days=1)
-            prev_from = prev_to - datetime.timedelta(days=n_days - 1)
-            prev_rows = {
-                _period_key(r["period"]): int(r["v"] or 0)
-                for r in await acm_read_repo.timeseries_views(
-                    session, granularity,
-                    prev_from.isoformat(), prev_to.isoformat(), codes, province, venue_type,
-                )
-            }
-            prev_sorted = sorted(prev_rows)
-            cur_sorted = sorted(cur_rows)
-            prev_values = [prev_rows[prev_sorted[i]] if i < len(prev_sorted) else None
-                           for i in range(len(cur_sorted))]
-            points = []
-            for i, period in enumerate(cur_sorted):
-                value = cur_rows[period]
-                prev_v = prev_values[i]
-                diff = None
-                if prev_v:
-                    diff = round((value - prev_v) * 100.0 / prev_v, 2)
-                points.append({"period": period, "value": value,
-                               "prev_value": prev_v, "diff_pct": diff})
+        codes = await _region_province_codes(session, region)
+        cur_rows = {
+            _period_key(r["period"]): int(r["v"] or 0)
+            for r in await acm_read_repo.timeseries_views(
+                session, granularity, from_d, to_d, codes, province, venue_type
+            )
+        }
+        # Kỳ trước: cửa sổ cùng độ dài ngay trước from_d. Căn theo THỨ TỰ
+        # (điểm thứ i của kỳ này so với điểm thứ i của kỳ trước) vì nhãn
+        # thời gian của 2 kỳ khác nhau.
+        n_days = (datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)).days + 1
+        prev_to = datetime.date.fromisoformat(from_d) - datetime.timedelta(days=1)
+        prev_from = prev_to - datetime.timedelta(days=n_days - 1)
+        prev_rows = {
+            _period_key(r["period"]): int(r["v"] or 0)
+            for r in await acm_read_repo.timeseries_views(
+                session, granularity,
+                prev_from.isoformat(), prev_to.isoformat(), codes, province, venue_type,
+            )
+        }
+        # Zero-fill mọi bucket của cửa sổ: daily scoped sync thưa
+        # (ACM_SYNC_DAYS) nên thiếu bucket là 0, không phải mất điểm.
+        cur_sorted = _bucket_keys(granularity, from_d, to_d)
+        prev_sorted = _bucket_keys(
+            granularity, prev_from.isoformat(), prev_to.isoformat()
+        )
+        prev_values = [prev_rows.get(prev_sorted[i], 0) if i < len(prev_sorted) else None
+                       for i in range(len(cur_sorted))]
+        points = []
+        for i, period in enumerate(cur_sorted):
+            value = cur_rows.get(period, 0)
+            prev_v = prev_values[i]
+            diff = None
+            if prev_v:
+                diff = round((value - prev_v) * 100.0 / prev_v, 2)
+            points.append({"period": period, "value": value,
+                           "prev_value": prev_v, "diff_pct": diff})
     out = {
         "asOf": await asof(session),
         "metric": metric,
@@ -352,9 +464,13 @@ async def breakdown(
     session: AsyncSession, identity: Identity, metric: str, by: str,
     split_by: str | None, from_s: str | None, to_s: str | None,
     region: str | None, province: str | None, venue_type: str | None,
+    month: str | None = None,
 ) -> dict:
-    """Breakdown tổng quát: metric x chiều (+ lọc), suy từ bảng acm_*."""
+    """Breakdown metric x chiều (+ lọc joint/month) từ bảng acm_* (service call)."""
     latest = await _require_data(session)
+    month_from, month_to = _month_window(month)
+    from_s = from_s or month_from
+    to_s = to_s or month_to
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     if by in ("industry", "format"):
         return {
@@ -383,23 +499,8 @@ async def breakdown(
             "by": by, "split_by": split_by, "from": from_d, "to": to_d,
             "rows": [], "other": None, "total": 0,
         }
-    # Lọc joint tỉnh/miền×loại cần bảng joint theo views — chưa có.
-    if venue_type is not None and by != "venue_type":
-        return {
-            "asOf": await asof(session), "metric": metric,
-            "label": await labels_repo.get_label(session, "metric", metric),
-            "by": by, "split_by": split_by, "from": from_d, "to": to_d,
-            "rows": [], "other": None, "total": 0,
-        }
-    if (province is not None or region is not None) and by == "venue_type":
-        return {
-            "asOf": await asof(session), "metric": metric,
-            "label": await labels_repo.get_label(session, "metric", metric),
-            "by": by, "split_by": split_by, "from": from_d, "to": to_d,
-            "rows": [], "other": None, "total": 0,
-        }
     codes = await _region_province_codes(session, region)
-    business_category = venue_type if by == "venue_type" else None
+    business_category = venue_type
     raw = []
     for r in await acm_read_repo.breakdown_views(
         session, by, from_d, to_d, codes, province, business_category
@@ -469,12 +570,20 @@ async def hexes(
     session: AsyncSession, identity: Identity, res: int | None,
     bbox: tuple[float, float, float, float] | None, province: str | None,
     region: str | None, date_s: str | None,
+    category: str | None = None, month: str | None = None,
 ) -> dict:
     """Heatmap (BE 35): Khách -> bong bóng theo tỉnh (views/places 1 ngày"""
     latest = await _require_data(session)
+    if date_s is None and month is not None:
+        date_s = _month_window(month)[1]
     date = clamp_date(identity, latest, date_s)
     if identity.tier == "guest" or res is None:
-        rows = await acm_read_repo.province_bubbles(session, date)
+        if category is not None:
+            rows = await acm_read_repo.province_bubbles_category(
+                session, date, category
+            )
+        else:
+            rows = await acm_read_repo.province_bubbles(session, date)
         # Lọc region/province theo MÃ TỈNH (province_bubbles group theo
         # province_code). ĐÃ SỬA 2026-12-08: bản cũ gọi
         # dims_repo.province_region(session, code) theo từng dòng —
@@ -527,21 +636,36 @@ async def hexes(
 async def places_by_category_mien(
     session: AsyncSession, identity: Identity, date_s: str | None,
     region: str | None = None, province: str | None = None,
+    category: str | None = None, month: str | None = None,
 ) -> dict:
-    """B2 — ma trận địa điểm theo loại × miền, 1 ngày (acm_places_category_mien)."""
+    """B2 — places loại x miền/tỉnh, lọc category/month (service call)."""
     latest = await acm_read_repo.latest_places_category_mien_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu địa điểm theo loại × miền trong DB.")
+    if date_s is None and month is not None:
+        date_s = _month_window(month)[1]
     date = clamp_date(identity, latest, date_s)
-    if region is None:
-        rows = await acm_read_repo.places_by_category_mien(session, date)
+    if province is not None:
+        codes = await _filter_codes(session, region, province)
+        if not codes:
+            rows = []
+        else:
+            joint_day, rows = await acm_read_repo.places_by_category_province(
+                session, date, province, business_category=category
+            )
+            if joint_day is not None:
+                date = joint_day
+    elif region is None:
+        rows = await acm_read_repo.places_by_category_mien(
+            session, date, business_category=category
+        )
     else:
         mien = await _mien_label(session, region)
         if mien is None:
             rows = []
         else:
             rows = await acm_read_repo.places_by_category_mien(
-                session, date, mien=mien
+                session, date, mien=mien, business_category=category
             )
     out = {
         "asOf": await asof(session),
@@ -554,31 +678,57 @@ async def places_by_category_mien(
 async def top_partners(
     session: AsyncSession, identity: Identity, window_days: int,
     region: str | None = None, province: str | None = None,
+    category: str | None = None, month: str | None = None,
 ) -> dict:
     """B3 — top đối tác hạ tầng theo lượt xem, 1 cửa sổ đã sync"""
     if window_days not in policy.WINDOW_DAYS:
         raise invalid_param("window_days chỉ nhận 7|30|90|365.")
     # Clamp cửa sổ theo tầng như snapshot (guest 30 / lead 90 / account 365).
     window_days, clamped = clamp_window_days(identity, window_days)
+    month_from, month_to = _month_window(month)
     if region is None and province is None:
-        as_of = await acm_read_repo.latest_top_partners_asof(session, window_days)
-        if as_of is None:
-            raise NoDataError(
-                f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
-            )
+        as_of = await acm_read_repo.latest_top_partners_asof(
+            session, window_days, as_of_max=month_to
+        )
+        if as_of is None or (month_from is not None and as_of < month_from):
+            if month is None:
+                raise NoDataError(
+                    f"Chưa có dữ liệu top đối tác cho cửa sổ {window_days} ngày."
+                )
+            out = {
+                "asOf": await asof(session),
+                "window_days": window_days,
+                "as_of": month_to,
+                "partners": [],
+            }
+            if clamped:
+                out["clamped"] = True
+            return out
         out = {
             "asOf": await asof(session),
             "window_days": window_days,
             "as_of": as_of,
-            "partners": await acm_read_repo.top_partners(session, window_days, as_of),
+            "partners": await acm_read_repo.top_partners(
+                session, window_days, as_of, business_category=category
+            ),
         }
         if clamped:
             out["clamped"] = True
         return out
     codes = await _filter_codes(session, region, province)
     as_of = await acm_read_repo.latest_top_partners_asof(
-        session, window_days, province_codes=codes
+        session, window_days, province_codes=codes, as_of_max=month_to
     )
+    if month_from is not None and (as_of is None or as_of < month_from):
+        out = {
+            "asOf": await asof(session),
+            "window_days": window_days,
+            "as_of": month_to,
+            "partners": [],
+        }
+        if clamped:
+            out["clamped"] = True
+        return out
     if as_of is None:
         # Chưa có hàng theo tỉnh trong phạm vi: phân biệt 'phạm vi thật
         # sự không có đối tác' (đã sync theo tỉnh) với 'chưa sync theo
@@ -605,7 +755,8 @@ async def top_partners(
             out["clamped"] = True
         return out
     partners = await acm_read_repo.top_partners(
-        session, window_days, as_of, province_codes=codes
+        session, window_days, as_of, province_codes=codes,
+        business_category=category,
     )
     out = {
         "asOf": await asof(session),
@@ -622,13 +773,30 @@ async def top_provinces(
     session: AsyncSession, identity: Identity, from_s: str | None,
     to_s: str | None, limit: int,
     region: str | None = None, province: str | None = None,
+    category: str | None = None, month: str | None = None,
 ) -> dict:
-    """B4 — leaderboard tỉnh theo lượt xem TRONG CỬA SỔ (KPI window/daily)."""
+    """B4 — leaderboard tỉnh trong cửa sổ, lọc category/month (service call)."""
     latest = await acm_read_repo.latest_province_daily_date(session)
     if latest is None:
         raise NoDataError("Chưa có dữ liệu tỉnh trong DB.")
+    month_from, month_to = _month_window(month)
+    from_s = from_s or month_from
+    to_s = to_s or month_to
     from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
     codes = await _filter_codes(session, region, province)
+    if category is not None:
+        provinces = await acm_read_repo.top_provinces_category(
+            session, from_d, to_d, limit, category, province_codes=codes
+        )
+        out = {
+            "asOf": await asof(session),
+            "from": from_d,
+            "to": to_d,
+            "provinces": provinces,
+        }
+        if clamped:
+            out["clamped"] = True
+        return out
     window_days = (
         datetime.date.fromisoformat(to_d) - datetime.date.fromisoformat(from_d)
     ).days + 1

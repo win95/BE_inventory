@@ -365,6 +365,22 @@ CREATE TABLE IF NOT EXISTS acm_category_daily (
     PRIMARY KEY (day, business_category)
 );
 
+-- Joint tỉnh x loại theo ngày (2026-12-17), nguồn fn_reach_by_category(d, d, province).
+CREATE TABLE IF NOT EXISTS acm_province_category_daily (
+    day DATE NOT NULL,
+    province_code TEXT NOT NULL,
+    business_category TEXT NOT NULL DEFAULT '',
+    places BIGINT NOT NULL DEFAULT 0,
+    partners BIGINT NOT NULL DEFAULT 0,
+    views BIGINT NOT NULL DEFAULT 0,
+    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,
+    views_share_pct DOUBLE PRECISION,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (day, province_code, business_category)
+);
+CREATE INDEX IF NOT EXISTS idx_acm_province_category_daily_cat_day
+    ON acm_province_category_daily (business_category, day);
+
 CREATE TABLE IF NOT EXISTS acm_mien_daily (
     day DATE NOT NULL,
     mien TEXT NOT NULL DEFAULT '',
