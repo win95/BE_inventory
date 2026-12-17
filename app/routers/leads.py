@@ -234,6 +234,13 @@ async def verify_lead(
             )
         except Exception:
             logger.exception("Không đẩy được lead %s vào hàng đợi CRM", lead_id)
+        # Email cảm ơn sau xác thực (fail-open: lỗi mail không làm verify fail).
+        try:
+            email.send_lead_thank_you(
+                lead["email"], lead["name"], lead["language"] or "vi"
+            )
+        except Exception:
+            logger.exception("Gửi email cảm ơn lead %s thất bại", lead_id)
     # BE 40c fix (M2): pipeline chạy khi lead CHƯA convert, KHÔNG phụ
     # thuộc was_verified — Keycloak chết đúng lần verify đầu thì lead đã
     # verified-nhưng-chưa-convert; re-verify (OTP mới) chạy lại pipeline

@@ -2,7 +2,8 @@
 # FILE K8S DUY NHAT (tran 2026-12-16: 1 file all, xoa file le).
 # Sua truc tiep file nay. Namespace `pmo-dev`, staging api/auth.awifi.vn.
 # Deploy: kubectl apply -f k8s/all-staging.yaml
-# TRUOC KHI APPLY: tao Secret that be-secret/redis-secret/keycloak-secret
+# TRUOC KHI APPLY: tao Secret that be-secret (gom CRM_WEBHOOK_URL +
+# CRM_WEBHOOK_TOKEN neu bat CRM webhook Lark Base)/redis-secret/keycloak-secret
 # + registry-dev-secret bang kubectl create secret (khong co trong file nay),
 # cert-manager ClusterIssuer letsencrypt-prod, image registry.awing.vn ton tai
 # ($BUILD_NUMBER do CI thay), DNS api/auth.awifi.vn.

@@ -7,7 +7,10 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import httpx
+
 from . import db
+from .core import config
 from .core.constants import (
     CRM_MAX_ATTEMPTS,
     CRM_RETRY_BACKOFF_BASE_MINUTES,
@@ -76,13 +79,32 @@ def _send_to_outbox(kind: str, payload: dict) -> None:
         logger.info("[FAKE CRM] outbox %s: %s", kind, json.dumps(payload, ensure_ascii=False))
 
 
+def _crm_webhook_url() -> str:
+    # Service call: URL webhook Lark Base; token nối cuối path nếu chưa có.
+    url = config.CRM_WEBHOOK_URL.rstrip("/")
+    token = config.CRM_WEBHOOK_TOKEN
+    if url and token and token not in url:
+        url = f"{url}/{token}"
+    return url
+
+
 def _send_to_crm(payload: dict) -> None:
-    # GIẢ LẬP: chưa có CRM thật. Ghi log = đã "đẩy" + báo sales.
-    logger.info(
-        "[FAKE CRM] lead #%s đã đẩy sang CRM: %s",
-        payload.get("lead_id"),
-        json.dumps(payload, ensure_ascii=False),
-    )
+    # Service call: POST webhook CRM Lark Base; trống env = fake log.
+    url = _crm_webhook_url()
+    if not url:
+        logger.info(
+            "[FAKE CRM] lead #%s đã đẩy sang CRM: %s",
+            payload.get("lead_id"),
+            json.dumps(payload, ensure_ascii=False),
+        )
+    else:
+        # Không log URL/token. Lỗi HTTP raise để hàng đợi retry (fail-open:
+        # lead đã ghi nhận + verified, không mất khi webhook chết).
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            resp = client.post(url, json=payload)
+        if resp.status_code >= 300:
+            raise RuntimeError(f"CRM webhook HTTP {resp.status_code}")
+        logger.info("CRM webhook lead #%s OK (%s)", payload.get("lead_id"), resp.status_code)
     logger.info(
         "[FAKE CRM] SALES NOTIFY: lead mới #%s — %s (%s, %s)",
         payload.get("lead_id"),

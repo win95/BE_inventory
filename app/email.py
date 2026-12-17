@@ -231,3 +231,32 @@ def send_job_application_notice(
             "Đội ngũ nhân sự sẽ xem xét và liên hệ lại.\n\n— HR AWING"
         )
     return _send(to, subject, body)
+
+
+def send_lead_thank_you(to: str, name: str, locale: str = "vi") -> bool:
+    # Service call: email cảm ơn sau khi lead xác thực OTP.
+    if locale == "en":
+        subject = "Thank you for contacting AWING"
+        body = (
+            f"Hi {name},\n\n"
+            "Thank you for your interest in AWING. We have received your "
+            "request and our team will contact you shortly.\n\n"
+            "— The AWING team"
+        )
+    elif locale == "id":
+        subject = "Terima kasih telah menghubungi AWING"
+        body = (
+            f"Halo {name},\n\n"
+            "Terima kasih atas minat Anda pada AWING. Kami telah menerima "
+            "permintaan Anda dan tim kami akan segera menghubungi Anda.\n\n"
+            "— Tim AWING"
+        )
+    else:
+        subject = "Cảm ơn bạn đã liên hệ AWING"
+        body = (
+            f"Chào {name},\n\n"
+            "Cảm ơn bạn đã quan tâm tới AWING. Chúng tôi đã ghi nhận yêu cầu "
+            "của bạn và đội ngũ AWING sẽ liên hệ lại trong thời gian sớm nhất.\n\n"
+            "— Đội ngũ AWING"
+        )
+    return _send(to, subject, body)
