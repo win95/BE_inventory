@@ -3,9 +3,9 @@
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-INDUSTRY_CODES = ("retail", "fmcg", "fnb", "finance", "telecom", "agency", "other")
-REGION_CODES = ("nationwide", "north", "central", "south")
-REGION_LABEL_TO_CODE = {"Toàn quốc": "nationwide", "Miền Bắc": "north", "Miền Trung": "central", "Miền Nam": "south"}
+INDUSTRY_CODES = ("Retail", "Fmcg", "Fnb", "Finance", "Telecom", "Agency", "Other")
+REGION_CODES = ("Nationwide", "North", "Central", "South")
+REGION_LABEL_TO_CODE = {"Toàn quốc": "Nationwide", "Miền Bắc": "North", "Miền Trung": "Central", "Miền Nam": "South"}
 
 
 def _normalize_codes(values, allowed, label_map=None):
@@ -40,7 +40,7 @@ class LeadPayload(BaseModel):
     email: str = Field(pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$", max_length=200)
     phone: str = Field(pattern=r"^\+[1-9]\d{7,14}$", max_length=20)
     company: str = Field(min_length=1, max_length=200)
-    # industries/regions: list mã (retail..., nationwide/north/central/south).
+    # industries/regions: list chuẩn (Retail..., Nationwide/North/Central/South).
     # industry cũ (str hoặc list) vẫn nhận, gộp vào industries.
     industry: str | list[str] | None = None
     industries: list[str] | None = None
