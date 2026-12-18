@@ -1,10 +1,8 @@
 """Lead form R1-2 (LEAD-01) + Contact Us + Newsletter."""
 
 import datetime
-import hashlib
 import json
 import logging
-import secrets
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -406,24 +404,15 @@ async def post_newsletter(
         rate_limit.email_key(payload.email), config.NEWSLETTER_RATE_LIMIT_PER_MINUTE
     ):
         return resp
-    # BE 17 — double opt-in: email mới / đang chờ đều nhận link xác nhận
-    # (token chỉ lưu dạng hash, hết hạn sau 7 ngày); đã xác nhận rồi thì
-    # không gửi lại. Xác nhận qua GET /api/newsletter/confirm?token=...
+    # Chỉ lưu tại BE (tran 2026-12-18): không email xác nhận, không CRM.
+    # Status giữ "pending" để sau này bật double opt-in không cần migrate;
+    # endpoint confirm giữ nguyên nhưng không còn token nào được phát.
     row = await newsletter_repo.get_by_email(session, payload.email)
     if row is not None and row["status"] == "confirmed":
         return {"subscribed": True, "confirmed": True}
-    token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(token.encode()).hexdigest()
     if row is None:
-        await newsletter_repo.create_pending(
-            session, payload.email, payload.locale, token_hash
-        )
+        await newsletter_repo.create_pending(session, payload.email, payload.locale)
     else:
-        await newsletter_repo.refresh_token(
-            session, row["id"], payload.locale, token_hash
-        )
-    # Commit ở đây là có chủ đích (ngoại lệ D-3): không service nào
-    # commit sau đó (repo không commit) — xem ghi chú ở patch_lead.
+        await newsletter_repo.update_locale(session, row["id"], payload.locale)
     await session.commit()
-    email.send_newsletter_confirm(payload.email, token, payload.locale)
     return {"subscribed": True, "confirmed": False}

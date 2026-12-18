@@ -27,7 +27,7 @@ async def get_by_token_hash(session: AsyncSession, token_hash: str) -> dict | No
 
 
 async def create_pending(
-    session: AsyncSession, email: str, locale: str, token_hash: str
+    session: AsyncSession, email: str, locale: str, token_hash: str | None = None
 ) -> int | None:
     """Tạo subscriber pending; trả None nếu email đã tồn tại (DO NOTHING)."""
     return (await session.execute(
@@ -37,7 +37,7 @@ async def create_pending(
             locale=locale,
             status="pending",
             confirm_token_hash=token_hash,
-            confirm_token_created_at=utcnow(),
+            confirm_token_created_at=utcnow() if token_hash else None,
         )
         .on_conflict_do_nothing(index_elements=["email"])
         .returning(NewsletterSubscriber.id)
@@ -73,5 +73,14 @@ async def anonymize_email(session: AsyncSession, anon_email: str, email: str) ->
         update(NewsletterSubscriber)
         .where(NewsletterSubscriber.email == email)
         .values(email=anon_email)
+    )
+    return result.rowcount
+
+
+async def update_locale(session: AsyncSession, subscriber_id: int, locale: str) -> int:
+    result = await session.execute(
+        update(NewsletterSubscriber)
+        .where(NewsletterSubscriber.id == subscriber_id)
+        .values(locale=locale)
     )
     return result.rowcount
