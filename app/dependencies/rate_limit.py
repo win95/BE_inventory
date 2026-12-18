@@ -1,0 +1,36 @@
+"""Dependency rate-limit (wave 1A): bọc ``rate_limit.limited``."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from fastapi.responses import JSONResponse
+
+from .. import rate_limit as _rate_limit_impl
+from ..core.errors import error_response
+
+
+async def check_rate_limit(
+    key: str,
+    limit: int,
+    window_seconds: int = 60,
+    message: str = "Gửi quá nhanh, thử lại sau 1 phút.",
+) -> JSONResponse | None:
+    """429 khi key vượt giới hạn; None và ghi nhận 1 lượt khi chưa vượt."""
+    if await _rate_limit_impl.limited(key, limit, window_seconds):
+        return error_response(429, "RATE_LIMITED", message)
+    return None
+
+
+def rate_limit_dependency(
+    key: str,
+    limit: int,
+    window_seconds: int = 60,
+    message: str = "Gửi quá nhanh, thử lại sau 1 phút.",
+) -> Callable[[], JSONResponse | None]:
+    """Factory trả dependency FastAPI (dùng với ``Depends(...)``)."""
+
+    async def _dependency() -> JSONResponse | None:
+        return await check_rate_limit(key, limit, window_seconds, message)
+
+    return _dependency

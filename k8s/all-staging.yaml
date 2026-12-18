@@ -1,0 +1,1138 @@
+# ======================================================================
+# FILE K8S DUY NHAT (tran 2026-12-16: 1 file all, xoa file le).
+# Sua truc tiep file nay. Namespace `pmo`, staging api/auth.awifi.vn.
+# Deploy: kubectl apply -f k8s/all-staging.yaml
+# TRUOC KHI APPLY: tao Secret that be-secret gom: DATABASE_URL, JWT_SECRET,
+# KEYCLOAK_CLIENT_SECRET, KEYCLOAK_SERVICE_CLIENT_SECRET, REDIS_URL,
+# CRM_WEBHOOK_URL + CRM_WEBHOOK_TOKEN (webhook Lark Base),
+# SMTP_USER + SMTP_PASSWORD (Lark Mail,
+# khi EMAIL_PROVIDER=smtp) / redis-secret / keycloak-secret
+# + registry-dev-secret bang kubectl create secret (khong co trong file nay),
+# cert-manager ClusterIssuer letsencrypt-prod, image registry.awing.vn ton tai
+# ($BUILD_NUMBER do CI thay), DNS api/auth.awifi.vn.
+# Keycloak dung Postgres DUNG CHUNG: host = keycloak-secret/KEYCLOAK_DB_HOST
+# (staging = Postgres chung, IP chi nam trong secret, khong hardcode o day),
+# database `keycloak`, role `keycloak`
+# (password = keycloak-secret/KEYCLOAK_DB_PASSWORD), tao
+# bang ~/Awing/scripts/staging-shared-pg.sql (superuser chay truoc khi
+# apply). Khong con keycloak-db rieng.
+# Redis DUNG CHUNG redis-be: BE API DB 0, Strapi DB 1, FE PNCH DB 2.
+# Ngoai le duy nhat: k8s/rbac-deployer.yaml (cluster-admin apply 1 lan,
+# khong gom vao bundle vi deployer khong co quyen tao RoleBinding).
+# ======================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pmo
+  labels:
+    app.kubernetes.io/part-of: awing
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: be-config
+  namespace: pmo
+  labels:
+    app: awing-api
+data:
+  KEYCLOAK_URL: https://auth.awifi.vn
+  KEYCLOAK_ADMIN_URL: http://keycloak.pmo.svc.cluster.local:8080
+  KEYCLOAK_REALM: awing
+  KEYCLOAK_CLIENT_ID: awing-web
+  KEYCLOAK_SERVICE_CLIENT_ID: awing-be
+  FRONTEND_ORIGIN: https://home.awifi.vn
+  FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
+  STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
+  DATA_CACHE_VERSION: '6'
+  EMAIL_PROVIDER: smtp
+  EMAIL_FROM: no-reply@awifi.vn
+  OTP_TTL_MINUTES: '10'
+  OTP_MAX_ATTEMPTS: '5'
+  OTP_RESEND_COOLDOWN_SECONDS: '60'
+  LEAD_TOKEN_EXPIRE_MINUTES: '60'
+  DATA_API_RATE_LIMIT_PER_MINUTE: '60'
+  LOGIN_RATE_LIMIT_PER_MINUTE: '5'
+  REGISTER_RATE_LIMIT_PER_MINUTE: '5'
+  ME_PATCH_RATE_LIMIT_PER_MINUTE: '5'
+  LEAD_RATE_LIMIT_PER_MINUTE: '5'
+  LEAD_IP_RATE_LIMIT_PER_MINUTE: '20'
+  TRUSTED_PROXY_HOPS: '2'
+  TRUSTED_PROXY_CIDRS: 127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+  CONTACT_RATE_LIMIT_PER_MINUTE: '5'
+  NEWSLETTER_RATE_LIMIT_PER_MINUTE: '5'
+  EVENT_REGISTER_RATE_LIMIT_PER_MINUTE: '5'
+  CV_APPLY_RATE_LIMIT_PER_MINUTE: '3'
+  CULTURE_SYNC_INTERVAL_SECONDS: '604800'
+  CULTURE_SYNC_FIRST_RUN_DELAY_SECONDS: '600'
+  CULTURE_SYNC_ENABLED: 'true'
+  CULTURE_PRIORITY_SITELINKS_LARGE: '20'
+  CULTURE_PRIORITY_SITELINKS_MEDIUM: '5'
+  ACM_SYNC_INTERVAL_SECONDS: '21600'
+  ACM_SYNC_DAYS: '3'
+  ACM_SYNC_WINDOWS: 7,30,90,365
+  # Joint tinh x category: backfill tam nang (vd '90') roi reset '3'.
+  ACM_SYNC_JOINT_DAYS: '3'
+  SMTP_HOST: smtp.larksuite.com
+  SMTP_PORT: '465'
+  SMTP_USE_SSL: 'true'
+  TRANSPORT_SYNC_INTERVAL_SECONDS: '604800'
+  TRANSPORT_SYNC_FIRST_RUN_DELAY_SECONDS: '900'
+  TRANSPORT_SYNC_ENABLED: 'true'
+  TRANSPORT_OVERPASS_ENDPOINTS: https://overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter,https://overpass.nchc.org.tw/api/interpreter
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: be-data
+  namespace: pmo
+  labels:
+    app: awing-api
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: csi-cephfs-sc
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-be
+  namespace: pmo
+  labels:
+    app: redis-be
+spec:
+  serviceName: redis-be
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis-be
+  template:
+    metadata:
+      labels:
+        app: redis-be
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: redis
+        image: redis:7-alpine
+        command:
+        - sh
+        - -c
+        - exec redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy
+          noeviction --requirepass "$REDIS_BE_PASSWORD"
+        env:
+        - name: REDIS_BE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: redis-secret
+              key: REDIS_BE_PASSWORD
+        ports:
+        - containerPort: 6379
+          name: redis
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -a "$REDIS_BE_PASSWORD" ping
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -a "$REDIS_BE_PASSWORD" ping
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 250m
+            memory: 512Mi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: redis-data
+          mountPath: /data
+  volumeClaimTemplates:
+  - metadata:
+      name: redis-data
+      labels:
+        app: redis-be
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      storageClassName: csi-cephfs-sc
+      resources:
+        requests:
+          storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-be
+  namespace: pmo
+  labels:
+    app: redis-be
+spec:
+  selector:
+    app: redis-be
+  ports:
+  - name: redis
+    port: 6379
+    targetPort: 6379
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: be-db-schema
+  namespace: pmo
+  labels:
+    app: be-db
+data:
+  01-awing_schema.sql: "-- Contract đọc/ghi BE (schema awing). Pipeline/DWH populate\
+    \ fact/MV; BE không ETL.\n-- Dev: mount vào be-db init. Prod: platform apply DDL;\
+    \ BE không chạy lúc boot.\n\nCREATE SCHEMA IF NOT EXISTS awing;\nSET search_path\
+    \ TO awing, public;\n\n-- === Dim / lookup ===\n\nCREATE TABLE IF NOT EXISTS provinces\
+    \ (\n    province TEXT PRIMARY KEY,\n    level INTEGER NOT NULL CHECK (level BETWEEN\
+    \ 1 AND 5),\n    venues INTEGER NOT NULL DEFAULT 0,\n    region TEXT\n);\n\nCREATE\
+    \ TABLE IF NOT EXISTS venue_types (\n    type TEXT PRIMARY KEY,\n    count INTEGER\
+    \ NOT NULL DEFAULT 0\n);\n\nCREATE TABLE IF NOT EXISTS ad_formats (\n    id SERIAL\
+    \ PRIMARY KEY,\n    name TEXT NOT NULL UNIQUE,\n    metric_label TEXT NOT NULL\
+    \ DEFAULT 'Engagement',\n    metric_value DOUBLE PRECISION,\n    duration_seconds\
+    \ INTEGER,\n    description TEXT\n);\n\nCREATE TABLE IF NOT EXISTS industry_stats\
+    \ (\n    industry TEXT PRIMARY KEY,\n    engagement DOUBLE PRECISION,\n    reach\
+    \ INTEGER,\n    impressions INTEGER\n);\n\nCREATE TABLE IF NOT EXISTS data_labels\
+    \ (\n    dim TEXT NOT NULL,\n    code TEXT NOT NULL,\n    label_vi TEXT NOT NULL,\n\
+    \    label_en TEXT NOT NULL,\n    PRIMARY KEY (dim, code)\n);\n\nCREATE TABLE\
+    \ IF NOT EXISTS province_aliases (\n    alias TEXT PRIMARY KEY,\n    province\
+    \ TEXT NOT NULL\n);\n\n-- === Facts (pipeline ghi) ===\n\nCREATE TABLE IF NOT\
+    \ EXISTS fact_daily_metrics (\n    date DATE NOT NULL,\n    province TEXT NOT\
+    \ NULL,\n    venue_type TEXT NOT NULL,\n    connections INTEGER NOT NULL DEFAULT\
+    \ 0,\n    views INTEGER NOT NULL DEFAULT 0,\n    venues INTEGER NOT NULL DEFAULT\
+    \ 0,\n    partners INTEGER NOT NULL DEFAULT 0,\n    source TEXT NOT NULL DEFAULT\
+    \ 'dwh',\n    PRIMARY KEY (date, province, venue_type)\n);\n\nCREATE TABLE IF\
+    \ NOT EXISTS agg_national_daily (\n    date DATE PRIMARY KEY,\n    connections\
+    \ INTEGER NOT NULL DEFAULT 0,\n    views INTEGER NOT NULL DEFAULT 0,\n    venues\
+    \ INTEGER NOT NULL DEFAULT 0,\n    partners INTEGER NOT NULL DEFAULT 0,\n    provinces_covered\
+    \ INTEGER NOT NULL DEFAULT 0,\n    source TEXT NOT NULL DEFAULT 'dwh'\n);\n\n\
+    CREATE TABLE IF NOT EXISTS fact_hex (\n    date DATE NOT NULL,\n    res INTEGER\
+    \ NOT NULL,\n    h3_index TEXT NOT NULL,\n    province TEXT NOT NULL,\n    connections\
+    \ INTEGER NOT NULL DEFAULT 0,\n    venues INTEGER NOT NULL DEFAULT 0,\n    source\
+    \ TEXT NOT NULL DEFAULT 'dwh',\n    PRIMARY KEY (date, res, h3_index)\n);\n\n\
+    CREATE INDEX IF NOT EXISTS idx_fact_date_province_venue\n    ON fact_daily_metrics\
+    \ (date, province, venue_type);\nCREATE INDEX IF NOT EXISTS idx_fact_date_venue\
+    \ ON fact_daily_metrics (date, venue_type);\nCREATE INDEX IF NOT EXISTS idx_hex_date_res_province\
+    \ ON fact_hex (date, res, province);\nCREATE INDEX IF NOT EXISTS idx_provinces_region\
+    \ ON provinces (region);\nCREATE INDEX IF NOT EXISTS idx_agg_national_daily_date\
+    \ ON agg_national_daily (date);\n\n-- === Nghiệp vụ BE (ghi) ===\n\nCREATE TABLE\
+    \ IF NOT EXISTS leads (\n    id SERIAL PRIMARY KEY,\n    name TEXT NOT NULL,\n\
+    \    email TEXT NOT NULL,\n    phone TEXT NOT NULL,\n    message TEXT,\n    company\
+    \ TEXT NOT NULL DEFAULT '',\n    industry TEXT,\n    brand TEXT,\n    regions\
+    \ TEXT,\n    notes TEXT,\n    consent_contact INTEGER NOT NULL DEFAULT 0,\n  \
+    \  consent_marketing INTEGER NOT NULL DEFAULT 0,\n    language TEXT NOT NULL DEFAULT\
+    \ 'vi',\n    market TEXT NOT NULL DEFAULT 'vn',\n    source TEXT,\n    utm TEXT,\n\
+    \    turnstile_checked INTEGER NOT NULL DEFAULT 0,\n    verified INTEGER NOT NULL\
+    \ DEFAULT 0,\n    verified_at TIMESTAMPTZ,\n    converted_keycloak_sub TEXT,\n\
+    \    converted_at TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS lead_otps (\n    id SERIAL PRIMARY KEY,\n   \
+    \ lead_id INTEGER NOT NULL REFERENCES leads (id),\n    code_hash TEXT NOT NULL,\n\
+    \    expires_at TIMESTAMPTZ NOT NULL,\n    attempts INTEGER NOT NULL DEFAULT 0,\n\
+    \    used INTEGER NOT NULL DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS lead_consents (\n    id\
+    \ SERIAL PRIMARY KEY,\n    lead_id INTEGER NOT NULL REFERENCES leads (id),\n \
+    \   purpose TEXT NOT NULL,\n    granted INTEGER NOT NULL,\n    created_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS crm_jobs\
+    \ (\n    id SERIAL PRIMARY KEY,\n    lead_id INTEGER NOT NULL REFERENCES leads\
+    \ (id),\n    status TEXT NOT NULL DEFAULT 'pending',\n    attempts INTEGER NOT\
+    \ NULL DEFAULT 0,\n    next_retry_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    payload TEXT NOT NULL,\n    last_error TEXT,\n    created_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    updated_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS newsletter_subscribers (\n\
+    \    id SERIAL PRIMARY KEY,\n    email TEXT NOT NULL UNIQUE,\n    locale TEXT\
+    \ NOT NULL DEFAULT 'vi',\n    status TEXT NOT NULL DEFAULT 'pending',\n    confirm_token_hash\
+    \ TEXT,\n    confirm_token_created_at TIMESTAMPTZ,\n    confirmed_at TIMESTAMPTZ,\n\
+    \    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE\
+    \ IF NOT EXISTS contact_messages (\n    id SERIAL PRIMARY KEY,\n    type TEXT\
+    \ NOT NULL,\n    name TEXT NOT NULL,\n    email TEXT NOT NULL,\n    phone TEXT\
+    \ NOT NULL,\n    message TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS event_registrations (\n\
+    \    id SERIAL PRIMARY KEY,\n    event_slug TEXT NOT NULL,\n    event_title TEXT,\n\
+    \    name TEXT NOT NULL,\n    email TEXT NOT NULL,\n    phone TEXT,\n    consent\
+    \ INTEGER NOT NULL DEFAULT 0,\n    locale TEXT NOT NULL DEFAULT 'vi',\n    start_date\
+    \ TEXT,\n    end_date TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS job_applications (\n    id SERIAL PRIMARY KEY,\n\
+    \    job_slug TEXT NOT NULL,\n    name TEXT NOT NULL,\n    email TEXT NOT NULL,\n\
+    \    phone TEXT,\n    cover_note TEXT,\n    file_path TEXT NOT NULL,\n    file_name\
+    \ TEXT NOT NULL,\n    file_size INTEGER NOT NULL,\n    consent INTEGER NOT NULL\
+    \ DEFAULT 0,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS crm_outbox (\n    id SERIAL PRIMARY KEY,\n  \
+    \  kind TEXT NOT NULL,\n    ref_id INTEGER NOT NULL,\n    status TEXT NOT NULL\
+    \ DEFAULT 'pending',\n    attempts INTEGER NOT NULL DEFAULT 0,\n    next_retry_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    payload TEXT NOT NULL,\n\
+    \    last_error TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE\
+    \ IF NOT EXISTS unlock_grants (\n    id SERIAL PRIMARY KEY,\n    email TEXT NOT\
+    \ NULL,\n    dimension TEXT NOT NULL,\n    value TEXT NOT NULL,\n    source TEXT\
+    \ NOT NULL,\n    lead_id INTEGER REFERENCES leads (id),\n    granted_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    UNIQUE (email, dimension, value)\n\
+    );\n\nCREATE TABLE IF NOT EXISTS saved_views (\n    id SERIAL PRIMARY KEY,\n \
+    \   email TEXT NOT NULL,\n    lead_id INTEGER REFERENCES leads (id),\n    name\
+    \ TEXT,\n    filters_json TEXT NOT NULL,\n    created_at TIMESTAMPTZ NOT NULL\
+    \ DEFAULT CURRENT_TIMESTAMP,\n    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS data_access_log (\n    id SERIAL PRIMARY KEY,\n\
+    \    email TEXT NOT NULL,\n    lead_id INTEGER REFERENCES leads (id),\n    endpoint\
+    \ TEXT NOT NULL,\n    filters_json TEXT,\n    viewed_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS document_views (\n    id\
+    \ SERIAL PRIMARY KEY,\n    email TEXT NOT NULL,\n    lead_id INTEGER REFERENCES\
+    \ leads (id),\n    resource_type TEXT,\n    resource_slug TEXT,\n    viewed_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS\
+    \ consents (\n    id SERIAL PRIMARY KEY,\n    email TEXT NOT NULL,\n    purpose\
+    \ TEXT NOT NULL,\n    granted INTEGER NOT NULL,\n    source TEXT,\n    created_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS\
+    \ identity_audit (\n    id SERIAL PRIMARY KEY,\n    actor_email TEXT NOT NULL,\n\
+    \    action TEXT NOT NULL,\n    detail_json TEXT,\n    created_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS account_activation_tokens\
+    \ (\n    id SERIAL PRIMARY KEY,\n    email TEXT NOT NULL,\n    keycloak_sub TEXT,\n\
+    \    token_hash TEXT NOT NULL UNIQUE,\n    expires_at TIMESTAMPTZ NOT NULL,\n\
+    \    used_at TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP\n\
+    );\n\nCREATE TABLE IF NOT EXISTS deleted_accounts (\n    keycloak_sub TEXT PRIMARY\
+    \ KEY,\n    email TEXT NOT NULL,\n    deleted_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS webhook_events (\n    id\
+    \ SERIAL PRIMARY KEY,\n    source TEXT NOT NULL DEFAULT 'strapi',\n    event TEXT\
+    \ NOT NULL,\n    content_type TEXT,\n    received_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP,\n    payload TEXT\n);\n\nCREATE TABLE IF NOT EXISTS export_jobs\
+    \ (\n    id SERIAL PRIMARY KEY,\n    kind TEXT NOT NULL DEFAULT 'data',\n    owner_key\
+    \ TEXT NOT NULL,\n    tier TEXT NOT NULL,\n    format TEXT NOT NULL,\n    params_json\
+    \ TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending',\n    file_name TEXT,\n\
+    \    file_path TEXT,\n    email TEXT,\n    attempts INTEGER NOT NULL DEFAULT 0,\n\
+    \    last_error TEXT,\n    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    done_at TIMESTAMPTZ\n);\n-- === ACM sync (Phase 1.5) — bảng đồng bộ từ ACMBASE_URL\
+    \ ===\n-- API /v1 chỉ đọc DATABASE_URL; AcmSyncWorker kéo dữ liệu từ 7 function\n\
+    -- reporting.* trên ACM về các bảng này (xem docs: dong-bo-acm-ve-app-db.md).\n\
+    -- DB đã tồn tại: chạy tay 1 lần `psql \"$DATABASE_URL\" -f db/awing_schema.sql`\n\
+    -- (toàn bộ CREATE TABLE IF NOT EXISTS nên chạy lại an toàn).\n-- business_category\
+    \ / mien NULL phía function (= \"chưa có nhãn\" /\n-- \"chưa xác định tỉnh\")\
+    \ được sync ghi '' vì khóa chính không chứa NULL;\n-- API map '' lại thành NULL\
+    \ khi trả về.\n\nCREATE TABLE IF NOT EXISTS acm_timeseries_daily (\n    period_date\
+    \ DATE PRIMARY KEY,\n    views BIGINT NOT NULL DEFAULT 0,\n    avg_views_per_day\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT\
+    \ CURRENT_TIMESTAMP\n);\n\nCREATE TABLE IF NOT EXISTS acm_province_daily (\n \
+    \   day DATE NOT NULL,\n    province_code TEXT NOT NULL,\n    province_name TEXT\
+    \ NOT NULL,\n    region_name TEXT,\n    mien TEXT,\n    views BIGINT NOT NULL\
+    \ DEFAULT 0,\n    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,\n   \
+    \ places BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT NOT NULL DEFAULT 0,\n\
+    \    top_categories TEXT,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    PRIMARY KEY (day, province_code)\n);\nCREATE INDEX IF NOT EXISTS idx_acm_province_daily_province_day\n\
+    \    ON acm_province_daily (province_code, day);\n\nCREATE TABLE IF NOT EXISTS\
+    \ acm_category_daily (\n    day DATE NOT NULL,\n    business_category TEXT NOT\
+    \ NULL DEFAULT '',\n    places BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT\
+    \ NOT NULL DEFAULT 0,\n    views BIGINT NOT NULL DEFAULT 0,\n    avg_views_per_day\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    views_share_pct DOUBLE PRECISION,\n\
+    \    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY\
+    \ (day, business_category)\n);\n\nCREATE TABLE IF NOT EXISTS acm_mien_daily (\n\
+    \    day DATE NOT NULL,\n    mien TEXT NOT NULL DEFAULT '',\n    views BIGINT\
+    \ NOT NULL DEFAULT 0,\n    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT\
+    \ 0,\n    places BIGINT NOT NULL DEFAULT 0,\n    provinces INTEGER NOT NULL DEFAULT\
+    \ 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY\
+    \ KEY (day, mien)\n);\n\nCREATE TABLE IF NOT EXISTS acm_places_category_mien (\n\
+    \    day DATE NOT NULL,\n    business_category TEXT NOT NULL DEFAULT '',\n   \
+    \ mien TEXT NOT NULL DEFAULT '',\n    places BIGINT NOT NULL DEFAULT 0,\n    synced_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (day, business_category,\
+    \ mien)\n);\n\nCREATE TABLE IF NOT EXISTS acm_kpi_window (\n    window_days INTEGER\
+    \ NOT NULL,\n    as_of DATE NOT NULL,\n    views BIGINT NOT NULL DEFAULT 0,\n\
+    \    views_prev BIGINT NOT NULL DEFAULT 0,\n    views_change_pct DOUBLE PRECISION,\n\
+    \    avg_views_per_day DOUBLE PRECISION NOT NULL DEFAULT 0,\n    views_per_minute\
+    \ DOUBLE PRECISION NOT NULL DEFAULT 0,\n    places BIGINT NOT NULL DEFAULT 0,\n\
+    \    places_prev BIGINT NOT NULL DEFAULT 0,\n    partners BIGINT NOT NULL DEFAULT\
+    \ 0,\n    partners_prev BIGINT NOT NULL DEFAULT 0,\n    provinces INTEGER NOT\
+    \ NULL DEFAULT 0,\n    provinces_total INTEGER NOT NULL DEFAULT 0,\n    synced_at\
+    \ TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY (window_days,\
+    \ as_of)\n);\n\nCREATE TABLE IF NOT EXISTS acm_top_partners_window (\n    window_days\
+    \ INTEGER NOT NULL,\n    as_of DATE NOT NULL,\n    workspace_id BIGINT NOT NULL,\n\
+    \    rank BIGINT NOT NULL,\n    workspace_name TEXT,\n    workspace_class TEXT,\n\
+    \    business_category TEXT,\n    views BIGINT NOT NULL DEFAULT 0,\n    places\
+    \ BIGINT NOT NULL DEFAULT 0,\n    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n\
+    \    PRIMARY KEY (window_days, as_of, workspace_id)\n);\n\nCREATE TABLE IF NOT\
+    \ EXISTS acm_sync_runs (\n    id SERIAL PRIMARY KEY,\n    started_at TIMESTAMPTZ\
+    \ NOT NULL DEFAULT CURRENT_TIMESTAMP,\n    finished_at TIMESTAMPTZ,\n    status\
+    \ TEXT NOT NULL,\n    functions_called INTEGER NOT NULL DEFAULT 0,\n    rows_written\
+    \ INTEGER NOT NULL DEFAULT 0,\n    error TEXT\n);\n\n-- MCP API keys (2026-12-04):\
+    \ khóa JWT riêng cho MCP server /mcp.\n-- Chỉ lưu key_id (jti trong JWT), KHÔNG\
+    \ lưu plaintext key; key trả 1 lần\n-- lúc generate. Thu hồi = set revoked_at\
+    \ (soft, giữ audit).\nCREATE TABLE IF NOT EXISTS mcp_api_keys (\n    id UUID PRIMARY\
+    \ KEY DEFAULT gen_random_uuid(),\n    name TEXT NOT NULL,\n    role TEXT NOT NULL\
+    \ CHECK (role IN ('user', 'root')),\n    key_id TEXT NOT NULL UNIQUE,\n    expires_at\
+    \ TIMESTAMPTZ,\n    revoked_at TIMESTAMPTZ,\n    created_at TIMESTAMPTZ NOT NULL\
+    \ DEFAULT CURRENT_TIMESTAMP\n);\n-- BLOCK-3 (2026-12-04): hạn sống khóa — DB đã\
+    \ tồn tại (bảng tạo trước\n-- khi có cột này) nhận cột qua ALTER dưới đây trong\
+    \ cùng 1 lần apply\n-- `psql -f db/awing_schema.sql` (IF NOT EXISTS nên chạy lại\
+    \ an toàn).\nALTER TABLE mcp_api_keys ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;\n"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: be-db
+  namespace: pmo
+  labels:
+    app: be-db
+spec:
+  serviceName: be-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: be-db
+  template:
+    metadata:
+      labels:
+        app: be-db
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: postgres
+        image: postgres:16
+        env:
+        - name: POSTGRES_DB
+          value: awing
+        - name: POSTGRES_USER
+          value: awing
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: be-secret
+              key: BE_DB_PASSWORD
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - containerPort: 5432
+          name: postgres
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - awing
+            - -d
+            - awing
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - awing
+            - -d
+            - awing
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: be-db-data
+          mountPath: /var/lib/postgresql/data
+        - name: be-db-schema
+          mountPath: /docker-entrypoint-initdb.d
+          readOnly: true
+      volumes:
+      - name: be-db-schema
+        configMap:
+          name: be-db-schema
+  volumeClaimTemplates:
+  - metadata:
+      name: be-db-data
+      labels:
+        app: be-db
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      storageClassName: csi-cephfs-sc
+      resources:
+        requests:
+          storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: be-db
+  namespace: pmo
+  labels:
+    app: be-db
+spec:
+  selector:
+    app: be-db
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+---
+# AWING login theme (generated by k8s/gen_keycloak_theme.py; do not edit by hand).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-theme
+  namespace: pmo
+  labels:
+    app: keycloak
+data:
+  theme.properties: |
+    parent=keycloak.v2
+    import=common/keycloak
+    styles=css/login.css
+    locales=vi,en
+  login.ftl: |
+    <#-- AWING SSO login page, matching Website 2.0 Login Popup design. -->
+    <!DOCTYPE html>
+    <html lang="${locale.currentLanguageTag}">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>${msg("awingTitle")} AWING</title>
+      <link rel="stylesheet" href="${url.resourcesPath}/css/login.css">
+    </head>
+    <body>
+    <main class="awing-card">
+      <section class="awing-brand">
+        <div class="awing-logo">AWING</div>
+        <h1>${msg("awingHeadline")}</h1>
+        <p>${msg("awingSub")}</p>
+        <ul>
+          <li>${msg("awingBenefit1")}</li>
+          <li>${msg("awingBenefit2")}</li>
+          <li>${msg("awingBenefit3")}</li>
+        </ul>
+      </section>
+      <section class="awing-form">
+        <p class="awing-eyebrow">${msg("awingEyebrow")}</p>
+        <h2>${msg("awingTitle")}</h2>
+        <p class="awing-desc">${msg("awingDesc")}</p>
+        <#if message?has_content && (message.type != 'warning' || !isAppInitiatedAction??)>
+          <div class="awing-alert awing-alert-${message.type}">${kcSanitize(message.summary)?no_esc}</div>
+        </#if>
+        <#if social.providers?? && social.providers?size gt 0>
+          <#list social.providers as p>
+            <a class="awing-social awing-social-primary" href="${p.loginUrl}"><#if p.alias == 'google'>${msg("awingGoogle")}<#else>${p.displayName!p.alias}</#if></a>
+          </#list>
+        </#if>
+        <div class="awing-divider"><span>${msg("awingOr")}</span></div>
+        <details class="awing-account">
+          <summary>${msg("awingAccountToggle")}</summary>
+        <form id="kc-form-login" action="${url.loginAction}" method="post">
+          <label for="username">${msg("usernameOrEmail")}</label>
+          <input id="username" name="username" type="text" autocomplete="username" autofocus
+                 value="${(login.username!'')?html}" aria-invalid="<#if messagesPerField.existsError('username','password')>true</#if>">
+          <label for="password">${msg("password")}</label>
+          <input id="password" name="password" type="password" autocomplete="current-password"
+                 aria-invalid="<#if messagesPerField.existsError('username','password')>true</#if>">
+          <#if messagesPerField.existsError('username','password')>
+            <p class="awing-error">${kcSanitize(messagesPerField.getFirstError('username','password'))?no_esc}</p>
+          </#if>
+          <input type="hidden" name="credentialId" value="${(auth.selectedCredential!'')?html}">
+          <button class="awing-submit" type="submit">${msg("doLogIn")}</button>
+        </form>
+        </details>
+      </section>
+    </main>
+    </body>
+    </html>
+  login.css: |
+    /* AWING SSO login theme, matching Website 2.0 Login Popup. */
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center;
+      padding: 16px; background: #f5f6f7; color: #222;
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .awing-card {
+      display: grid; width: 100%; max-width: 840px; overflow: hidden;
+      border-radius: 24px; background: #fff; box-shadow: 0 24px 64px rgba(0,0,0,.18);
+    }
+    @media (min-width: 768px) { .awing-card { grid-template-columns: 1fr 1fr; } }
+    .awing-brand {
+      position: relative; overflow: hidden; padding: 36px; color: #fff;
+      background: linear-gradient(135deg, #1a1a1c 20%, #7a1d1a 70%, #c13732 110%);
+      display: flex; flex-direction: column;
+    }
+    .awing-logo { font-size: 22px; font-weight: 800; letter-spacing: .08em; }
+    .awing-brand h1 { margin: 56px 0 0; max-width: 320px; font-size: 40px; line-height: 1.15; font-weight: 500; letter-spacing: -.02em; }
+    .awing-brand p { margin: 16px 0 0; max-width: 340px; font-size: 15px; line-height: 1.6; color: rgba(255,255,255,.85); }
+    .awing-brand ul { margin: auto 0 0; padding: 40px 0 0; list-style: none; display: none; }
+    @media (min-width: 768px) { .awing-brand ul { display: block; } }
+    .awing-brand li { margin-top: 12px; font-size: 14px; }
+    .awing-brand li::before { content: "↗ "; }
+    .awing-form { padding: 36px; }
+    .awing-eyebrow { margin: 0; font-size: 13px; font-weight: 600; color: #c13732; }
+    .awing-form h2 { margin: 16px 0 0; font-size: 32px; line-height: 1.15; font-weight: 500; letter-spacing: -.02em; }
+    .awing-desc { margin: 12px 0 0; font-size: 15px; line-height: 1.6; color: #666; }
+    .awing-alert { margin-top: 20px; padding: 12px 16px; border-radius: 16px; font-size: 14px; background: #f8e9e8; color: #8f1d18; }
+    .awing-form form { margin-top: 16px; display: grid; gap: 12px; }
+    .awing-form label { font-size: 14px; font-weight: 700; }
+    .awing-form input[type="text"], .awing-form input[type="password"] {
+      height: 52px; width: 100%; padding: 0 20px; border-radius: 999px;
+      border: 1px solid #e5e5e5; font-size: 15px; outline: none;
+    }
+    .awing-form input:focus { border-color: #c13732; }
+    .awing-error { margin: 0; font-size: 14px; font-weight: 700; color: #c13732; }
+    .awing-submit {
+      height: 52px; border: 0; border-radius: 999px; cursor: pointer;
+      background: #c13732; color: #fff; font-size: 15px; font-weight: 700;
+    }
+    .awing-submit:hover { opacity: .9; }
+    .awing-divider { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: #666; font-size: 14px; }
+    .awing-divider::before, .awing-divider::after { content: ""; height: 1px; flex: 1; background: #f0f0f0; }
+    .awing-social {
+      display: flex; height: 52px; align-items: center; justify-content: center;
+      border: 1px solid #e5e5e5; border-radius: 999px; color: #222;
+      font-size: 15px; font-weight: 500; text-decoration: none;
+    }
+    .awing-social:hover { border-color: #222; }
+
+    .awing-social-primary { margin-top: 28px; height: 56px; border: 0; background: #c13732; color: #fff; font-size: 16px; font-weight: 700; }
+    .awing-social-primary:hover { border-color: transparent; opacity: .9; }
+    .awing-account summary {
+      display: flex; height: 52px; align-items: center; justify-content: center; cursor: pointer;
+      border: 1px solid #e5e5e5; border-radius: 999px; font-size: 15px; font-weight: 500; list-style: none;
+    }
+    .awing-account summary::-webkit-details-marker { display: none; }
+    .awing-account summary:hover { border-color: #222; }
+  messages_vi.properties: |
+    awingHeadline=Góc nhìn sâu hơn. Quyết định tốt hơn.
+    awingSub=Khai thác dữ liệu mạng lưới để tìm cơ hội kết nối phù hợp với thương hiệu.
+    awingBenefit1=Phân tích độ phủ theo tỉnh thành
+    awingBenefit2=Xu hướng tiếp cận theo thời gian
+    awingBenefit3=Dữ liệu nhóm địa điểm và đối tác
+    awingEyebrow=Tài khoản AWING
+    awingTitle=Chào mừng trở lại.
+    awingDesc=Đăng nhập nhanh bằng Google để tiếp tục khám phá dữ liệu chuyên sâu.
+    awingGoogle=Tiếp tục với Google
+    awingOr=hoặc
+    doLogIn=Đăng nhập
+    usernameOrEmail=Email
+    password=Mật khẩu
+    awingAccountToggle=Đăng nhập bằng tài khoản AWING
+  messages_en.properties: |
+    awingHeadline=Deeper insight. Better decisions.
+    awingSub=Use network data to find the right connection opportunities for your brand.
+    awingBenefit1=Coverage analysis by province
+    awingBenefit2=Reach trends over time
+    awingBenefit3=Venue group and partner data
+    awingEyebrow=AWING account
+    awingTitle=Welcome back.
+    awingDesc=Log in quickly with Google to keep exploring in-depth data.
+    awingGoogle=Continue with Google
+    awingOr=or
+    doLogIn=Log in
+    usernameOrEmail=Email
+    password=Password
+    awingAccountToggle=Log in with an AWING account
+---
+# Realm Keycloak — ConfigMap chứa nội dung realm-awing.json.
+#
+# - Bản COPY của ~/workspace/new-project/keycloak/realm-awing.json
+#   (FE repo là nguồn thật). Nội dung embed dưới đây PHẢI khớp file
+#   gốc (kiểm chứng bằng so sánh JSON parse, xem docs). Khi sửa realm
+#   thì sửa file gốc ở FE repo rồi regenerate lại ConfigMap này bằng:
+#   python3 k8s/gen_keycloak_realm.py — KHÔNG sửa tay từng dòng
+#   trong block scalar.
+# - Mount vào /opt/keycloak/data/import (readOnly); Keycloak chạy với
+#   --import-realm sẽ import file này khi DB keycloak còn trống
+#   (realm đã tồn tại thì bỏ qua — sửa realm sau đó làm trong Admin
+#   Console hoặc xoá database keycloak để import lại).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-realm
+  namespace: pmo
+  labels:
+    app: keycloak
+data:
+  realm-awing.json: |
+    {
+      "bruteForceProtected": true,
+      "clients": [
+        {
+          "clientId": "awing-web",
+          "defaultClientScopes": [
+            "web-origins",
+            "acr",
+            "profile",
+            "email",
+            "roles"
+          ],
+          "description": "Website AWING — đăng nhập qua BE (BFF, direct grant). Client secret tự sinh khi import: lấy trong Admin Console (Clients → awing-web → Credentials) rồi đặt KEYCLOAK_CLIENT_SECRET trong BE_inventory/.env (xem SETUP.md §6.19).",
+          "directAccessGrantsEnabled": true,
+          "enabled": true,
+          "implicitFlowEnabled": false,
+          "name": "AWING Website",
+          "optionalClientScopes": [
+            "address",
+            "phone",
+            "offline_access"
+          ],
+          "protocol": "openid-connect",
+          "publicClient": false,
+          "redirectUris": [
+            "http://localhost:3000/api/backend/api/auth/keycloak/callback",
+            "http://127.0.0.1:3000/api/backend/api/auth/keycloak/callback",
+            "http://localhost:3100/api/backend/api/auth/keycloak/callback",
+            "http://127.0.0.1:3100/api/backend/api/auth/keycloak/callback",
+            "https://awing.cloud/api/backend/api/auth/keycloak/callback",
+            "https://home.awifi.vn/api/backend/api/auth/keycloak/callback"
+          ],
+          "rootUrl": "http://localhost:3000",
+          "serviceAccountsEnabled": false,
+          "standardFlowEnabled": true,
+          "webOrigins": [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:3100",
+            "http://127.0.0.1:3100",
+            "https://awing.cloud",
+            "https://home.awifi.vn"
+          ]
+        },
+        {
+          "clientId": "awing-be",
+          "description": "Backend BE_inventory — service account gọi Admin API (không dùng đăng nhập user). Secret tự sinh khi import: Admin Console (Clients → awing-be → Credentials) rồi đặt KEYCLOAK_SERVICE_CLIENT_SECRET (xem SETUP.md §6.19).",
+          "directAccessGrantsEnabled": false,
+          "enabled": true,
+          "implicitFlowEnabled": false,
+          "name": "AWING Backend",
+          "protocol": "openid-connect",
+          "publicClient": false,
+          "serviceAccountsEnabled": true,
+          "standardFlowEnabled": false
+        }
+      ],
+      "defaultLocale": "vi",
+      "defaultRoles": [
+        "account",
+        "offline_access",
+        "uma_authorization"
+      ],
+      "displayName": "AWING",
+      "duplicateEmailsAllowed": false,
+      "enabled": true,
+      "failureFactor": 5,
+      "identityProviders": [
+        {
+          "alias": "google",
+          "config": {
+            "clientId": "${GOOGLE_CLIENT_ID}",
+            "clientSecret": "${GOOGLE_CLIENT_SECRET}",
+            "syncMode": "IMPORT"
+          },
+          "displayName": "Google",
+          "enabled": true,
+          "firstBrokerLoginFlowAlias": "first broker login",
+          "providerId": "google"
+        }
+      ],
+      "loginWithEmailAllowed": true,
+      "maxDeltaTimeSeconds": 43200,
+      "maxFailureWaitSeconds": 900,
+      "passwordPolicy": "length(8) and notUsername",
+      "realm": "awing",
+      "registrationAllowed": false,
+      "rememberMe": false,
+      "resetPasswordAllowed": true,
+      "roles": {
+        "realm": [
+          {
+            "description": "Tài khoản AWING — role mặc định cho mọi user mới (xem defaultRoles). BE gán/thu hồi qua Keycloak Admin API; phân quyền 3 lớp vẫn do BE quản lý server-side, Keycloak chỉ gánh phía Tài khoản qua role này và customer.",
+            "name": "account"
+          },
+          {
+            "description": "Khách hàng AWING — BE gán qua Keycloak Admin API khi lead chuyển thành tài khoản (KHÔNG phải role mặc định).",
+            "name": "customer"
+          }
+        ]
+      },
+      "sslRequired": "external",
+      "supportedLocales": [
+        "vi",
+        "en"
+      ],
+      "users": [
+        {
+          "clientRoles": {
+            "realm-management": [
+              "manage-users",
+              "query-users",
+              "view-users"
+            ]
+          },
+          "enabled": true,
+          "serviceAccountClientId": "awing-be",
+          "username": "service-account-awing-be"
+        }
+      ],
+      "verifyEmail": false,
+      "waitIncrementSeconds": 60,
+      "loginTheme": "awing"
+    }
+---
+# Keycloak trên k8s — Deployment 1 replica.
+#
+# - args `start --import-realm` (KHÔNG start-dev trên k8s):
+#   start-dev là HTTP dev, không kiểm tra hostname — production dùng
+#   `start` + KC_HOSTNAME=https://auth.awifi.vn + TLS ở Ingress.
+# - KC_HOSTNAME_STRICT=true: Keycloak chỉ phục vụ đúng hostname public
+#   (auth.awifi.vn); KC_PROXY_HEADERS=xforwarded để tin X-Forwarded-*
+#   từ Ingress (TLS terminate ở Ingress, Keycloak nhận HTTP nội bộ).
+# - KC_HEALTH_ENABLED=true: 3 probe HTTP ở cổng quản trị 9000 —
+#   startup /health/started (tối đa 30×10s = 300s cho lần khởi động
+#   đầu + import realm), readiness /health/ready, liveness /health/live.
+# - GOOGLE_CLIENT_ID/SECRET lấy từ keycloak-secret (IdP google BẬT
+#   trong realm) — điền 2 key vào secret đã tạo tay trước khi apply.
+# - 1 replica, strategy Recreate (tránh 2 pod cùng import realm khi
+#   update). HA đa node cần cấu hình cache discovery — việc khác.
+# - runAsUser 1000 = user `keycloak` trong image quay.io/keycloak.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: pmo
+  labels:
+    app: keycloak
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.8.2
+          # args (KHÔNG command): command ghi đè ENTRYPOINT /opt/keycloak/bin/kc.sh
+          # của image → container exec "start" và chết ngay.
+          args: ["start", "--import-realm"]
+          env:
+            - name: KC_DB
+              value: postgres
+            - name: KC_DB_URL_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: KEYCLOAK_DB_HOST
+            - name: KC_DB_URL_DATABASE
+              value: keycloak
+            - name: KC_DB_USERNAME
+              value: keycloak
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: KEYCLOAK_DB_PASSWORD
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              value: admin
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: KEYCLOAK_ADMIN_PASSWORD
+            - name: KC_HOSTNAME
+              value: https://auth.awifi.vn
+            - name: KC_HOSTNAME_STRICT
+              value: "true"
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            # Google IdP BẬT trong realm — client ID/secret lấy từ keycloak-secret.
+            - name: GOOGLE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: GOOGLE_CLIENT_ID
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: keycloak-secret
+                  key: GOOGLE_CLIENT_SECRET
+          ports:
+            - containerPort: 8080
+              name: http
+            - containerPort: 9000
+              name: management
+          startupProbe:
+            httpGet:
+              path: /health/started
+              port: 9000
+              scheme: HTTP
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 9000
+              scheme: HTTP
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 9000
+              scheme: HTTP
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+            - name: theme
+              mountPath: /opt/keycloak/themes/awing/login
+              readOnly: true
+      volumes:
+        - name: realm
+          configMap:
+            name: keycloak-realm
+        - name: theme
+          configMap:
+            name: keycloak-theme
+            items:
+              - key: theme.properties
+                path: theme.properties
+              - key: login.ftl
+                path: login.ftl
+              - key: login.css
+                path: resources/css/login.css
+              - key: messages_vi.properties
+                path: messages/messages_vi.properties
+              - key: messages_en.properties
+                path: messages/messages_en.properties
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: pmo
+  labels:
+    app: keycloak
+spec:
+  selector:
+    app: keycloak
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+# Ingress Keycloak — auth.awifi.vn (TLS cert-manager).
+# Trỏ DNS auth.awifi.vn về IP public của Ingress controller trước khi
+# apply. Secret `keycloak-tls` do cert-manager tự tạo/quản lý.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  namespace: pmo
+  labels:
+    app: keycloak
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+spec:
+  ingressClassName: haproxy
+  tls:
+    - hosts:
+        - auth.awifi.vn
+      secretName: keycloak-tls
+  rules:
+    - host: auth.awifi.vn
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  number: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-api
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: awing-api
+  template:
+    metadata:
+      labels:
+        app: awing-api
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+      - name: registry-dev-secret
+      containers:
+      - name: be
+        image: registry.awing.vn/awing-dev/pmo-web-api:$BUILD_NUMBER
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 8000
+          name: http
+        envFrom:
+        - configMapRef:
+            name: be-config
+        - secretRef:
+            name: be-secret
+        env:
+        - name: EXPORTS_DIR
+          value: /data/exports
+        - name: UPLOADS_DIR
+          value: /data/uploads
+        - name: PORT
+          value: '8000'
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: be-data
+          mountPath: /data
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: be-data
+        persistentVolumeClaim:
+          claimName: be-data
+      - name: tmp
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-api
+spec:
+  type: ClusterIP
+  selector:
+    app: awing-api
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: be
+  namespace: pmo
+  labels:
+    app: awing-api
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: haproxy
+  tls:
+  - hosts:
+    - api.awifi.vn
+    secretName: be-tls
+  rules:
+  - host: api.awifi.vn
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: be
+            port:
+              number: 8000

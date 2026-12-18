@@ -1,0 +1,52 @@
+dim,code,label_vi,label_en
+metric,connections,Lượt tiếp cận,Reach
+metric,views,Lượt xem,Views
+metric,venues,Địa điểm,Venues
+metric,places,Địa điểm,Places
+metric,partners,Đối tác,Partners
+metric,connections_per_venue,Lượt tiếp cận / địa điểm,Reach per venue
+metric,growth_pct,Tăng trưởng,Growth
+metric,share_pct,Tỷ trọng,Share
+venue_type,Coffee,Cà phê & F&B,Coffee
+venue_type,Retail,Bán lẻ,Retail
+venue_type,Mall,Trung tâm thương mại,Shopping Mall
+venue_type,Airport,Sân bay & giao thông,Airport
+venue_type,Office,Văn phòng/Tòa nhà,Office
+venue_type,University,Trường học,University
+region,Bac,Miền Bắc,North
+region,Trung,Miền Trung,Central
+region,Nam,Miền Nam,South
+province,An Giang,An Giang,An Giang
+province,Bac Ninh,Bắc Ninh,Bac Ninh
+province,Ca Mau,Cà Mau,Ca Mau
+province,Cao Bang,Cao Bằng,Cao Bang
+province,Can Tho,Cần Thơ,Can Tho
+province,Da Nang,Đà Nẵng,Da Nang
+province,Dak Lak,Đắk Lắk,Dak Lak
+province,Dien Bien,Điện Biên,Dien Bien
+province,Dong Nai,Đồng Nai,Dong Nai
+province,Dong Thap,Đồng Tháp,Dong Thap
+province,Gia Lai,Gia Lai,Gia Lai
+province,Ha Noi,Hà Nội,Ha Noi
+province,Ha Tinh,Hà Tĩnh,Ha Tinh
+province,Hai Phong,Hải Phòng,Hai Phong
+province,Ho Chi Minh,TP. Hồ Chí Minh,Ho Chi Minh
+province,Hue,Huế,Hue
+province,Hung Yen,Hưng Yên,Hung Yen
+province,Khanh Hoa,Khánh Hòa,Khanh Hoa
+province,Lai Chau,Lai Châu,Lai Chau
+province,Lam Dong,Lâm Đồng,Lam Dong
+province,Lang Son,Lạng Sơn,Lang Son
+province,Lao Cai,Lào Cai,Lao Cai
+province,Nghe An,Nghệ An,Nghe An
+province,Ninh Binh,Ninh Bình,Ninh Binh
+province,Phu Tho,Phú Thọ,Phu Tho
+province,Quang Ngai,Quảng Ngãi,Quang Ngai
+province,Quang Ninh,Quảng Ninh,Quang Ninh
+province,Quang Tri,Quảng Trị,Quang Tri
+province,Son La,Sơn La,Son La
+province,Tay Ninh,Tây Ninh,Tay Ninh
+province,Thai Nguyen,Thái Nguyên,Thai Nguyen
+province,Thanh Hoa,Thanh Hóa,Thanh Hoa
+province,Tuyen Quang,Tuyên Quang,Tuyen Quang
+province,Vinh Long,Vĩnh Long,Vinh Long
