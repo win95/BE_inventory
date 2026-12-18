@@ -456,7 +456,7 @@ async def latest_places_category_mien_date(session: AsyncSession) -> str | None:
 
 async def places_by_category_mien(
     session: AsyncSession, day: str, mien: str | None = None,
-    business_category: str | None = None,
+    business_category: str | list[str] | None = None,
 ) -> list[dict]:
     """Ma trận loại × miền 1 ngày: {business_category, mien, places}."""
     stmt = (
@@ -474,7 +474,8 @@ async def places_by_category_mien(
     if mien is not None:
         stmt = stmt.where(AcmPlacesCategoryMien.mien == mien)
     if business_category is not None:
-        stmt = stmt.where(AcmPlacesCategoryMien.business_category == business_category)
+        cats = business_category if isinstance(business_category, list) else [business_category]
+        stmt = stmt.where(AcmPlacesCategoryMien.business_category.in_(cats))
     return [
         {"business_category": _empty_to_none(r["business_category"]),
          "mien": _empty_to_none(r["mien"]),
@@ -522,7 +523,7 @@ async def latest_province_partners_asof(
 async def top_partners(
     session: AsyncSession, window_days: int, as_of: str,
     province_codes: list[str] | None = None,
-    business_category: str | None = None,
+    business_category: str | list[str] | None = None,
 ) -> list[dict]:
     """Top đối tác 1 cửa sổ, lọc category khi có (repo call)."""
     if province_codes is None and business_category is not None:
@@ -539,7 +540,9 @@ async def top_partners(
                 AcmTopPartnersWindow.window_days == window_days,
                 AcmTopPartnersWindow.as_of == _as_date(as_of),
                 AcmTopPartnersWindow.province_code == "",
-                AcmTopPartnersWindow.business_category == business_category,
+                AcmTopPartnersWindow.business_category.in_(
+                    business_category if isinstance(business_category, list) else [business_category]
+                ),
             )
             .order_by(AcmTopPartnersWindow.rank)
         )
@@ -588,7 +591,7 @@ async def top_partners(
 async def _top_partners_scoped(
     session: AsyncSession, window_days: int, as_of: str,
     province_codes: list[str] | None,
-    business_category: str | None = None,
+    business_category: str | list[str] | None = None,
 ) -> list[dict]:
     """Top đối tác cộng hàng tỉnh, lọc category khi có (repo call)."""
     stmt = (
@@ -614,9 +617,8 @@ async def _top_partners_scoped(
             AcmTopPartnersWindow.province_code.in_(province_codes)
         )
     if business_category is not None:
-        stmt = stmt.where(
-            AcmTopPartnersWindow.business_category == business_category
-        )
+        cats = business_category if isinstance(business_category, list) else [business_category]
+        stmt = stmt.where(AcmTopPartnersWindow.business_category.in_(cats))
     rows = (await session.execute(stmt)).mappings().all()
     return [
         {

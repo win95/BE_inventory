@@ -13,6 +13,7 @@ from ..permissions import policy
 from ..repositories import acm_read_repo, dims_repo
 from ..repositories import provinces as provinces_repo
 from ..utils.fold import norm
+from .category_groups import RAW_CATEGORIES, resolve_category_group
 
 # Re-export để router bắt params.ParamValidationError như cũ (class gốc ở core).
 __all__ = ["ParamValidationError"]
@@ -223,6 +224,12 @@ async def normalize_venue_type(session: AsyncSession, venue_type: str | None) ->
     if venue_type is None or not str(venue_type).strip():
         return None
     raw = _check_len(venue_type, "venue_type")
+    # Nhóm Figma (code/nhãn) và category thô ACM đã biết: hợp lệ trực tiếp.
+    group = resolve_category_group(raw)
+    if group is not None:
+        return group
+    if raw in RAW_CATEGORIES:
+        return raw
     # Check membership trên superset list_venue_types (qua exists) — không đổi hành vi.
     if not await dims_repo.venue_type_exists(session, raw):
         raise ParamValidationError("INVALID_VENUE_TYPE", "venue_type không hợp lệ.")

@@ -16,6 +16,7 @@ from ..repositories import provinces as provinces_repo
 from ..repositories import region_mappings as region_mappings_repo
 from ..utils.fold import norm
 from . import hexes as hexes_lib
+from .category_groups import expand_category
 
 # Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
 __all__ = ["NoDataError"]
@@ -665,7 +666,7 @@ async def places_by_category_mien(
                 date = joint_day
     elif region is None:
         rows = await acm_read_repo.places_by_category_mien(
-            session, date, business_category=category
+            session, date, business_category=expand_category(category)
         )
     else:
         mien = await _mien_label(session, region)
@@ -673,7 +674,7 @@ async def places_by_category_mien(
             rows = []
         else:
             rows = await acm_read_repo.places_by_category_mien(
-                session, date, mien=mien, business_category=category
+                session, date, mien=mien, business_category=expand_category(category)
             )
     out = {
         "asOf": await asof(session),
@@ -717,7 +718,7 @@ async def top_partners(
             "window_days": window_days,
             "as_of": as_of,
             "partners": await acm_read_repo.top_partners(
-                session, window_days, as_of, business_category=category
+                session, window_days, as_of, business_category=expand_category(category)
             ),
         }
         if clamped:
@@ -764,7 +765,7 @@ async def top_partners(
         return out
     partners = await acm_read_repo.top_partners(
         session, window_days, as_of, province_codes=codes,
-        business_category=category,
+        business_category=expand_category(category),
     )
     out = {
         "asOf": await asof(session),
