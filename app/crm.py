@@ -80,12 +80,9 @@ def _send_to_outbox(kind: str, payload: dict) -> None:
 
 
 def _crm_webhook_url() -> str:
-    # Service call: URL webhook Lark Base; token nối cuối path nếu chưa có.
-    url = config.CRM_WEBHOOK_URL.rstrip("/")
-    token = config.CRM_WEBHOOK_TOKEN
-    if url and token and token not in url:
-        url = f"{url}/{token}"
-    return url
+    # Service call: URL webhook Lark Base (token gửi qua header Authorization,
+    # không nối vào cuối path — nối path bị Lark trả 404).
+    return config.CRM_WEBHOOK_URL.strip().rstrip("/")
 
 
 def _send_to_crm(payload: dict) -> None:
@@ -100,10 +97,23 @@ def _send_to_crm(payload: dict) -> None:
     else:
         # Không log URL/token. Lỗi HTTP raise để hàng đợi retry (fail-open:
         # lead đã ghi nhận + verified, không mất khi webhook chết).
+        # Token (nếu có) gửi qua header Authorization: Bearer <token>.
+        token = config.CRM_WEBHOOK_TOKEN.strip()
+        headers = {"Authorization": f"Bearer {token}"} if token else None
         with httpx.Client(timeout=10, trust_env=False) as client:
-            resp = client.post(url, json=payload)
+            resp = client.post(url, json=payload, headers=headers)
         if resp.status_code >= 300:
             raise RuntimeError(f"CRM webhook HTTP {resp.status_code}")
+        # Lark trả HTTP 200 cả khi lỗi (vd thiếu/sai token) — chỉ khác ở
+        # "code" != 0 trong JSON. Body không phải JSON thì bỏ qua.
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and "code" in body and body.get("code") not in (0, "0"):
+            raise RuntimeError(
+                f"CRM webhook error code {body.get('code')}: {body.get('msg', '')}"
+            )
         logger.info("CRM webhook lead #%s OK (%s)", payload.get("lead_id"), resp.status_code)
     logger.info(
         "[FAKE CRM] SALES NOTIFY: lead mới #%s — %s (%s, %s)",

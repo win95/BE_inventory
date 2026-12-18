@@ -115,8 +115,9 @@ SMTP_USE_SSL = os.environ.get("SMTP_USE_SSL", "true").strip().lower() not in (
 )
 # CRM webhook Lark Base automation (tran 2026-12-17): URL dạng
 # https://<tenant>.jp.larksuite.com/base/automation/webhook/event/<token>
-# Đặt CRM_WEBHOOK_URL = URL đầy đủ, hoặc URL gốc + CRM_WEBHOOK_TOKEN
-# (token được nối vào cuối path). Trống = bỏ qua, chỉ ghi log fake.
+# CRM_WEBHOOK_URL = URL webhook đầy đủ (không nối token vào cuối path).
+# CRM_WEBHOOK_TOKEN (nếu có) được gửi qua header Authorization: Bearer.
+# URL trống = bỏ qua, chỉ ghi log fake.
 # Token là secret: chỉ qua env/Secret, không hardcode, không log URL.
 CRM_WEBHOOK_URL = os.environ.get("CRM_WEBHOOK_URL", "").strip()
 CRM_WEBHOOK_TOKEN = os.environ.get("CRM_WEBHOOK_TOKEN", "").strip()
