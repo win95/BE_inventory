@@ -26,6 +26,8 @@ _NO_SOURCE_METRICS = frozenset(
     {"connections", "venues", "partners", "connections_per_venue"}
 )
 _UNLABELLED = "Chưa có nhãn"
+# Guest + granularity=month (Explorer): tối đa 92 ngày = 3 tháng lịch (service call).
+_GUEST_MONTH_MAX_DAYS = 92
 
 
 async def _latest_date(session: AsyncSession) -> str | None:
@@ -61,11 +63,12 @@ def _period_key(period) -> str:
 
 def clamp_window(
     identity: Identity, latest: str, from_s: str | None, to_s: str | None,
-    default_days: int,
+    default_days: int, max_days: int | None = None,
 ) -> tuple[str, str, bool]:
-    """Cắt cửa sổ về giới hạn tầng (khung §0.2: clamp ở server, ghi log)."""
+    """Cắt cửa sổ về giới hạn tầng; max_days override khi caller nới riêng (service call)."""
     latest_d = datetime.date.fromisoformat(latest)
-    max_days = policy.max_days(identity.tier)
+    if max_days is None:
+        max_days = policy.max_days(identity.tier)
     to_d = _parse_date(to_s) or latest_d
     from_d = _parse_date(from_s)
     to_d = min(to_d, latest_d)
@@ -403,7 +406,12 @@ async def timeseries(
     month_from, month_to = _month_window(month)
     from_s = from_s or month_from
     to_s = to_s or month_to
-    from_d, to_d, clamped = clamp_window(identity, latest, from_s, to_s, 30)
+    # Guest xem 3 cột tháng: nới trần 30 -> 92 ngày, chỉ granularity=month (service call).
+    guest_month = identity.tier == "guest" and granularity == "month"
+    from_d, to_d, clamped = clamp_window(
+        identity, latest, from_s, to_s, 30,
+        max_days=_GUEST_MONTH_MAX_DAYS if guest_month else None,
+    )
     if granularity not in ("day", "week", "month"):
         raise invalid_param("granularity chỉ nhận day|week|month.")
     if metric in _NO_SOURCE_METRICS:
