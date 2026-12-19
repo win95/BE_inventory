@@ -43,7 +43,7 @@ data:
   FRONTEND_ORIGIN: https://home.awifi.vn
   FRONTEND_URL: http://frontend.pmo.svc.cluster.local:3000
   STRAPI_URL: http://strapi.pmo.svc.cluster.local:1337
-  DATA_CACHE_VERSION: '6'
+  DATA_CACHE_VERSION: '7'
   EMAIL_PROVIDER: smtp
   EMAIL_FROM: no-reply@awifi.vn
   OTP_TTL_MINUTES: '10'

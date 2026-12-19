@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import Date, bindparam, desc, func, select, text
+from sqlalchemy import Date, bindparam, case, desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core import config
@@ -647,6 +647,49 @@ async def count_partners_in_scope(
         )
     )
     return int(value or 0)
+
+
+async def top_partners_totals(
+    session: AsyncSession, window_days: int, as_of: str,
+    total_categories: list[str],
+    category_categories: list[str] | None = None,
+    province_codes: list[str] | None = None,
+) -> dict:
+    """Distinct workspace: total (6 nhóm) + total_in_category, cùng scope (repo call)."""
+    if province_codes is not None and not province_codes:
+        return {"total": 0, "total_in_category": 0}
+    cat_cats = category_categories if category_categories is not None else total_categories
+    ws = AcmTopPartnersWindow.workspace_id
+    cat = AcmTopPartnersWindow.business_category
+    prov = AcmTopPartnersWindow.province_code
+
+    def _distinct(cond):
+        return func.count(func.distinct(case((cond, ws))))
+
+    stmt = select(
+        func.count(case((prov != "", 1))).label("province_rows"),
+        _distinct((prov != "") & cat.in_(total_categories)).label("total_prov"),
+        _distinct((prov != "") & cat.in_(cat_cats)).label("in_cat_prov"),
+        _distinct((prov == "") & cat.in_(total_categories)).label("total_nat"),
+        _distinct((prov == "") & cat.in_(cat_cats)).label("in_cat_nat"),
+    ).where(
+        AcmTopPartnersWindow.window_days == window_days,
+        AcmTopPartnersWindow.as_of == _as_date(as_of),
+    )
+    if province_codes is not None:
+        stmt = stmt.where(prov.in_(province_codes))
+    row = (await session.execute(stmt)).mappings().one()
+    # Toàn quốc: đếm distinct trên hàng tỉnh (top 100/tỉnh đã sync) như
+    # _top_partners_scoped; chưa sync theo tỉnh thì rơi về hàng toàn
+    # quốc (top 10) — cùng fallback với danh sách partners.
+    if province_codes is None and not int(row["province_rows"] or 0):
+        total, in_cat = row["total_nat"], row["in_cat_nat"]
+    else:
+        total, in_cat = row["total_prov"], row["in_cat_prov"]
+    return {
+        "total": int(total or 0),
+        "total_in_category": int(in_cat or 0),
+    }
 
 
 async def latest_province_daily_date(session: AsyncSession) -> str | None:

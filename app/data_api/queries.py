@@ -16,7 +16,7 @@ from ..repositories import provinces as provinces_repo
 from ..repositories import region_mappings as region_mappings_repo
 from ..utils.fold import norm
 from . import hexes as hexes_lib
-from .category_groups import expand_category
+from .category_groups import ALL_GROUP_CATEGORIES, expand_category
 
 # Re-export để router bắt queries.NoDataError như cũ (class gốc ở core).
 __all__ = ["NoDataError"]
@@ -684,6 +684,18 @@ async def places_by_category_mien(
     return out
 
 
+async def _partners_totals(
+    session: AsyncSession, window_days: int, as_of: str,
+    category: str | None, province_codes: list[str] | None = None,
+) -> dict:
+    """total (6 nhóm) + total_in_category, cùng scope/as_of với list (service call)."""
+    return await acm_read_repo.top_partners_totals(
+        session, window_days, as_of, ALL_GROUP_CATEGORIES,
+        category_categories=expand_category(category),
+        province_codes=province_codes,
+    )
+
+
 async def top_partners(
     session: AsyncSession, identity: Identity, window_days: int,
     region: str | None = None, province: str | None = None,
@@ -709,6 +721,8 @@ async def top_partners(
                 "window_days": window_days,
                 "as_of": month_to,
                 "partners": [],
+                "total": 0,
+                "total_in_category": 0,
             }
             if clamped:
                 out["clamped"] = True
@@ -720,6 +734,7 @@ async def top_partners(
             "partners": await acm_read_repo.top_partners(
                 session, window_days, as_of, business_category=expand_category(category)
             ),
+            **await _partners_totals(session, window_days, as_of, category),
         }
         if clamped:
             out["clamped"] = True
@@ -734,6 +749,8 @@ async def top_partners(
             "window_days": window_days,
             "as_of": month_to,
             "partners": [],
+            "total": 0,
+            "total_in_category": 0,
         }
         if clamped:
             out["clamped"] = True
@@ -759,6 +776,8 @@ async def top_partners(
             "window_days": window_days,
             "as_of": as_of,
             "partners": [],
+            "total": 0,
+            "total_in_category": 0,
         }
         if clamped:
             out["clamped"] = True
@@ -772,6 +791,9 @@ async def top_partners(
         "window_days": window_days,
         "as_of": as_of,
         "partners": partners,
+        **await _partners_totals(
+            session, window_days, as_of, category, province_codes=codes
+        ),
     }
     if clamped:
         out["clamped"] = True

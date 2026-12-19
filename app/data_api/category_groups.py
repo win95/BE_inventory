@@ -46,6 +46,13 @@ RAW_CATEGORIES = frozenset(
     }
 )
 
+# Mọi business_category thô thuộc 6 nhóm Figma (đếm total partners/top, service call).
+ALL_GROUP_CATEGORIES: list[str] = list(
+    dict.fromkeys(
+        cat for g in CATEGORY_GROUPS.values() for cat in g["categories"]
+    )
+)
+
 _BY_LABEL = {g["label"].casefold(): code for code, g in CATEGORY_GROUPS.items()}
 
 
